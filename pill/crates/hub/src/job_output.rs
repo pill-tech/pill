@@ -3,16 +3,17 @@
 //! and after the hub's memory let it go.
 //!
 //! [`crate::jobs::Jobs`] keeps each job's newest `KEEP_BYTES` in memory as
-//! it prints and hands this store snapshots of them: while it runs, every
-//! so often (its partial output survives a hub that stops mid-run), and
-//! once more when it ends, before its end is written to the record (a job
-//! the record says ended always has its output here, none at all too). A
-//! snapshot carries the job's chunks this store has not yet taken, each by
-//! its number (`seq`), and the number of the oldest still kept: older ones
-//! were cut from the front and go here too. Each snapshot has a version,
-//! one higher with every change to the job's output; a write older than
-//! the one kept is never taken, so a slow periodic write never undoes a
-//! newer one or a job's end.
+//! it prints and hands this store snapshots of it: while it runs, every so
+//! often (its partial output survives a hub that stops mid-run), and once
+//! more when it ends, before its end is written to the record (a job the
+//! record says ended always has its output here, none at all too). A
+//! snapshot carries only the job's chunks this store has not yet taken,
+//! each by its number (`seq`). They are added to those kept, and this store
+//! alone cuts the front: it keeps each job's newest `DISK_KEEP_BYTES`, far
+//! more than memory does, so what a long run printed early still reads.
+//! Each snapshot has a version, one higher with every change to the job's
+//! output; a write older than the one kept is never taken, so a slow
+//! periodic write never undoes a newer one or a job's end.
 //!
 //! Jobs that ended are let go in two stages, oldest end first
 //! ([`Retention`]): first their output is cut to its newest
@@ -35,8 +36,12 @@ use serde_json::{json, Value};
 
 use crate::job_receipts::{DigestKey, RewriteStop};
 
-/// What is kept of each job's output: its newest bytes.
+/// What memory keeps of each job's output once it is on disk: its newest
+/// bytes.
 pub const KEEP_BYTES: usize = 512 * 1024;
+/// What the disk keeps of each job's output, until it is cut to its tail
+/// ([`Retention`]): its newest bytes.
+pub const DISK_KEEP_BYTES: u64 = 8 * 1024 * 1024;
 /// The most one read gives.
 pub const READ_MOST: usize = 256 * 1024;
 /// The most one read by a thread gives when it names no `max_bytes`: enough
@@ -59,7 +64,7 @@ pub const DISK_HARD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// What is left of an ended job's output once it is cut: its newest bytes.
 pub const COMPACT_TAIL_BYTES: u64 = 16 * 1024;
 /// How many ended jobs keep their output whole at least (up to
-/// `KEEP_BYTES`), while under `DISK_FULL_MAX_BYTES`.
+/// `DISK_KEEP_BYTES`), while under `DISK_FULL_MAX_BYTES`.
 pub const DISK_FULL_KEEP_JOBS: u64 = 1024;
 /// How long an ended job keeps its output whole at least, past
 /// `DISK_FULL_KEEP_JOBS`, while under `DISK_FULL_MAX_BYTES`.
@@ -189,14 +194,19 @@ pub fn attach_git(out: &mut Value, git: Option<&PackGit>) {
 /// those jobs keep are past `full_max_bytes`, all ended jobs' bytes are
 /// past `hard_max_bytes`, or while more than
 /// `full_keep_jobs` keep more and they ended at least `full_min_retain_ms`
-/// ago. A `compact_tail_bytes` of 0, or of `KEEP_BYTES` or more, cuts none.
+/// ago. A `compact_tail_bytes` of 0, or of `disk_keep_bytes` or more,
+/// cuts none.
 ///
 /// Then, let go: past the hard ceilings (`hard_max_jobs` jobs,
 /// `hard_max_bytes` bytes) the oldest go, however young. Under them, the
 /// oldest go while more than `keep_jobs` are kept and they ended at least
 /// `min_retain_ms` ago.
+///
+/// Before either, every job, one that runs too, keeps at most its newest
+/// `disk_keep_bytes`: what is past it is cut as more is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retention {
+    pub disk_keep_bytes: u64,
     pub keep_jobs: u64,
     pub min_retain_ms: i64,
     pub hard_max_jobs: u64,
@@ -210,6 +220,7 @@ pub struct Retention {
 impl Default for Retention {
     fn default() -> Self {
         Retention {
+            disk_keep_bytes: DISK_KEEP_BYTES,
             keep_jobs: DISK_KEEP_JOBS,
             min_retain_ms: MIN_RETAIN_MS,
             hard_max_jobs: DISK_HARD_MAX_JOBS,
@@ -241,6 +252,9 @@ pub struct StoredChunk {
 }
 
 /// How a job's output stands, as the hub's memory has it, to be written.
+/// `first_at`, `kept_bytes` and `min_seq` say what memory keeps of it, and
+/// nothing of what this store does: it keeps more, and works out its own
+/// ([`JobOutputStore::write`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub job: String,
@@ -248,16 +262,16 @@ pub struct Snapshot {
     pub version: u64,
     /// Bytes printed in all.
     pub total_end: u64,
-    /// Where the oldest byte kept starts.
+    /// Where the oldest byte memory keeps starts.
     pub first_at: u64,
+    /// Bytes memory keeps.
     pub kept_bytes: u64,
     pub ended: bool,
     pub ended_at_ms: Option<i64>,
-    /// The number of the oldest chunk kept: every older one was cut. None
-    /// when none is kept.
+    /// The number of the oldest chunk memory keeps; None when it keeps none.
     pub min_seq: Option<u64>,
-    /// The chunks to write: those not written yet, and the oldest kept when
-    /// its front was cut since.
+    /// The chunks not known to be written yet, oldest first. One that is
+    /// written already is passed over.
     pub chunks: Vec<StoredChunk>,
     /// Where in Git its folder was packed from, once known: never unsaid by
     /// a snapshot that does not say it.
@@ -972,6 +986,52 @@ pub fn tail_chunks<'a>(chunks: impl DoubleEndedIterator<Item = (JobStream, &'a s
     pill_proto::tail_on_char(&said, most).to_owned()
 }
 
+/// How far back a tail of `most` bytes must be read for [`tail_chunks`] to
+/// say of it what it says of the whole output. What it cuts in a stream's
+/// bytes is told by what stands before them on their line of that stream (no
+/// key stands on more than one), at most [`TAIL_LEAD_BYTES`] of it: so each
+/// stream with a byte in the tail is read back to a line's end, or that far.
+/// One with none in it is not looked for, however far back it last printed.
+struct TailReach {
+    most: usize,
+    /// Bytes walked back over.
+    back: usize,
+    /// For stdout, then stderr: whether the tail holds a byte of it, and how
+    /// many of its bytes before the tail were walked over, [`usize::MAX`]
+    /// once a line ended in them.
+    streams: [(bool, usize); 2],
+}
+
+impl TailReach {
+    fn of(most: usize) -> TailReach {
+        TailReach { most, back: 0, streams: [(false, 0); 2] }
+    }
+
+    /// The next older chunk was read.
+    fn back_over(&mut self, stream: JobStream, text: &str) {
+        let within = text.len().min(self.most.saturating_sub(self.back));
+        let before = &text.as_bytes()[..text.len() - within];
+        let (shown, lead) = &mut self.streams[usize::from(stream == JobStream::Stderr)];
+        *shown |= within > 0;
+        *lead = if before.contains(&b'\n') { usize::MAX } else { lead.saturating_add(before.len()) };
+        self.back += text.len();
+    }
+
+    /// Nothing older would change the tail.
+    fn is_whole(&self) -> bool {
+        self.back >= self.most && self.streams.iter().all(|(shown, lead)| !shown || *lead >= TAIL_LEAD_BYTES)
+    }
+}
+
+/// The oldest chunk of a job kept once its front is cut.
+struct Oldest {
+    seq: i64,
+    /// Where what is kept of it starts.
+    at: i64,
+    /// What is kept of it, where its front was cut.
+    cut: Option<String>,
+}
+
 fn stream_name(stream: JobStream) -> &'static str {
     match stream {
         JobStream::Stdout => "stdout",
@@ -1102,17 +1162,48 @@ impl JobOutputStore {
         self.reader()
     }
 
-    /// Writes a snapshot, in one transaction. False, and nothing written,
-    /// when the store holds this version of the job or a newer one.
+    /// The most bytes of one job's output kept here: its newest.
+    pub(crate) fn disk_keep_bytes(&self) -> u64 {
+        self.retention.disk_keep_bytes
+    }
+
+    /// Writes a snapshot, in one transaction: its chunks not kept yet are
+    /// added to those that are, and what is then past `disk_keep_bytes` is
+    /// cut from the front. False, and nothing written, when the store holds
+    /// this version of the job or a newer one.
     pub fn write(&self, snap: &Snapshot) -> Result<bool, String> {
         let mut conn = self.conn();
         // Immediate: it reads first, and SQLite waits for no lock
         // ([`WaitsOut`]) in a transaction that has read.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        let kept: Option<i64> = tx.query_row("SELECT version FROM job_output_meta WHERE job_id = ?1", [&snap.job], |row| row.get(0)).optional().map_err(|e| e.to_string())?;
-        if kept.is_some_and(|v| snap.version <= v as u64) {
+        let fail = |e: rusqlite::Error| e.to_string();
+        let prev: Option<(u64, u64, u64, u64)> = tx
+            .query_row("SELECT version, total_end, first_at, kept_bytes FROM job_output_meta WHERE job_id = ?1", [&snap.job], |row| {
+                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? as u64, row.get::<_, i64>(3)? as u64))
+            })
+            .optional()
+            .map_err(fail)?;
+        if prev.is_some_and(|(version, ..)| snap.version <= version) {
             return Ok(false);
         }
+        let newest: Option<u64> = tx.query_row("SELECT MAX(seq) FROM job_output_chunks WHERE job_id = ?1", [&snap.job], |row| row.get::<_, Option<i64>>(0)).map_err(fail)?.map(|seq| seq as u64);
+        // A chunk two snapshots carry is taken from the first alone: never
+        // counted twice, and what was cut of it here stays cut.
+        let new: Vec<&StoredChunk> = snap.chunks.iter().filter(|c| newest.is_none_or(|newest| c.seq > newest)).collect();
+        let (_, prev_end, mut first_at, mut kept_bytes) = prev.unwrap_or_default();
+        // Where what it adds starts. Past where what is kept ends, memory let
+        // go of what stood between before it was written: what is kept would
+        // not join on to it, so it goes.
+        let from = new.first().map_or(snap.total_end, |c| c.at);
+        if from > prev_end {
+            tx.execute("DELETE FROM job_output_chunks WHERE job_id = ?1", [&snap.job]).map_err(fail)?;
+            kept_bytes = 0;
+        }
+        if kept_bytes == 0 {
+            first_at = from;
+        }
+        kept_bytes += new.iter().map(|c| c.text.len() as u64).sum::<u64>();
+        let total_end = prev_end.max(snap.total_end);
         let (git_head, git_tree, git_dirty, git_dirty_paths) = git_cols(snap.git.as_ref());
         tx.execute(
             "INSERT INTO job_output_meta (job_id, total_end, first_at, kept_bytes, ended, ended_at_ms, updated_at_ms, version, git_head, git_tree, git_dirty, git_dirty_paths)
@@ -1122,24 +1213,58 @@ impl JobOutputStore {
                  git_head = COALESCE(excluded.git_head, job_output_meta.git_head), git_tree = COALESCE(excluded.git_tree, job_output_meta.git_tree),
                  git_dirty = COALESCE(excluded.git_dirty, job_output_meta.git_dirty),
                  git_dirty_paths = CASE WHEN excluded.git_dirty IS NULL THEN job_output_meta.git_dirty_paths ELSE excluded.git_dirty_paths END",
-            params![snap.job, snap.total_end as i64, snap.first_at as i64, snap.kept_bytes as i64, snap.ended as i64, snap.ended_at_ms, now_ms(), snap.version as i64, git_head, git_tree, git_dirty, git_dirty_paths],
+            params![snap.job, total_end as i64, first_at as i64, kept_bytes as i64, snap.ended as i64, snap.ended_at_ms, now_ms(), snap.version as i64, git_head, git_tree, git_dirty, git_dirty_paths],
         )
-        .map_err(|e| e.to_string())?;
-        match snap.min_seq {
-            Some(min) => tx.execute("DELETE FROM job_output_chunks WHERE job_id = ?1 AND seq < ?2", params![snap.job, min as i64]),
-            None => tx.execute("DELETE FROM job_output_chunks WHERE job_id = ?1", params![snap.job]),
-        }
-        .map_err(|e| e.to_string())?;
+        .map_err(fail)?;
         {
-            let mut put = tx.prepare_cached("INSERT OR REPLACE INTO job_output_chunks (job_id, seq, at, stream, text) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(|e| e.to_string())?;
-            for c in &snap.chunks {
-                if snap.min_seq.is_some_and(|min| c.seq >= min) {
-                    put.execute(params![snap.job, c.seq as i64, c.at as i64, stream_name(c.stream), c.text]).map_err(|e| e.to_string())?;
+            let mut put = tx.prepare_cached("INSERT INTO job_output_chunks (job_id, seq, at, stream, text) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(fail)?;
+            for c in &new {
+                put.execute(params![snap.job, c.seq as i64, c.at as i64, stream_name(c.stream), c.text]).map_err(fail)?;
+            }
+        }
+        if kept_bytes > self.retention.disk_keep_bytes {
+            Self::cut_front(&tx, &snap.job, kept_bytes, kept_bytes - self.retention.disk_keep_bytes).map_err(fail)?;
+        }
+        tx.commit().map_err(fail)?;
+        Ok(true)
+    }
+
+    /// Cuts the oldest `over` bytes of a job's `kept`, and what is left of a
+    /// character that ends past them. Only what goes is read, oldest first,
+    /// so a job that prints on costs each write no more than it adds.
+    fn cut_front(conn: &Connection, job: &str, kept: u64, over: u64) -> rusqlite::Result<()> {
+        let mut gone = 0u64;
+        let mut oldest: Option<Oldest> = None;
+        {
+            let mut stmt = conn.prepare_cached("SELECT seq, at, text FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq ASC")?;
+            let mut rows = stmt.query([job])?;
+            while let Some(row) = rows.next()? {
+                let (seq, at, text): (i64, i64, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                let cut = ceil_char(&text, over.saturating_sub(gone) as usize);
+                gone += cut as u64;
+                if cut < text.len() {
+                    oldest = Some(Oldest { seq, at: at + cut as i64, cut: (cut > 0).then(|| text[cut..].to_owned()) });
+                    break;
                 }
             }
         }
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(true)
+        Self::keep_from(conn, job, oldest, kept.saturating_sub(gone))
+    }
+
+    /// Lets go of a job's chunks before `oldest` (all, when none is kept),
+    /// which keeps its back alone where it was cut, and notes where what is
+    /// kept starts and how many bytes it is.
+    fn keep_from(conn: &Connection, job: &str, oldest: Option<Oldest>, kept: u64) -> rusqlite::Result<()> {
+        match &oldest {
+            Some(oldest) => conn.prepare_cached("DELETE FROM job_output_chunks WHERE job_id = ?1 AND seq < ?2")?.execute(params![job, oldest.seq])?,
+            None => conn.prepare_cached("DELETE FROM job_output_chunks WHERE job_id = ?1")?.execute([job])?,
+        };
+        if let Some(Oldest { seq, at, cut: Some(text) }) = &oldest {
+            conn.prepare_cached("UPDATE job_output_chunks SET at = ?3, text = ?4 WHERE job_id = ?1 AND seq = ?2")?.execute(params![job, seq, at, text])?;
+        }
+        // None kept: the oldest byte kept would start at the end.
+        conn.prepare_cached("UPDATE job_output_meta SET first_at = COALESCE(?2, total_end), kept_bytes = ?3 WHERE job_id = ?1")?.execute(params![job, oldest.map(|oldest| oldest.at), kept as i64])?;
+        Ok(())
     }
 
     fn chunks(conn: &Connection, job: &str) -> rusqlite::Result<Vec<StoredChunk>> {
@@ -1161,10 +1286,31 @@ impl JobOutputStore {
     }
 
     /// How many bytes a job printed in all and the last `most` of them
-    /// ([`tail_chunks`]); None for a job this store does not hold.
+    /// ([`tail_chunks`]); None for a job this store does not hold. Its
+    /// chunks are read newest first, only as far back as that tail may tell
+    /// of ([`TailReach`]), never all a long job printed.
     pub fn tail(&self, job: &str, most: usize) -> Result<Option<(u64, String)>, String> {
-        let Some(loaded) = self.load(job)? else { return Ok(None) };
-        Ok(Some((loaded.total_end, tail_chunks(loaded.chunks.iter().map(|c| (c.stream, c.text.as_str())), most))))
+        let fail = |e: rusqlite::Error| e.to_string();
+        let conn = self.reader();
+        // One read transaction, as in [`Self::load`].
+        let tx = conn.unchecked_transaction().map_err(fail)?;
+        let total_end: Option<i64> = tx.query_row("SELECT total_end FROM job_output_meta WHERE job_id = ?1", [job], |row| row.get(0)).optional().map_err(fail)?;
+        let Some(total_end) = total_end else { return Ok(None) };
+        let mut read: Vec<(JobStream, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached("SELECT stream, text FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq DESC").map_err(fail)?;
+            let mut rows = stmt.query([job]).map_err(fail)?;
+            let mut reach = TailReach::of(most);
+            while !reach.is_whole() {
+                let Some(row) = rows.next().map_err(fail)? else { break };
+                let stream = stream_of(&row.get::<_, String>(0).map_err(fail)?);
+                let text: String = row.get(1).map_err(fail)?;
+                reach.back_over(stream, &text);
+                read.push((stream, text));
+            }
+        }
+        drop(tx);
+        Ok(Some((total_end as u64, tail_chunks(read.iter().rev().map(|(stream, text)| (*stream, text.as_str())), most))))
     }
 
     /// A job's output as kept, to be taken back into memory.
@@ -1252,8 +1398,8 @@ impl JobOutputStore {
     /// `compact_tail_bytes` are cut to their tail, while past the bounds
     /// on output kept whole. How many were cut.
     fn compact_oldest(conn: &Connection, retention: &Retention, now: i64) -> rusqlite::Result<usize> {
-        let Retention { hard_max_bytes, compact_tail_bytes: tail, full_keep_jobs, full_min_retain_ms, full_max_bytes, .. } = *retention;
-        if tail == 0 || tail >= KEEP_BYTES as u64 {
+        let Retention { disk_keep_bytes, hard_max_bytes, compact_tail_bytes: tail, full_keep_jobs, full_min_retain_ms, full_max_bytes, .. } = *retention;
+        if tail == 0 || tail >= disk_keep_bytes {
             return Ok(0);
         }
         // All ended jobs' bytes, against `hard_max_bytes`; those of jobs
@@ -1302,39 +1448,29 @@ impl JobOutputStore {
     /// Cuts one job's output to its newest `tail` bytes at most, starting on
     /// a character boundary: every chunk kept keeps its number, stream and
     /// where it starts, and the oldest kept loses its front. What it printed
-    /// in all, its end and its version stay as they were.
+    /// in all, its end and its version stay as they were. Read newest first,
+    /// no further back than the tail starts.
     fn compact(conn: &Connection, job: &str, tail: u64) -> rusqlite::Result<()> {
-        let chunks = Self::chunks(conn, job)?;
-        let tail = tail as usize;
-        // The oldest chunk kept whole, walking back from the newest.
-        let mut kept = 0usize;
-        let mut first = chunks.len();
-        while first > 0 && kept + chunks[first - 1].text.len() <= tail {
-            first -= 1;
-            kept += chunks[first].text.len();
-        }
-        // The chunk before it keeps its back, as much as fits.
-        let mut cut_front: Option<(u64, u64, &str)> = None;
-        if first > 0 {
-            let c = &chunks[first - 1];
-            let rem = tail - kept;
-            let cut = ceil_char(&c.text, c.text.len() - rem.min(c.text.len()));
-            if rem > 0 && cut < c.text.len() {
-                kept += c.text.len() - cut;
-                cut_front = Some((c.seq, c.at + cut as u64, &c.text[cut..]));
+        let mut kept = 0u64;
+        let mut oldest: Option<Oldest> = None;
+        {
+            let mut stmt = conn.prepare_cached("SELECT seq, at, text FROM job_output_chunks WHERE job_id = ?1 ORDER BY seq DESC")?;
+            let mut rows = stmt.query([job])?;
+            while kept < tail {
+                let Some(row) = rows.next()? else { break };
+                let (seq, at, text): (i64, i64, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                // Of the one the tail starts in, its back, as much as fits.
+                let cut = ceil_char(&text, text.len().saturating_sub((tail - kept) as usize));
+                if cut < text.len() {
+                    kept += (text.len() - cut) as u64;
+                    oldest = Some(Oldest { seq, at: at + cut as i64, cut: (cut > 0).then(|| text[cut..].to_owned()) });
+                }
+                if cut > 0 {
+                    break;
+                }
             }
         }
-        let oldest = cut_front.map(|(seq, at, _)| (seq, at)).or_else(|| chunks.get(first).map(|c| (c.seq, c.at)));
-        match oldest {
-            Some((seq, _)) => conn.prepare_cached("DELETE FROM job_output_chunks WHERE job_id = ?1 AND seq < ?2")?.execute(params![job, seq as i64])?,
-            None => conn.prepare_cached("DELETE FROM job_output_chunks WHERE job_id = ?1")?.execute([job])?,
-        };
-        if let Some((seq, at, text)) = cut_front {
-            conn.prepare_cached("UPDATE job_output_chunks SET at = ?3, text = ?4 WHERE job_id = ?1 AND seq = ?2")?.execute(params![job, seq as i64, at as i64, text])?;
-        }
-        // None kept: the oldest byte kept would start at the end.
-        conn.prepare_cached("UPDATE job_output_meta SET first_at = COALESCE(?2, total_end), kept_bytes = ?3 WHERE job_id = ?1")?.execute(params![job, oldest.map(|(_, at)| at as i64), kept as i64])?;
-        Ok(())
+        Self::keep_from(conn, job, oldest, kept)
     }
 
     /// The second stage: the oldest ended jobs let go whole, past what is
@@ -1412,6 +1548,15 @@ mod tests {
         }
     }
 
+    /// A later snapshot of a job: one chunk more, its number `seq`, printed
+    /// from byte `at` on.
+    fn adds(job: &str, version: u64, (seq, at): (u64, u64), text: &str, ended: Option<i64>) -> Snapshot {
+        let mut more = snap(job, version, text, ended);
+        more.chunks = vec![chunk(seq, at, JobStream::Stdout, text)];
+        more.total_end += at;
+        more
+    }
+
     fn text_of(store: &JobOutputStore, job: &str) -> Option<String> {
         store.read(job, &OutputQuery::from_after(0)).unwrap().map(|v| v["chunks"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap().to_owned()).collect())
     }
@@ -1428,8 +1573,8 @@ mod tests {
         assert_eq!(text_of(&store, "job_a").as_deref(), Some("the newest"));
         let stands = store.stands("job_a").unwrap().unwrap();
         assert_eq!((stands.ended, stands.ended_at_ms, stands.version), (true, Some(1_000), 5));
-        assert!(store.write(&snap("job_a", 6, "newer still", Some(2_000))).unwrap());
-        assert_eq!(text_of(&store, "job_a").as_deref(), Some("newer still"));
+        assert!(store.write(&adds("job_a", 6, (1, 10), ", and newer still", Some(2_000))).unwrap());
+        assert_eq!(text_of(&store, "job_a").as_deref(), Some("the newest, and newer still"));
     }
 
     /// A job's output, new or kept already, and a prune wait for another
@@ -1455,34 +1600,149 @@ mod tests {
             });
         };
         waited("a new job", &|| store.write(&snap("job_new", 1, "all of it", Some(now - 2))));
-        waited("a job kept already", &|| store.write(&snap("job_kept", 2, "to its end", Some(now - 1))));
+        waited("a job kept already", &|| store.write(&adds("job_kept", 2, (1, 6), " to its end", Some(now - 1))));
         assert_eq!(text_of(&store, "job_new").as_deref(), Some("all of it"));
-        assert_eq!(text_of(&store, "job_kept").as_deref(), Some("to its end"));
+        assert_eq!(text_of(&store, "job_kept").as_deref(), Some("so far to its end"));
         assert_eq!(store.write(&snap("job_last", 1, "", Some(now))), Ok(true));
         waited("a prune", &|| store.prune_with_stats(now).map(|pruned| pruned.deleted == 1));
         assert!(store.stands("job_new").unwrap().is_none(), "the oldest went");
     }
 
-    /// Chunks are written as they come; those cut from the front go, and a
-    /// front cut since its last write is written again.
+    /// A snapshot of chunks `(seq, at, text)` of a job that runs.
+    fn of_chunks(job: &str, version: u64, chunks: &[(u64, u64, &str)]) -> Snapshot {
+        let end = chunks.last().map_or(0, |(_, at, text)| at + text.len() as u64);
+        let chunks: Vec<StoredChunk> = chunks.iter().map(|(seq, at, text)| chunk(*seq, *at, JobStream::Stdout, text)).collect();
+        Snapshot { chunks, total_end: end, ..snap(job, version, "", None) }
+    }
+
+    /// Chunks are added as they come, whatever memory let go of since: what
+    /// the disk keeps it keeps until it is past its own bound.
     #[test]
-    fn snapshots_add_chunks_and_drop_those_cut_from_the_front() {
+    fn snapshots_add_chunks_and_leave_those_memory_let_go_of() {
         let dir = Dir::new("incremental");
         let store = JobOutputStore::open(&dir.db()).unwrap();
-        let c = |seq: u64, at: u64, text: &str| StoredChunk { seq, at, stream: JobStream::Stdout, text: text.to_owned() };
-        let mut s = Snapshot { job: "job_b".into(), version: 1, total_end: 6, first_at: 0, kept_bytes: 6, ended: false, ended_at_ms: None, min_seq: Some(0), chunks: vec![c(0, 0, "abc"), c(1, 3, "def")], git: None };
-        store.write(&s).unwrap();
-        // Then: "abc" cut whole, "def" cut to "ef", "ghi" new.
-        s = Snapshot { job: "job_b".into(), version: 2, total_end: 9, first_at: 4, kept_bytes: 5, ended: false, ended_at_ms: None, min_seq: Some(1), chunks: vec![c(1, 4, "ef"), c(2, 6, "ghi")], git: None };
-        store.write(&s).unwrap();
-        let read = store.read("job_b", &OutputQuery::from_after(0)).unwrap().unwrap();
-        assert_eq!(read, json!({ "chunks": [{ "stream": "stdout", "text": "ef" }, { "stream": "stdout", "text": "ghi" }], "next": 9, "end": 9, "dropped": true }));
-        let loaded = store.load("job_b").unwrap().unwrap();
-        assert_eq!(loaded.chunks, vec![c(1, 4, "ef"), c(2, 6, "ghi")]);
-        // Only a new chunk: the rest stay.
-        s = Snapshot { job: "job_b".into(), version: 3, total_end: 10, first_at: 4, kept_bytes: 6, ended: true, ended_at_ms: Some(5), min_seq: Some(1), chunks: vec![c(3, 9, "j")], git: None };
-        store.write(&s).unwrap();
-        assert_eq!(text_of(&store, "job_b").as_deref(), Some("efghij"));
+        store.write(&of_chunks("job_b", 1, &[(0, 0, "abc"), (1, 3, "def")])).unwrap();
+        // Memory has let go of "abc" and the front of "def" since.
+        store.write(&Snapshot { first_at: 4, kept_bytes: 5, min_seq: Some(1), ..of_chunks("job_b", 2, &[(2, 6, "ghi")]) }).unwrap();
+        assert_eq!(store.load("job_b").unwrap().unwrap().chunks, vec![chunk(0, 0, JobStream::Stdout, "abc"), chunk(1, 3, JobStream::Stdout, "def"), chunk(2, 6, JobStream::Stdout, "ghi")]);
+        assert_eq!(meta(&store, "job_b"), (0, 9));
+        // Its end, with nothing new: all stays, and so does where it ends.
+        let end = Snapshot { total_end: 9, first_at: 9, kept_bytes: 0, ended: true, ended_at_ms: Some(5), ..of_chunks("job_b", 3, &[]) };
+        store.write(&end).unwrap();
+        assert_eq!(store.read("job_b", &OutputQuery::from_after(0)).unwrap().unwrap(), json!({ "chunks": [{ "stream": "stdout", "text": "abc" }, { "stream": "stdout", "text": "def" }, { "stream": "stdout", "text": "ghi" }], "next": 9, "end": 9, "dropped": false }));
+        assert!(store.stands("job_b").unwrap().unwrap().ended);
+    }
+
+    /// A chunk two snapshots carry (the word of the first's write came after
+    /// the second was taken) is kept once, counted once, and never brings
+    /// back what was cut of it.
+    #[test]
+    fn overlapping_snapshots_neither_count_twice_nor_bring_back_what_was_cut() {
+        let dir = Dir::new("overlap");
+        let store = JobOutputStore::open_with(&dir.db(), Retention { disk_keep_bytes: 8, ..loose() }).unwrap();
+        store.write(&of_chunks("job_o", 1, &[(0, 0, "abcd"), (1, 4, "efgh")])).unwrap();
+        assert_eq!(meta(&store, "job_o"), (0, 8));
+        store.write(&of_chunks("job_o", 2, &[(0, 0, "abcd"), (1, 4, "efgh"), (2, 8, "ij")])).unwrap();
+        assert_eq!(meta(&store, "job_o"), (2, 8));
+        // All of them again, and nothing new.
+        store.write(&of_chunks("job_o", 3, &[(0, 0, "abcd"), (1, 4, "efgh"), (2, 8, "ij")])).unwrap();
+        assert_eq!(meta(&store, "job_o"), (2, 8));
+        assert_eq!(store.load("job_o").unwrap().unwrap().chunks, vec![chunk(0, 2, JobStream::Stdout, "cd"), chunk(1, 4, JobStream::Stdout, "efgh"), chunk(2, 8, JobStream::Stdout, "ij")]);
+        assert_eq!(store.stands("job_o").unwrap().unwrap().version, 3);
+    }
+
+    /// Past its own bound the disk cuts the front, on character boundaries,
+    /// and keeps exactly where what is left starts and how much it is,
+    /// however what was printed was parted into writes.
+    #[test]
+    fn what_is_past_the_disks_bound_is_cut_from_the_front_exactly() {
+        let printed: Vec<String> = (0..40).map(|n| format!("{n}{}", "é".repeat(n % 7))).collect();
+        let whole = printed.concat();
+        for keep in [0, 1, 2, 9, 10, 11, 64] {
+            for each in [1, 3, 40] {
+                let dir = Dir::new(&format!("bound-{keep}-{each}"));
+                let store = JobOutputStore::open_with(&dir.db(), Retention { disk_keep_bytes: keep, ..loose() }).unwrap();
+                let (mut at, mut seq) = (0u64, 0u64);
+                for (n, batch) in printed.chunks(each).enumerate() {
+                    let mut chunks = Vec::new();
+                    for text in batch {
+                        chunks.push((seq, at, text.as_str()));
+                        seq += 1;
+                        at += text.len() as u64;
+                    }
+                    store.write(&of_chunks("job_c", n as u64 + 1, &chunks)).unwrap();
+                    let first = ceil_char(&whole, (at as usize).saturating_sub(keep as usize)) as u64;
+                    assert_eq!(meta(&store, "job_c"), (first, at - first), "{keep}, {each}, {at}");
+                    assert_eq!(text_of(&store, "job_c").unwrap(), whole[first as usize..at as usize], "{keep}, {each}, {at}");
+                    for after in [first.saturating_sub(1), first, first + 1] {
+                        let read = store.read("job_c", &OutputQuery::from_after(after)).unwrap().unwrap();
+                        assert_eq!((read["dropped"].as_bool(), read["end"].as_u64()), (Some(after < first), Some(at)), "{keep}, {each}, {at}, from {after}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Output memory let go of before it was ever written leaves a gap: what
+    /// was kept before it goes, so what is kept is one run of bytes.
+    #[test]
+    fn a_gap_before_what_is_new_lets_go_of_what_was_kept() {
+        let dir = Dir::new("gap");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        store.write(&of_chunks("job_g", 1, &[(0, 0, "abc"), (1, 3, "def")])).unwrap();
+        store.write(&of_chunks("job_g", 2, &[(7, 50, "uvw"), (8, 53, "xyz")])).unwrap();
+        assert_eq!(store.load("job_g").unwrap().unwrap().chunks, vec![chunk(7, 50, JobStream::Stdout, "uvw"), chunk(8, 53, JobStream::Stdout, "xyz")]);
+        assert_eq!(meta(&store, "job_g"), (50, 6));
+        assert_eq!(store.read("job_g", &OutputQuery::from_after(0)).unwrap().unwrap(), json!({ "chunks": [{ "stream": "stdout", "text": "uvw" }, { "stream": "stdout", "text": "xyz" }], "next": 56, "end": 56, "dropped": true }));
+        // One that joins on, no gap: both stay.
+        store.write(&of_chunks("job_g", 3, &[(9, 56, "!")])).unwrap();
+        assert_eq!(meta(&store, "job_g"), (50, 7));
+        // More was printed and none of it is left: none is kept.
+        store.write(&Snapshot { total_end: 90, ..of_chunks("job_g", 4, &[]) }).unwrap();
+        assert_eq!(meta(&store, "job_g"), (90, 0));
+    }
+
+    /// The disk's tail, read back only as far as it may tell of, is what
+    /// [`tail_chunks`] gives of all it keeps: wherever it starts, with a key
+    /// across chunks, a name far back on its stream's line, and another
+    /// stream between.
+    #[test]
+    fn the_disks_tail_is_the_tail_of_all_it_keeps() {
+        let token = "Zq7w".repeat(20);
+        let (long, noise) = (format!("{}\n", "x".repeat(3 * TAIL_LEAD_BYTES)), "ok\n".repeat(5_000));
+        let (front, back) = token.split_at(33);
+        let (bearer, rest) = (format!("> Authorization: Bearer {front}"), format!("{back}\r\n"));
+        use JobStream::{Stderr, Stdout};
+        let jobs: [&[(JobStream, &str)]; 5] = [
+            &[(Stdout, &long), (Stdout, "one\n> Authorization: "), (Stdout, "Bearer "), (Stdout, &token), (Stdout, "\nafter\n")],
+            &[(Stderr, "> Authorization: Bearer "), (Stdout, &noise), (Stderr, &token), (Stdout, "done\n")],
+            &[(Stderr, "early\n"), (Stdout, &noise), (Stdout, &bearer), (Stderr, "warning: é\n"), (Stdout, &rest)],
+            &[(Stdout, &long), (Stdout, &long[1..])],
+            &[(Stderr, "é"), (Stdout, "é")],
+        ];
+        let dir = Dir::new("tail-reach");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        for (n, chunks) in jobs.iter().enumerate() {
+            let job = format!("job_{n}");
+            store.write(&ended_chunks(&job, 1, chunks)).unwrap();
+            let all: usize = chunks.iter().map(|(_, text)| text.len()).sum();
+            for most in (0..400).chain([4_096, TAIL_LEAD_BYTES, 16_000, all, all + 1]) {
+                let tail = store.tail(&job, most).unwrap();
+                assert_eq!(tail, Some((all as u64, tail_chunks(chunks.iter().copied(), most))), "{n}, {most}");
+                assert!(!tail.unwrap().1.contains("Zq7"), "{n}, {most}");
+            }
+        }
+        // And it does not read on for a stream the tail holds nothing of.
+        let mut reach = TailReach::of(4);
+        reach.back_over(Stdout, "a line\nlast");
+        assert!(reach.is_whole());
+        let mut reach = TailReach::of(4);
+        reach.back_over(Stdout, "no line ends, then last");
+        assert!(!reach.is_whole());
+        reach.back_over(Stderr, &noise);
+        assert!(!reach.is_whole());
+        reach.back_over(Stdout, "\n");
+        assert!(reach.is_whole());
     }
 
     /// [`tail_chunks`] of what stdout alone printed.
@@ -1684,7 +1944,7 @@ mod tests {
         assert_eq!(store.load("job_r").unwrap().unwrap().total_end, 4);
         drop(writing);
         // And the reader sees what is written after it opened.
-        store.write(&snap("job_r", 2, "kept more", Some(6))).unwrap();
+        store.write(&adds("job_r", 2, (1, 4), " more", Some(6))).unwrap();
         assert_eq!(text_of(&store, "job_r").as_deref(), Some("kept more"));
         let limit: i64 = store.conn().query_row("PRAGMA journal_size_limit", [], |row| row.get(0)).unwrap();
         assert_eq!(limit, 64 * 1024 * 1024);
@@ -1746,7 +2006,7 @@ mod tests {
         let unborn = PackGit { head: None, tree: None, dirty: false, dirty_paths: Vec::new() };
         store.write(&Snapshot { git: Some(unborn.clone()), ..snap("job_unborn", 1, "x", Some(9)) }).unwrap();
         // A later snapshot that says nothing of Git keeps what was said.
-        store.write(&snap("job_git", 2, "built and tested", Some(10))).unwrap();
+        store.write(&adds("job_git", 2, (1, 5), " and tested", Some(10))).unwrap();
         drop(store);
         let store = JobOutputStore::open(&dir.db()).unwrap();
         assert_eq!(store.load("job_git").unwrap().unwrap().git, Some(git.clone()));
@@ -1829,6 +2089,7 @@ mod tests {
             min_retain_ms: i64::MAX,
             hard_max_jobs: 1_000,
             hard_max_bytes: u64::MAX,
+            disk_keep_bytes: u64::MAX,
             compact_tail_bytes: 16,
             full_keep_jobs: 1_000,
             full_min_retain_ms: i64::MAX,
@@ -1844,7 +2105,8 @@ mod tests {
         assert_eq!((r.compact_tail_bytes, r.full_keep_jobs, r.full_min_retain_ms, r.full_max_bytes), (16 * 1024, 1024, 24 * 60 * 60 * 1000, 512 * 1024 * 1024));
         assert_eq!((r.keep_jobs, r.min_retain_ms, r.hard_max_jobs, r.hard_max_bytes), (4096, 7 * 24 * 60 * 60 * 1000, 32_768, 1024 * 1024 * 1024));
         assert!(r.full_max_bytes < r.hard_max_bytes && r.full_keep_jobs < r.keep_jobs && r.full_min_retain_ms < r.min_retain_ms);
-        assert!(r.compact_tail_bytes < KEEP_BYTES as u64);
+        assert_eq!((r.disk_keep_bytes, DISK_KEEP_BYTES), (8 * 1024 * 1024, 8 * 1024 * 1024));
+        assert!(r.compact_tail_bytes < r.disk_keep_bytes && (KEEP_BYTES as u64) < r.disk_keep_bytes);
         // The budget split: full-size output up to its ceiling, and every
         // other job kept as a tail, fit under the hard byte ceiling.
         const { assert!(DISK_FULL_MAX_BYTES + DISK_HARD_MAX_JOBS * COMPACT_TAIL_BYTES <= DISK_HARD_MAX_BYTES) };
@@ -1950,6 +2212,33 @@ mod tests {
         assert_eq!(read["git_dirty_paths"], json!(["?? verify-src/", " M src/lib.rs"]), "why it read dirty survives compaction");
     }
 
+    /// Cut from many chunks, a job keeps exactly its newest bytes that fit
+    /// on a character boundary, wherever the cut falls: where they start, how
+    /// many they are, and where in Git its folder was packed from.
+    #[test]
+    fn compaction_of_many_chunks_keeps_exactly_the_newest_that_fit() {
+        let printed: Vec<String> = (0..30).map(|n| format!("{n}{}", "é".repeat(n % 5))).collect();
+        let whole = printed.concat();
+        let parts: Vec<(JobStream, &str)> = printed.iter().enumerate().map(|(n, text)| (if n % 3 == 0 { JobStream::Stderr } else { JobStream::Stdout }, text.as_str())).collect();
+        let git = PackGit { head: Some("a".repeat(40)), tree: Some("b".repeat(40)), dirty: true, dirty_paths: vec!["?? verify-src/".into()] };
+        for tail in 1..40 {
+            let dir = Dir::new(&format!("compact-many-{tail}"));
+            let store = JobOutputStore::open_with(&dir.db(), Retention { compact_tail_bytes: tail, full_keep_jobs: 0, full_min_retain_ms: 0, ..loose() }).unwrap();
+            let all = Snapshot { git: Some(git.clone()), ..ended_chunks("job_m", 1, &parts) };
+            store.write(&all).unwrap();
+            assert_eq!(store.prune_with_stats(1_000).unwrap(), Pruned { compacted: 1, deleted: 0 });
+            let first = ceil_char(&whole, whole.len() - tail as usize) as u64;
+            assert_eq!(meta(&store, "job_m"), (first, whole.len() as u64 - first), "{tail}");
+            let want: Vec<StoredChunk> = all
+                .chunks
+                .iter()
+                .filter(|c| c.at + c.text.len() as u64 > first)
+                .map(|c| chunk(c.seq, c.at.max(first), c.stream, &c.text[first.saturating_sub(c.at) as usize..]))
+                .collect();
+            assert_eq!(store.load("job_m").unwrap(), Some(Loaded { version: 1, total_end: whole.len() as u64, chunks: want, git: Some(git.clone()) }), "{tail}");
+        }
+    }
+
     /// A job that runs is never cut nor let go, however big and old.
     #[test]
     fn compaction_never_touches_a_job_that_runs() {
@@ -2032,9 +2321,9 @@ mod tests {
         assert_eq!(store.prune_with_stats(1_000).unwrap(), Pruned::default());
 
         // No tail to cut to, or one as big as all that is kept: never cut.
-        for tail in [0, KEEP_BYTES as u64] {
+        for tail in [0, 30] {
             let dir = Dir::new(&format!("compact-off-{tail}"));
-            let store = JobOutputStore::open_with(&dir.db(), Retention { compact_tail_bytes: tail, ..retention }).unwrap();
+            let store = JobOutputStore::open_with(&dir.db(), Retention { compact_tail_bytes: tail, disk_keep_bytes: 30, ..retention }).unwrap();
             store.write(&ended_chunks("job_off", 0, &[(JobStream::Stdout, &"z".repeat(20))])).unwrap();
             assert_eq!(store.prune_with_stats(1_000).unwrap(), Pruned::default());
             assert_eq!(meta(&store, "job_off").1, 20);

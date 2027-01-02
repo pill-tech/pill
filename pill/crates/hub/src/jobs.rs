@@ -3,12 +3,13 @@
 //!
 //! The record keeps how each job stands (`job.start`, `hub.job_state`).
 //! The hub sends a job to the node that holds its thread once the record
-//! took it, keeps what the job prints (the newest `KEEP_BYTES` of each: in
-//! memory for every job that runs and the `KEEP_JOBS` that ended last, and
-//! on the hub's disk, `crate::job_output`), and writes what the node says
-//! of it back to the record. `job.output` reads what it printed, from
-//! memory or else from disk: a job's output is on disk before its end is
-//! in the record, so it outlives the hub restarting.
+//! took it, keeps what the job prints (the newest `KEEP_BYTES` of each in
+//! memory, for every job that runs and the `KEEP_JOBS` that ended last, and
+//! far more of it on the hub's disk, `crate::job_output`), and writes what
+//! the node says of it back to the record. `job.output` reads what it
+//! printed, from memory, from disk, or from both as one: a job's output is
+//! on disk before its end is in the record, so it outlives the hub
+//! restarting.
 //!
 //! What the record says and what runs stay one: whenever the hub fails an
 //! open job (it restarted, the node never started it), it tells the node to
@@ -69,7 +70,8 @@ use crate::record::Record;
 use crate::sandboxes::{JobEnd, JobRun, Ledger, Redactor, Sandboxes};
 use crate::transcripts::Transcripts;
 
-/// What is kept of each job's output: its newest bytes.
+/// What memory keeps of each job's output: its newest bytes. What is not on
+/// disk yet is kept past it ([`Out::trim`]).
 pub const KEEP_BYTES: usize = crate::job_output::KEEP_BYTES;
 /// How many ended jobs' output is kept in memory (every job that runs is);
 /// older ones are read from disk.
@@ -1274,6 +1276,7 @@ fn hidden_for(keys: &Keys, env: &[(String, String)], reached: &(HashMap<String, 
     Ok(hidden)
 }
 
+#[derive(Clone)]
 struct Chunk {
     /// Its number in the job, one higher for each chunk.
     seq: u64,
@@ -1291,6 +1294,9 @@ struct Out {
     end: u64,
     /// Bytes kept.
     kept: usize,
+    /// How much of its output the disk keeps, when it is kept there
+    /// ([`JobOutputStore::disk_keep_bytes`]).
+    disk_keep: Option<usize>,
     started: bool,
     /// The node said how it ended, or the hub failed it.
     ended: bool,
@@ -1340,9 +1346,6 @@ struct Saved {
     version: u64,
     /// The highest chunk number written.
     seq: Option<u64>,
-    /// The oldest chunk kept (its number and start) when it was written:
-    /// cut at its front since, it is written again.
-    front: Option<(u64, u64)>,
     /// Bytes printed since the last snapshot was taken, and when it was.
     since: usize,
     at: Option<std::time::Instant>,
@@ -4813,8 +4816,10 @@ impl Jobs {
     /// `scrub`, how what it prints is redacted, is kept with it under the
     /// same lock, so nothing it says is heard before it (one it has kept).
     fn keep_from(&self, job: &JobId, node: Option<NodeId>, loaded: Option<Loaded>, scrub: Option<Scrub>) {
+        let disk_keep = self.output_store.get().map(|store| disk_keep_of(store));
         let mut inner = self.inner();
         let out = inner.jobs.entry(job.clone()).or_insert_with(|| loaded.map(Out::from_disk).unwrap_or_default());
+        out.disk_keep = disk_keep;
         out.node = node;
         if let Some(scrub) = scrub {
             if out.scrub.is_none() {
@@ -4968,8 +4973,9 @@ impl Jobs {
                 }
                 if snap.version > out.saved.version {
                     out.saved.version = snap.version;
-                    out.saved.front = snap.min_seq.and_then(|min| snap.chunks.iter().find(|c| c.seq == min).map(|c| (c.seq, c.at)).or(out.saved.front.filter(|f| f.0 == min)));
                 }
+                // What is on disk now need not all stay in memory.
+                out.trim();
                 // What it showed up to here is on disk: where its output
                 // was read to then may be noted in the journal.
                 while out.reads.front().is_some_and(|(version, _, _)| *version <= out.saved.version) {
@@ -10719,22 +10725,42 @@ impl Jobs {
     }
 
     /// What a job printed, as `job.output` gives it for `query`: from
-    /// memory, or else from what the disk kept (a job that ended long ago,
-    /// or before the hub restarted). Blocking: call it off the runtime.
+    /// memory, from what the disk kept (a job that ended long ago, or before
+    /// the hub restarted), or from both as one, where a job in memory is
+    /// asked for what only the disk still has. Alike in each: a read says
+    /// the same while a job runs, once it ended and after a restart.
+    /// Blocking: call it off the runtime.
     ///
-    /// The jobs' lock is held only to copy a job's kept output out (at most
-    /// `KEEP_BYTES`); a `grep` is matched on that copy once it is let go,
-    /// so no read ever keeps other jobs' output or ends waiting on it.
+    /// The jobs' lock is held only to copy what memory keeps of a job out;
+    /// the disk is read, and a `grep` matched, once it is let go, so no read
+    /// ever keeps other jobs' output or ends waiting on it. A read memory
+    /// answers alone ([`HeldOutput::answers`]), as one of the newest bytes or
+    /// one that follows a job as it prints, never reads the disk.
     pub fn read(&self, job: &JobId, query: &OutputQuery) -> Option<Value> {
-        if let Some(held) = self.held(job) {
-            return Some(held.read(query));
+        let unread = |err: String| eprintln!("pill-hub: job {job}'s kept output could not be read: {err}");
+        let store = self.output_store.get();
+        let Some(held) = self.held(job) else {
+            return store?.read(job.as_str(), query).unwrap_or_else(|err| {
+                unread(err);
+                None
+            });
+        };
+        let Some(store) = store.filter(|_| !held.answers(query)) else { return Some(held.read(query)) };
+        match store.load(job.as_str()) {
+            Ok(Some(loaded)) => Some(held.after(loaded, disk_keep_of(store)).read(query)),
+            // None of it is on disk yet: memory has all there is.
+            Ok(None) => Some(held.read(query)),
+            Err(err) => {
+                unread(err);
+                Some(held.read(query))
+            }
         }
-        let store = self.output_store.get()?;
-        store.read(job.as_str(), query).unwrap_or_else(|err| {
-            eprintln!("pill-hub: job {job}'s kept output could not be read: {err}");
-            None
-        })
     }
+}
+
+/// [`JobOutputStore::disk_keep_bytes`], as memory counts.
+fn disk_keep_of(store: &JobOutputStore) -> usize {
+    usize::try_from(store.disk_keep_bytes()).unwrap_or(usize::MAX)
 }
 
 impl Jobs {
@@ -10748,37 +10774,132 @@ impl Jobs {
 
 /// A job's output copied out of memory, to be read with no lock held.
 struct HeldOutput {
-    chunks: Vec<(u64, JobStream, String)>,
+    chunks: VecDeque<Chunk>,
     end: u64,
     git: Option<pill_proto::sandbox_jobs::PackGit>,
 }
 
 impl HeldOutput {
     fn read(&self, query: &OutputQuery) -> Value {
-        let mut out = crate::job_output::read_chunks(self.chunks.iter().map(|(at, stream, text)| (*at, *stream, text.as_str())), self.end, query);
+        let mut out = crate::job_output::read_chunks(self.chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), self.end, query);
         crate::job_output::attach_git(&mut out, self.git.as_ref());
         out
     }
+
+    /// Where the oldest byte memory keeps starts.
+    fn first(&self) -> u64 {
+        self.chunks.front().map_or(self.end, |c| c.at)
+    }
+
+    /// Whether memory alone answers `query` as it would with all the disk
+    /// keeps before it: nothing was let go, or the read starts within what
+    /// is left, says nothing of what is before that (a thread's `note` on
+    /// earlier bytes names one a read's length before its start), and shows
+    /// no line whose start may have been let go ([`Self::shows_whole_lines`]).
+    /// A `grep` is matched on all there is.
+    fn answers(&self, query: &OutputQuery) -> bool {
+        use pill_proto::reads::JobOutputFrom;
+        let first = self.first();
+        if first == 0 {
+            return true;
+        }
+        if query.grep.is_some() {
+            return false;
+        }
+        let newest = |bytes: usize| self.end.saturating_sub(bytes as u64);
+        let (from, tells_of) = match query.from {
+            JobOutputFrom::Head => (query.after, query.after),
+            JobOutputFrom::Tail if query.cursor => (newest(query.max_bytes), newest(query.max_bytes.saturating_mul(2))),
+            JobOutputFrom::Tail => (newest(query.max_bytes), newest(query.max_bytes)),
+        };
+        tells_of >= first && self.shows_whole_lines(from)
+    }
+
+    /// Whether memory holds the start of each line a read from byte `from`
+    /// on shows any of, on each stream. What tells that a line holds a key
+    /// may stand anywhere before it on that line, so a line whose start was
+    /// let go is read with what the disk has of it: else the rest of the key
+    /// would be shown.
+    fn shows_whole_lines(&self, from: u64) -> bool {
+        // For stdout, then stderr: whether a line ended before what is shown.
+        let mut begun = [false; 2];
+        self.chunks.iter().all(|c| {
+            let begun = &mut begun[usize::from(c.stream == JobStream::Stderr)];
+            let before = from.saturating_sub(c.at).min(c.text.len() as u64) as usize;
+            *begun = *begun || c.text.as_bytes()[..before].contains(&b'\n');
+            *begun || before == c.text.len()
+        })
+    }
+
+    /// What the disk had of the job, read after this copy was taken, and
+    /// what this has that was not written yet, as one: its newest `most`
+    /// bytes, as the disk will keep it once all is written.
+    fn after(mut self, loaded: Loaded, most: usize) -> HeldOutput {
+        let disk_first = loaded.chunks.first().map_or(loaded.total_end, |c| c.at);
+        let written = loaded.chunks.last().map(|c| c.seq);
+        let newer = self.chunks.iter().position(|c| written.is_none_or(|seq| c.seq > seq)).unwrap_or(self.chunks.len());
+        // The disk has nothing before what memory has (its output was cut
+        // to its tail since), or ends before what memory has not written
+        // starts: memory has the longest run up to its end.
+        if disk_first > self.first() || self.chunks.get(newer).is_some_and(|c| c.at > loaded.total_end) {
+            return self;
+        }
+        let newer = self.chunks.split_off(newer);
+        let mut chunks: VecDeque<Chunk> = loaded.chunks.into_iter().map(Chunk::from).collect();
+        chunks.extend(newer);
+        let mut kept: usize = chunks.iter().map(|c| c.text.len()).sum();
+        while kept > most {
+            kept -= cut_oldest(&mut chunks, kept - most);
+        }
+        HeldOutput { chunks, end: self.end.max(loaded.total_end), git: self.git.or(loaded.git) }
+    }
+}
+
+impl From<StoredChunk> for Chunk {
+    fn from(c: StoredChunk) -> Chunk {
+        Chunk { seq: c.seq, at: c.at, stream: c.stream, text: c.text }
+    }
+}
+
+/// Cuts up to `over` bytes, one or more, from the oldest chunk, and what is
+/// left of a character that ends past them: it goes whole when nothing of it
+/// is left. How many bytes went. Cut until no more than some number are kept,
+/// what is left starts at the first character within that many bytes of the
+/// end, however it was parted into chunks and however often it was cut.
+fn cut_oldest(chunks: &mut VecDeque<Chunk>, over: usize) -> usize {
+    let Some(oldest) = chunks.front_mut() else { return over };
+    let cut = crate::job_output::ceil_char(&oldest.text, over);
+    if cut == oldest.text.len() {
+        chunks.pop_front();
+    } else {
+        oldest.text.drain(..cut);
+        oldest.at += cut as u64;
+    }
+    cut
 }
 
 impl Out {
-    /// A job's output as the disk kept it, written there already.
+    /// A job's output as the disk kept it, written there already: numbered
+    /// on from all of it, its newest `KEEP_BYTES` in memory. What is older
+    /// stays on disk.
     fn from_disk(loaded: Loaded) -> Out {
         let kept = loaded.chunks.iter().map(|c| c.text.len()).sum();
-        let next_seq = loaded.chunks.iter().map(|c| c.seq + 1).max().unwrap_or(0);
-        let saved = Saved { version: loaded.version, seq: loaded.chunks.last().map(|c| c.seq), front: loaded.chunks.first().map(|c| (c.seq, c.at)), ..Saved::default() };
-        let chunks = loaded.chunks.into_iter().map(|c| Chunk { seq: c.seq, at: c.at, stream: c.stream, text: c.text }).collect();
-        Out { chunks, end: loaded.total_end, kept, next_seq, version: loaded.version, saved, git: loaded.git, ..Out::default() }
+        let seq = loaded.chunks.last().map(|c| c.seq);
+        let saved = Saved { version: loaded.version, seq, ..Saved::default() };
+        let chunks = loaded.chunks.into_iter().map(Chunk::from).collect();
+        let mut out = Out { chunks, end: loaded.total_end, kept, next_seq: seq.map_or(0, |seq| seq + 1), version: loaded.version, saved, git: loaded.git, ..Out::default() };
+        out.trim();
+        out
     }
 
     /// How its output stands, to be written to disk: the chunks not
-    /// written yet, and the oldest kept when its front was cut since.
+    /// written yet, to be added to those that are.
     fn snapshot(&self, job: &JobId) -> Snapshot {
         let front = self.chunks.front().map(|c| (c.seq, c.at));
         let chunks = self
             .chunks
             .iter()
-            .filter(|c| self.saved.seq.is_none_or(|seq| c.seq > seq) || (Some((c.seq, c.at)) == front && front != self.saved.front))
+            .filter(|c| !self.is_saved(c))
             .map(|c| StoredChunk { seq: c.seq, at: c.at, stream: c.stream, text: c.text.clone() })
             .collect();
         Snapshot {
@@ -10805,28 +10926,35 @@ impl Out {
         self.next_seq += 1;
         self.end += len as u64;
         self.kept += len;
-        while self.kept > KEEP_BYTES {
-            let Some(first) = self.chunks.front_mut() else { break };
-            let over = self.kept - KEEP_BYTES;
-            if first.text.len() <= over {
-                self.kept -= first.text.len();
-                self.chunks.pop_front();
-                continue;
+        self.trim();
+    }
+
+    /// Whether a chunk is on disk, as far as the hub knows.
+    fn is_saved(&self, chunk: &Chunk) -> bool {
+        self.saved.seq.is_some_and(|seq| chunk.seq <= seq)
+    }
+
+    /// Lets go of the oldest output past what memory keeps: `KEEP_BYTES`, or
+    /// less where the disk keeps less. What is to be written to disk and is
+    /// not yet stays past that, or what a job printed early in a burst would
+    /// be nowhere: up to as much as the disk will keep of it.
+    fn trim(&mut self) {
+        while let Some(oldest) = self.chunks.front() {
+            let most = match self.disk_keep {
+                Some(disk_keep) if !self.is_saved(oldest) => disk_keep,
+                Some(disk_keep) => KEEP_BYTES.min(disk_keep),
+                None => KEEP_BYTES,
+            };
+            if self.kept <= most {
+                break;
             }
-            // Cut at the first character boundary at or past `over`.
-            let mut cut = over;
-            while !first.text.is_char_boundary(cut) {
-                cut += 1;
-            }
-            first.text.drain(..cut);
-            first.at += cut as u64;
-            self.kept -= cut;
+            self.kept -= cut_oldest(&mut self.chunks, self.kept - most);
         }
     }
 
     /// Its kept output, copied to be read once the jobs' lock is let go.
     fn held(&self) -> HeldOutput {
-        HeldOutput { chunks: self.chunks.iter().map(|c| (c.at, c.stream, c.text.clone())).collect(), end: self.end, git: self.git.clone() }
+        HeldOutput { chunks: self.chunks.clone(), end: self.end, git: self.git.clone() }
     }
 
     #[cfg(test)]
@@ -20079,8 +20207,60 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(again.read(&job, &OutputQuery::from_after(9)).unwrap()["chunks"][0]["text"], "late\n");
     }
 
-    /// Past `KEEP_BYTES`, the oldest is cut, on character boundaries, alike
-    /// in memory and on disk: a restart reads it as memory did.
+    /// Each way `job.output` is asked, reading around each of `at`.
+    fn every_query(at: &[u64]) -> Vec<OutputQuery> {
+        use pill_proto::reads::JobOutputFrom::{Head, Tail};
+        let asked = |args: Value, cursor: bool| {
+            let mut args = args;
+            args["job"] = json!("job_01M9D1C1B0AAH8K71QE6PTNPP8");
+            OutputQuery::from_args_for(&serde_json::from_value(args).unwrap(), cursor).unwrap()
+        };
+        let mut queries = Vec::new();
+        for cursor in [false, true] {
+            for args in [
+                json!({}),
+                json!({ "from": "tail" }),
+                json!({ "from": "tail", "max_bytes": 7 }),
+                json!({ "grep": "FAIL early_probe" }),
+                json!({ "grep": "^(fail|error|last)", "regex": true }),
+                json!({ "grep": "a", "from": "tail", "max_bytes": 500 }),
+                json!({ "grep": "no line holds it" }),
+            ] {
+                queries.push(asked(args, cursor));
+            }
+            for at in at {
+                for from in [at.saturating_sub(1), *at, at + 1] {
+                    queries.push(asked(json!({ "after": from, "max_bytes": 300 }), cursor));
+                }
+                queries.push(asked(json!({ "after": at, "grep": "error", "max_bytes": 300 }), cursor));
+                queries.push(OutputQuery { after: *at, max_bytes: READ_MOST, from: Head, grep: None, cursor, bounded: cursor });
+            }
+            for max_bytes in [1, 1_000, KEEP_BYTES / 2 - 1, KEEP_BYTES / 2, KEEP_BYTES / 2 + 1, KEEP_BYTES - 1, KEEP_BYTES, KEEP_BYTES + 1, usize::MAX] {
+                queries.push(OutputQuery { after: 0, max_bytes, from: Tail, grep: None, cursor, bounded: false });
+            }
+        }
+        queries
+    }
+
+    /// Both hubs' jobs give the same answer, byte for byte, to every query.
+    fn read_alike(one: &Jobs, other: &Jobs, job: &JobId, at: &[u64]) {
+        for query in every_query(at) {
+            let (one, other) = (one.read(job, &query).expect("kept"), other.read(job, &query).expect("kept"));
+            assert!(serde_json::to_string(&one).unwrap() == serde_json::to_string(&other).unwrap(), "{query:?}");
+        }
+    }
+
+    /// Where what memory keeps of a job starts, and how much it is.
+    fn in_memory(jobs: &Jobs, job: &JobId) -> (u64, usize) {
+        let inner = jobs.inner();
+        let out = inner.jobs.get(job).expect("in memory");
+        assert_eq!(out.kept, out.chunks.iter().map(|c| c.text.len()).sum::<usize>());
+        (out.chunks.front().map_or(out.end, |c| c.at), out.kept)
+    }
+
+    /// Past `KEEP_BYTES`, memory lets the oldest go, on character
+    /// boundaries, and the disk keeps it: every read gives all of it, the
+    /// same from a hub that restarted.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn output_cut_past_what_is_kept_reads_the_same_from_disk() {
         let mut w = World::new("output-cut").await;
@@ -20095,34 +20275,302 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
         outs.push(JobOutKind::Ended { exit_code: Some(0), stopped: false });
         says(&jobs, &node, &job, outs).await;
+        let (first, kept) = in_memory(&jobs, &job);
+        assert!(first > 0 && kept <= KEEP_BYTES && kept > KEEP_BYTES - 4, "memory lets go of what is on disk: {first}, {kept}");
         let memory = jobs.read(&job, &OutputQuery::from_after(0)).unwrap();
-        assert_eq!(memory["end"], 7 * 100_001);
-        assert_eq!(memory["dropped"], true);
-        let first = { jobs.inner().jobs.get(&job).unwrap().chunks.front().unwrap().at };
-        assert!(first > 0 && jobs.inner().jobs.get(&job).unwrap().kept <= KEEP_BYTES);
+        assert_eq!((memory["end"].as_u64(), memory["dropped"].as_bool()), (Some(7 * 100_001), Some(false)));
         let again = w.kept_jobs();
         again.sweep().await;
-        for after in [0, first - 1, first, first + 1, first + 3, 300_000, 400_001, 7 * 100_001 - 10, 7 * 100_001] {
-            let (m, d) = (jobs.read(&job, &OutputQuery::from_after(after)).unwrap(), again.read(&job, &OutputQuery::from_after(after)).expect("read from disk"));
-            assert_eq!(m, d, "from {after}");
-            assert_eq!(d["dropped"], after < first, "from {after}");
-        }
-        // Read on to the end, a piece at a time, from disk.
-        let (mut at, mut all) = (0, String::new());
-        loop {
-            let read = again.read(&job, &OutputQuery::from_after(at)).unwrap();
-            for c in read["chunks"].as_array().unwrap() {
-                all.push_str(c["text"].as_str().unwrap());
+        assert!(again.inner().jobs.is_empty());
+        read_alike(&jobs, &again, &job, &[0, first, 300_000, 400_001, 7 * 100_001 - 10, 7 * 100_001]);
+        // Read on to the end, a piece at a time, from either: all of it.
+        let want: String = (0..7).map(|n| format!("{n}{}", "é".repeat(50_000))).collect();
+        for hub in [&jobs, &again] {
+            let (mut at, mut all) = (0, String::new());
+            loop {
+                let read = hub.read(&job, &OutputQuery::from_after(at)).unwrap();
+                assert_eq!(read["dropped"], false);
+                for c in read["chunks"].as_array().unwrap() {
+                    all.push_str(c["text"].as_str().unwrap());
+                }
+                let next = read["next"].as_u64().unwrap();
+                if next == read["end"].as_u64().unwrap() {
+                    break;
+                }
+                assert!(next > at);
+                at = next;
             }
-            let next = read["next"].as_u64().unwrap();
-            if next == read["end"].as_u64().unwrap() {
-                break;
-            }
-            assert!(next > at);
-            at = next;
+            assert!(all == want, "{} bytes of {}", all.len(), want.len());
         }
-        assert_eq!(all.len(), jobs.inner().jobs.get(&job).unwrap().kept);
-        assert!(all.ends_with(&format!("6{}", "é".repeat(50_000))));
+    }
+
+    /// A compound command whose first step failed early and whose next ones
+    /// printed far past what memory keeps: what the first said still reads,
+    /// from the start and by `grep`, once it ended and after a restart.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_early_failure_still_reads_after_much_more_was_printed() {
+        let mut w = World::new("output-early-failure").await;
+        let jobs = w.kept_jobs();
+        let job = w.job().await;
+        jobs.start(job.clone()).await;
+        let node = w.node.clone();
+        let mut outs = vec![JobOutKind::Started, printed_on(JobStream::Stdout, "FAIL early_probe\n")];
+        let passes = "test some::module::case ... ok\n".repeat(1_000);
+        for _ in 0..40 {
+            outs.push(printed_on(JobStream::Stdout, &passes));
+        }
+        outs.push(printed_on(JobStream::Stderr, "error: one step failed\n"));
+        outs.push(JobOutKind::Ended { exit_code: Some(1), stopped: false });
+        says(&jobs, &node, &job, outs).await;
+        let end = 17 + 40 * passes.len() as u64 + 23;
+        assert!(end > 1_200_000);
+        let (first, kept) = in_memory(&jobs, &job);
+        assert!(first > 17 && kept <= KEEP_BYTES, "memory has let go of it: {first}, {kept}");
+        let again = w.kept_jobs();
+        again.sweep().await;
+        let asked = |args: Value| {
+            let mut args = args;
+            args["job"] = json!(job);
+            OutputQuery::from_args_for(&serde_json::from_value(args).unwrap(), true).unwrap()
+        };
+        for hub in [&jobs, &again] {
+            let head = hub.read(&job, &asked(json!({ "after": 0, "from": "head" }))).unwrap();
+            assert!(head["chunks"][0]["text"].as_str().unwrap().starts_with("FAIL early_probe\ntest some"), "{head}");
+            assert_eq!((head["dropped"].as_bool(), head["end"].as_u64()), (Some(false), Some(end)));
+            let found = hub.read(&job, &asked(json!({ "grep": "FAIL early_probe" }))).unwrap();
+            assert_eq!((&found["chunks"], &found["dropped"], &found["truncated"]), (&json!([{ "stream": "stdout", "text": "FAIL early_probe\n" }]), &json!(false), &json!(false)));
+            // A thread's own read: the newest bytes, and that there are more.
+            let tail = hub.read(&job, &asked(json!({}))).unwrap();
+            assert_eq!((tail["more_earlier"].as_bool(), tail["dropped"].as_bool()), (Some(true), Some(false)), "{tail}");
+            assert_eq!(tail["chunks"].as_array().unwrap().last().unwrap()["text"], "error: one step failed\n");
+        }
+        read_alike(&jobs, &again, &job, &[0, 17, first, end - 23, end]);
+    }
+
+    /// A job that runs reads as one from what the disk has and what memory
+    /// has not written yet, each byte once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_jobs_output_reads_as_one_from_disk_and_memory() {
+        let w = World::new("output-merge").await;
+        let jobs = w.kept_jobs();
+        let store = jobs.output_store.get().unwrap().clone();
+        let job: JobId = IdGen::new().id(1);
+        jobs.keep(&job, None);
+        let push = |stream: JobStream, text: &str| jobs.inner().jobs.get_mut(&job).unwrap().push(stream, text.to_owned());
+        let save = || {
+            let snap = jobs.inner().jobs.get(&job).unwrap().snapshot(&job);
+            assert!(store.write(&snap).unwrap());
+            jobs.saved(&snap, Ok(true), true);
+        };
+        let mut all = String::new();
+        for n in 0..8 {
+            let text = format!("error: step {n} of eight\n{}\n", "é".repeat(50_000));
+            push(if n % 2 == 0 { JobStream::Stdout } else { JobStream::Stderr }, &text);
+            all.push_str(&text);
+            save();
+        }
+        let written = all.len() as u64;
+        for text in ["not written yet\n", "last of all\n"] {
+            push(JobStream::Stdout, text);
+            all.push_str(text);
+        }
+        assert_eq!(store.stands(job.as_str()).unwrap().unwrap().total_end, written, "the newest is in memory alone");
+        let (first, kept) = in_memory(&jobs, &job);
+        assert!(first > 0 && kept <= KEEP_BYTES);
+        let (mut at, mut read) = (0, String::new());
+        while at < all.len() as u64 {
+            let page = jobs.read(&job, &OutputQuery::from_after(at)).unwrap();
+            assert_eq!((page["end"].as_u64(), page["dropped"].as_bool()), (Some(all.len() as u64), Some(false)));
+            read.extend(page["chunks"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap()));
+            at = page["next"].as_u64().unwrap();
+        }
+        assert!(read == all, "{} bytes of {}", read.len(), all.len());
+        // Once it is written, a hub that restarts reads what it read then.
+        let queries = every_query(&[0, first, written, all.len() as u64]);
+        let before: Vec<Option<Value>> = queries.iter().map(|query| jobs.read(&job, query)).collect();
+        save();
+        let again = w.kept_jobs();
+        for (query, before) in queries.iter().zip(before) {
+            assert!(again.read(&job, query) == before && jobs.read(&job, query) == before, "{query:?}");
+        }
+    }
+
+    /// A line whose start memory let go of is never read from memory alone:
+    /// what tells its key may be in what went, and the rest of the key would
+    /// be shown until the hub restarted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_across_where_memory_starts_is_hidden_as_from_disk() {
+        let w = World::new("output-key-across").await;
+        let jobs = w.kept_jobs();
+        let job: JobId = IdGen::new().id(1);
+        jobs.keep(&job, None);
+        let (before, key) = ("GET https://h/?_token=", "k3y".repeat(40));
+        // Memory comes to start inside the key.
+        let after = format!("\n{}\n", "x".repeat(KEEP_BYTES - 62));
+        {
+            let mut inner = jobs.inner();
+            let out = inner.jobs.get_mut(&job).unwrap();
+            out.push(JobStream::Stderr, "early\n".into());
+            out.push(JobStream::Stdout, format!("{before}{key}"));
+            out.push(JobStream::Stdout, after.clone());
+            out.push(JobStream::Stderr, "no line of it ended in memory".into());
+        }
+        jobs.finish(&job).await;
+        let (first, _) = in_memory(&jobs, &job);
+        let key_at = 6 + before.len() as u64;
+        assert!(first > key_at && first < key_at + key.len() as u64, "the premise: {first}");
+        let again = w.kept_jobs();
+        let end = jobs.inner().jobs.get(&job).unwrap().end;
+        for from in first..first + 70 {
+            let query = OutputQuery { after: from, max_bytes: 200, from: pill_proto::reads::JobOutputFrom::Head, grep: None, cursor: false, bounded: false };
+            let read = jobs.read(&job, &query).unwrap();
+            assert!(!read.to_string().contains("k3y"), "from {from}: {read}");
+            assert_eq!(Some(read), again.read(&job, &query), "from {from}");
+        }
+        read_alike(&jobs, &again, &job, &[first, key_at, end]);
+        // A read that follows what it prints asks memory alone: of a line
+        // whose start it has, or of nothing new.
+        let held = jobs.held(&job).unwrap();
+        assert!(held.answers(&OutputQuery::from_after(end)));
+        assert!(!held.answers(&OutputQuery::from_after(end - 5)), "stderr's line began before all memory has of it, as far as it knows");
+        jobs.keep(&job, None);
+        jobs.inner().jobs.get_mut(&job).unwrap().push(JobStream::Stderr, "\nnext\n".into());
+        assert!(jobs.held(&job).unwrap().answers(&OutputQuery::from_after(end + 1)));
+    }
+
+    /// Past what the disk keeps, the oldest goes from there too: a read says
+    /// so, the same while the job runs and after a restart, whatever part of
+    /// it was written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn output_past_what_the_disk_keeps_reads_the_same_before_and_after_a_restart() {
+        use crate::job_output::Retention;
+        for disk_keep_bytes in [1_000, KEEP_BYTES as u64 + 70_001] {
+            let w = World::new(&format!("output-past-disk-{disk_keep_bytes}")).await;
+            let hub = || {
+                let jobs = w.jobs(START_WITHIN);
+                jobs.use_output_store_from(Arc::new(JobOutputStore::open_with(&w.output_path(), Retention { disk_keep_bytes, ..Retention::default() }).unwrap()));
+                jobs
+            };
+            let jobs = hub();
+            let store = jobs.output_store.get().unwrap().clone();
+            let job: JobId = IdGen::new().id(1);
+            jobs.keep(&job, None);
+            for n in 0..30 {
+                let stream = if n % 4 == 1 { JobStream::Stderr } else { JobStream::Stdout };
+                let text = format!("error {n}\n{}", piece('a', 15_000 + n));
+                let snap = {
+                    let mut inner = jobs.inner();
+                    let out = inner.jobs.get_mut(&job).unwrap();
+                    out.push(stream, text);
+                    // Some pieces wait for the next write.
+                    (n % 3 == 0).then(|| out.snapshot(&job))
+                };
+                if let Some(snap) = snap {
+                    assert!(store.write(&snap).unwrap());
+                    jobs.saved(&snap, Ok(true), true);
+                }
+            }
+            // On its own: a read takes the jobs' lock again.
+            let end = jobs.inner().jobs.get(&job).unwrap().end;
+            let seen = jobs.read(&job, &OutputQuery::from_after(0)).unwrap();
+            assert_eq!(seen["dropped"], true);
+            let first = end - disk_keep_bytes;
+            let queries = every_query(&[0, first, first + 2, end - 900, end]);
+            let running: Vec<Option<Value>> = queries.iter().map(|query| jobs.read(&job, query)).collect();
+            jobs.finish(&job).await;
+            assert!(in_memory(&jobs, &job).1 <= KEEP_BYTES.min(disk_keep_bytes as usize));
+            let again = hub();
+            for (query, running) in queries.iter().zip(running) {
+                assert!(jobs.read(&job, query) == running && again.read(&job, query) == running, "{disk_keep_bytes}: {query:?}");
+            }
+            let loaded = store.load(job.as_str()).unwrap().unwrap();
+            let kept: u64 = loaded.chunks.iter().map(|c| c.text.len() as u64).sum();
+            assert!(kept <= disk_keep_bytes && kept + 2 > disk_keep_bytes && loaded.chunks[0].at == end - kept, "{disk_keep_bytes}: {kept}");
+        }
+    }
+
+    /// A burst no write kept up with is held past `KEEP_BYTES`, up to what
+    /// the disk keeps: then the oldest goes, and the disk lets go of what
+    /// was before the gap.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn output_not_written_yet_is_held_up_to_what_the_disk_keeps() {
+        use crate::job_output::Retention;
+        let w = World::new("output-burst").await;
+        let keep = KEEP_BYTES + 200_000;
+        let jobs = w.jobs(START_WITHIN);
+        jobs.use_output_store_from(Arc::new(JobOutputStore::open_with(&w.output_path(), Retention { disk_keep_bytes: keep as u64, ..Retention::default() }).unwrap()));
+        let store = jobs.output_store.get().unwrap().clone();
+        let job: JobId = IdGen::new().id(1);
+        jobs.keep(&job, None);
+        let push = |text: String| jobs.inner().jobs.get_mut(&job).unwrap().push(JobStream::Stdout, text);
+        push("written\n".into());
+        let s1 = jobs.inner().jobs.get(&job).unwrap().snapshot(&job);
+        assert!(store.write(&s1).unwrap());
+        jobs.saved(&s1, Ok(true), true);
+        push("y".repeat(KEEP_BYTES + 100_000));
+        assert_eq!(in_memory(&jobs, &job), (8, KEEP_BYTES + 100_000), "what is on disk goes, what is not stays");
+        assert_eq!(jobs.read(&job, &OutputQuery::from_after(0)).unwrap()["chunks"][0]["text"], "written\n");
+        push("z".repeat(KEEP_BYTES));
+        let end = 8 + 2 * KEEP_BYTES as u64 + 100_000;
+        assert_eq!(in_memory(&jobs, &job), (end - keep as u64, keep));
+        // The disk ends before what is left starts: memory alone is read.
+        let before = jobs.read(&job, &OutputQuery::from_after(0)).unwrap();
+        assert_eq!((before["dropped"].as_bool(), before["chunks"][0]["text"].as_str().unwrap().starts_with('y')), (Some(true), true));
+        jobs.finish(&job).await;
+        assert_eq!(in_memory(&jobs, &job), (end - KEEP_BYTES as u64, KEEP_BYTES));
+        assert_eq!(jobs.read(&job, &OutputQuery::from_after(0)), Some(before));
+        let loaded = store.load(job.as_str()).unwrap().unwrap();
+        assert_eq!((loaded.chunks[0].at, loaded.total_end), (end - keep as u64, end));
+    }
+
+    /// Kept again from disk after a restart, a job's newest `KEEP_BYTES` are
+    /// in memory, numbered on from all of it: what it prints then is added
+    /// to what the disk has, and none of that is lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_kept_again_from_disk_holds_its_newest_and_prints_on() {
+        let w = World::new("output-kept-again").await;
+        let jobs = w.kept_jobs();
+        let job: JobId = IdGen::new().id(1);
+        jobs.keep(&job, None);
+        for c in ['a', 'b', 'c', 'd', 'e'] {
+            jobs.inner().jobs.get_mut(&job).unwrap().push(JobStream::Stdout, piece(c, 100_000));
+        }
+        let snap = jobs.inner().jobs.get(&job).unwrap().snapshot(&job);
+        assert!(jobs.output_store.get().unwrap().write(&snap).unwrap());
+        let again = w.kept_jobs();
+        again.keep_again(&job, None).await;
+        let (first, kept) = in_memory(&again, &job);
+        assert!(kept <= KEEP_BYTES && kept > KEEP_BYTES - 2 && first == 5 * 200_001 - kept as u64, "{first}, {kept}");
+        assert_eq!(cursor(&again, &job), (snap.version, Some(4)));
+        again.inner().jobs.get_mut(&job).unwrap().push(JobStream::Stderr, "on\n".into());
+        let more = again.inner().jobs.get(&job).unwrap().snapshot(&job);
+        assert_eq!(more.chunks.iter().map(|c| (c.seq, c.at)).collect::<Vec<_>>(), [(5, 5 * 200_001)], "only what is new");
+        again.finish(&job).await;
+        let want: String = ['a', 'b', 'c', 'd', 'e'].map(|c| piece(c, 100_000)).concat() + "on\n";
+        let (chunks, end) = disk_state(again.output_store.get().unwrap(), &job);
+        assert!(chunks.iter().map(|c| c.text.as_str()).collect::<String>() == want && end == want.len() as u64);
+        read_alike(&again, &w.kept_jobs(), &job, &[0, first, end - 3]);
+    }
+
+    /// A job's output cut to its tail on disk while memory still has more
+    /// of it reads from memory.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn output_the_disk_cut_to_its_tail_reads_from_memory_while_it_is_there() {
+        use crate::job_output::Retention;
+        let w = World::new("output-compacted").await;
+        let jobs = w.jobs(START_WITHIN);
+        let retention = Retention { full_keep_jobs: 0, full_min_retain_ms: 0, compact_tail_bytes: 100, ..Retention::default() };
+        jobs.use_output_store_from(Arc::new(JobOutputStore::open_with(&w.output_path(), retention).unwrap()));
+        let job: JobId = IdGen::new().id(1);
+        jobs.keep(&job, None);
+        jobs.inner().jobs.get_mut(&job).unwrap().push(JobStream::Stdout, "a line\n".repeat(100_000));
+        // Its end is written, and the disk lets go of all but its tail.
+        jobs.finish(&job).await;
+        assert_eq!(disk_state(jobs.output_store.get().unwrap(), &job).0[0].at, 700_000 - 100);
+        let (first, kept) = in_memory(&jobs, &job);
+        assert_eq!((first, kept), (700_000 - KEEP_BYTES as u64, KEEP_BYTES));
+        let read = jobs.read(&job, &OutputQuery::from_after(0)).unwrap();
+        assert_eq!((read["dropped"].as_bool(), read["next"].as_u64(), read["end"].as_u64()), (Some(true), Some(first + READ_MOST as u64), Some(700_000)));
     }
 
     /// A long job, started first, is never let go of while shorter ones
@@ -20241,41 +20689,50 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         format!("{c}{}", "é".repeat(n))
     }
 
-    fn cursor(jobs: &Jobs, job: &JobId) -> (u64, Option<u64>, Option<(u64, u64)>) {
+    fn cursor(jobs: &Jobs, job: &JobId) -> (u64, Option<u64>) {
         let inner = jobs.inner();
         let saved = &inner.jobs.get(job).unwrap().saved;
-        (saved.version, saved.seq, saved.front)
+        (saved.version, saved.seq)
     }
 
     /// Snapshots written out of order, refused, failed, and the end: after
-    /// each, the disk holds what memory held when the snapshot it took was
-    /// taken, and once one carries what a failed one did, all of memory.
+    /// each, the disk holds all that was printed when the snapshot it took
+    /// was taken, whatever memory let go of since, and once one carries what
+    /// a failed one did, all of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_disk_follows_memory_through_cut_refused_and_failed_writes() {
+    async fn the_disk_keeps_what_memory_lets_go_through_refused_and_failed_writes() {
         let w = World::new("output-cursor").await;
         let jobs = w.kept_jobs();
         let store = jobs.output_store.get().unwrap().clone();
         let job: JobId = IdGen::new().id(1);
         jobs.keep(&job, None);
-        let push = |stream: JobStream, text: String| jobs.inner().jobs.get_mut(&job).unwrap().push(stream, text);
+        let all: std::cell::RefCell<State> = Default::default();
+        let push = |stream: JobStream, text: String| {
+            let mut all = all.borrow_mut();
+            let (seq, at) = (all.0.len() as u64, all.1);
+            all.1 += text.len() as u64;
+            all.0.push(StoredChunk { seq, at, stream, text: text.clone() });
+            jobs.inner().jobs.get_mut(&job).unwrap().push(stream, text);
+        };
         let snap = || jobs.inner().jobs.get(&job).unwrap().snapshot(&job);
         push(JobStream::Stdout, piece('a', 100_000));
         push(JobStream::Stderr, piece('b', 100_000));
         let s1 = snap();
         push(JobStream::Stdout, piece('c', 100_000));
         let s2 = snap();
-        let at_s2 = ram_state(&jobs, &job);
-        assert!(at_s2.0[0].seq == 0 && at_s2.0[0].at > 0, "the front was cut, not let go: {:?}", at_s2.0[0].at);
+        let at_s2 = all.borrow().clone();
+        assert_eq!(ram_state(&jobs, &job), at_s2, "past `KEEP_BYTES`, and none of it on disk yet: all of it stays");
         push(JobStream::Stderr, piece('d', 100_000));
-        assert_eq!(ram_state(&jobs, &job).0[0].seq, 1, "the front let go, the next cut");
         // S2 lands first; then S1, older, is refused.
         assert!(store.write(&s2).unwrap());
         jobs.saved(&s2, Ok(true), true);
         disk_is(&store, &job, &at_s2);
+        let (first, kept) = in_memory(&jobs, &job);
+        assert!(first > 200_001 && kept <= KEEP_BYTES, "on disk now, so let go of in memory: {first}, {kept}");
         assert!(!store.write(&s1).unwrap());
         jobs.saved(&s1, Ok(false), true);
         disk_is(&store, &job, &at_s2);
-        assert_eq!(cursor(&jobs, &job), (s2.version, Some(2), Some((0, at_s2.0[0].at))));
+        assert_eq!(cursor(&jobs, &job), (s2.version, Some(2)));
         // S3 fails: the disk is as it was, and nothing it carried counts as
         // written.
         let s3 = snap();
@@ -20283,19 +20740,20 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         jobs.saved(&s3, Err("disk full".into()), true);
         assert_eq!(cursor(&jobs, &job), before);
         disk_is(&store, &job, &at_s2);
-        // S4 carries what S3 did, and more: the disk is memory again.
+        // S4 carries what S3 did, and more: the disk has all of it.
         push(JobStream::Stdout, piece('e', 10));
         let s4 = snap();
         let seqs: Vec<u64> = s4.chunks.iter().map(|c| c.seq).collect();
-        assert_eq!(seqs, vec![1, 3, 4], "the cut front, what the failed write carried, and what came since");
+        assert_eq!(seqs, vec![3, 4], "what the failed write carried, and what came since: nothing written already");
         assert!(store.write(&s4).unwrap());
         jobs.saved(&s4, Ok(true), true);
-        disk_is(&store, &job, &ram_state(&jobs, &job));
-        // Cut again, then its end.
+        disk_is(&store, &job, &all.borrow());
+        // More, then its end.
         push(JobStream::Stdout, piece('f', 100_000));
         jobs.finish(&job).await;
-        disk_is(&store, &job, &ram_state(&jobs, &job));
+        disk_is(&store, &job, &all.borrow());
         assert!(store.stands(job.as_str()).unwrap().unwrap().ended);
+        assert!(in_memory(&jobs, &job).1 <= KEEP_BYTES);
     }
 
     /// P0-B.1 R1 M3(iii): where in Git a running job's folder was packed
@@ -20369,19 +20827,22 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         push(JobStream::Stdout, piece('b', 100_000));
         push(JobStream::Stderr, piece('c', 100_000));
         let s2 = snap();
+        let mut all = ram_state(&jobs, &job);
         assert!(store.write(&s2).unwrap());
         jobs.saved(&s2, Ok(true), true);
         let after_s2 = cursor(&jobs, &job);
         jobs.saved(&s1, Ok(true), true);
         assert_eq!(cursor(&jobs, &job), after_s2, "the older word changes nothing");
-        disk_is(&store, &job, &ram_state(&jobs, &job));
+        disk_is(&store, &job, &all);
         push(JobStream::Stdout, piece('d', 10));
         let s3 = snap();
         let seqs: Vec<u64> = s3.chunks.iter().map(|c| c.seq).collect();
-        assert_eq!(seqs, vec![0, 3], "only the cut front and what is new");
+        assert_eq!(seqs, vec![3], "only what is new");
         assert!(store.write(&s3).unwrap());
         jobs.saved(&s3, Ok(true), true);
-        disk_is(&store, &job, &ram_state(&jobs, &job));
+        all.0.extend(s3.chunks);
+        all.1 = s3.total_end;
+        disk_is(&store, &job, &all);
     }
 
     /// One write of a running job at a time: prints due a write while one
