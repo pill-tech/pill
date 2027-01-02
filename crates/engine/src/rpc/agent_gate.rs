@@ -656,6 +656,35 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+    /// A chat here whose row does not read is no new one: an agent's create
+    /// under its id, on Cloud or not, writes nothing into it, and no Cloud
+    /// machine is looked for.
+    #[tokio::test]
+    async fn an_agent_makes_no_chat_over_a_row_that_does_not_read() {
+        let (_temp, core) = core().await;
+        chat(&core, "bold", "Bold", "workspace-write", "full-access").await;
+        let fields = json!({"id":"unread", "deviceId":core.device_id, "archived":"?"});
+        core.workspace.receive_rows(vec![zeron_doc::RegistryRow {
+            kind: zeron_doc::KIND_CHATS.into(),
+            id: "unread".into(),
+            seq: 1,
+            deleted: false,
+            del_hlc: None,
+            fields: serde_json::from_value(fields).unwrap(),
+            clocks: Default::default(),
+        }]);
+        assert!(core.workspace.chat("unread").unwrap().is_none(), "the premise");
+        for cloud in [false, true] {
+            let new = json!({"op":"createChat", "chatId":"unread", "deviceId":core.device_id, "cloud":cloud,
+                "config":{"harness":"codex","sandbox":"read-only"}});
+            let refused = with_caller(agent("bold"), core.rpc_service().handle(methods::MUTATE, new)).await;
+            let Err(RpcError::Failed(why)) = refused else { panic!("cloud: {cloud}: it was made") };
+            assert!(why.contains("already here"), "cloud: {cloud}: {why}");
+            assert!(core.workspace.chat("unread").unwrap().is_none(), "cloud: {cloud}: it was written into");
+        }
+        core.sessions.shutdown().await;
+    }
+
     /// A supervised agent can't approve, through another chat, what it would
     /// have to ask the person for; a full-access one can, and anyone may say no.
     #[tokio::test]

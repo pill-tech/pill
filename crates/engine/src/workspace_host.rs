@@ -983,6 +983,11 @@ impl WorkspaceHost {
         self.read(|doc| doc.chat_deleted(chat_id))
     }
 
+    /// Whether the chat has a row here, one that does not read included.
+    pub fn chat_row_exists(&self, chat_id: &str) -> bool {
+        self.read(|doc| doc.chat_row_exists(chat_id))
+    }
+
     /// Writer discipline: the chat's host is its row's `deviceId`. Unknown chats
     /// are claimable — the first run command claims them via [`Self::claim_chat`].
     pub fn is_host(&self, chat_id: &str) -> bool {
@@ -1246,7 +1251,8 @@ impl WorkspaceHost {
     /// synced here looks new, and a row written as the person's is would take
     /// that chat's host, folder and config from it on the next sync. So this
     /// row gives way to any other of its id ([`RegistryDoc::add_chat`]),
-    /// `branch` in it with the rest, and a deleted chat stays deleted.
+    /// `branch` in it with the rest, and a deleted chat stays deleted. One
+    /// here whose row does not read is not written into.
     #[allow(clippy::too_many_arguments)]
     pub fn create_chat_for_agent(
         &self,
@@ -1272,6 +1278,11 @@ impl WorkspaceHost {
             child_kind,
         )?;
         if let Some(mut chat) = new {
+            if self.chat_row_exists(chat_id) {
+                return Err(EngineError::Other(format!(
+                    "chat {chat_id} is already here, and its row could not be read: a new chat needs an id of its own"
+                )));
+            }
             chat.branch = branch.map(str::to_owned);
             self.mutate(|doc| doc.add_chat(&chat))?;
         }

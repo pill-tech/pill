@@ -914,6 +914,216 @@ fn an_added_chat_gives_way_to_one_there_already() {
     }
 }
 
+/// What this device writes to a chat an agent added, before the one that was
+/// there already has synced, gives way to it too: its name, the last words
+/// shown, the session its agent resumes. So does a delete. Until then each
+/// write shows, the last one standing.
+#[test]
+fn writes_to_an_added_chat_give_way_to_one_there_already() {
+    for order in [["there", "adds"], ["adds", "there"]] {
+        for deleted in [false, true] {
+            let mut there = RegistryDoc::new("dev-a");
+            let mut real = chat("chat-1", "dev-a");
+            (real.harness_session_id, real.harness_session_cwd) = (Some("session-real".into()), Some("/tmp/repo".into()));
+            there.upsert_chat(&real).unwrap();
+            // (The clocks of what follows are the later ones, as in life.)
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let mut adds = RegistryDoc::new("dev-z");
+            adds.add_chat(&chat("chat-1", "dev-z")).unwrap();
+            for title in ["Named once", "Named again"] {
+                assert!(adds.rename_chat("chat-1", title).unwrap());
+            }
+            adds.set_chat_branch("chat-1", "other").unwrap();
+            adds.set_chat_last_message("chat-1", "words", ts(9_000)).unwrap();
+            adds.set_chat_harness_session("chat-1", "session-other", "/tmp/other", Some("mock")).unwrap();
+            let shown = adds.chat("chat-1").unwrap().unwrap();
+            assert_eq!((shown.title.as_deref(), shown.branch.as_deref()), (Some("Named again"), Some("other")));
+            assert_eq!(shown.harness_session_id.as_deref(), Some("session-other"));
+            if deleted {
+                assert!(adds.delete_chat("chat-1").unwrap());
+                assert_eq!(adds.chat("chat-1").unwrap(), None);
+            }
+
+            let (mut server, mut seq) = (HashMap::new(), 0u64);
+            for who in order {
+                let doc = if who == "there" { &mut there } else { &mut adds };
+                server_round(&mut server, &mut seq, &mut [doc]);
+            }
+            // Each hears what it missed, and has its say.
+            for _ in 0..2 {
+                let rows: Vec<RegistryRow> = server.values().cloned().collect();
+                for doc in [&mut there, &mut adds] {
+                    doc.apply_state(seq, false, 0, rows.clone());
+                }
+                server_round(&mut server, &mut seq, &mut [&mut there, &mut adds]);
+            }
+            for doc in [&there, &adds] {
+                assert_eq!(doc.chat("chat-1").unwrap(), Some(real.clone()), "{order:?}, deleted: {deleted}");
+            }
+        }
+    }
+}
+
+/// An added chat nobody else has keeps what is written to it, on whichever
+/// device, by one that has written it as its own included. Deleted once the
+/// server has it, it is deleted by a clock the server keeps.
+#[test]
+fn an_added_chat_of_its_own_takes_writes_as_any_does() {
+    let (mut adds, mut peer) = (RegistryDoc::new("dev-z"), RegistryDoc::new("dev-a"));
+    adds.add_chat(&chat("chat-1", "dev-z")).unwrap();
+    adds.rename_chat("chat-1", "one").unwrap();
+    let (mut server, mut seq) = (HashMap::new(), 0u64);
+    server_round(&mut server, &mut seq, &mut [&mut adds, &mut peer]);
+    for (by_peer, title) in [(true, "two"), (false, "three"), (true, "four")] {
+        let doc = if by_peer { &mut peer } else { &mut adds };
+        doc.rename_chat("chat-1", title).unwrap();
+        server_round(&mut server, &mut seq, &mut [&mut adds, &mut peer]);
+        for doc in [&adds, &peer] {
+            assert_eq!(doc.chat("chat-1").unwrap().unwrap().title.as_deref(), Some(title));
+        }
+    }
+    // A whole row, by the usual clocks: what is written next is newer.
+    let key = ("chats".to_string(), "chat-1".to_string());
+    let row = applied(server.get(&key), &upsert(&[("title", json!("five"))], 5_000));
+    seq += 1;
+    server.insert(key, row.clone());
+    for doc in [&mut adds, &mut peer] {
+        let _ = doc.apply_rows(seq, vec![row.clone()]);
+    }
+    adds.rename_chat("chat-1", "six").unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut adds, &mut peer]);
+    assert_eq!(peer.chat("chat-1").unwrap().unwrap().title.as_deref(), Some("six"));
+
+    adds.add_chat(&chat("chat-2", "dev-z")).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut adds, &mut peer]);
+    adds.delete_chat("chat-2").unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut adds, &mut peer]);
+    assert!(peer.chat_deleted("chat-2"));
+    let gone = &server[&("chats".to_string(), "chat-2".to_string())];
+    assert!(!gone.del_hlc.as_deref().unwrap().starts_with("0000000000000-"), "{gone:?}");
+}
+
+/// An added row leaves nothing in the fields the chat there already never
+/// wrote: one its host only claimed, or one seeded again, which says nothing
+/// of what it lacks. Whichever reached the server first.
+#[test]
+fn an_added_chat_leaves_nothing_in_one_there_already() {
+    for added_first in [true, false] {
+        for claimed in [true, false] {
+            // The agent may name the host the chat has: then its age tells.
+            for device in ["dev-z", "dev-a"] {
+                let mut there = RegistryDoc::new("dev-a");
+                if claimed {
+                    there.claim_chat("chat-1", Some("/tmp/repo"), None, ts(2_000));
+                } else {
+                    let mut bare = chat("chat-1", "dev-a");
+                    (bare.title, bare.config, bare.branch, bare.parent_chat_id) = (None, None, None, None);
+                    there.set_local_only(true);
+                    there.upsert_chat(&bare).unwrap();
+                    there.set_local_only(false);
+                }
+                let real = there.chat("chat-1").unwrap().unwrap();
+                let mut adds = RegistryDoc::new("dev-z");
+                let mut other = chat("chat-1", device);
+                other.created_at = ts(3_600_000);
+                adds.add_chat(&other).unwrap();
+
+                let (mut server, mut seq) = (HashMap::new(), 0u64);
+                if added_first {
+                    server_round(&mut server, &mut seq, &mut [&mut adds]);
+                }
+                for _ in 0..2 {
+                    server_round(&mut server, &mut seq, &mut [&mut there, &mut adds]);
+                }
+                for doc in [&there, &adds] {
+                    let now = doc.chat("chat-1").unwrap();
+                    assert_eq!(now, Some(real.clone()), "added first: {added_first}, claimed: {claimed}, for {device}");
+                }
+                assert_eq!(adds.pending_len(), 0);
+            }
+        }
+    }
+}
+
+/// Over HTTPS a push is acked before any row is pulled, and pulls may fail
+/// for long after. The chat is known here as the one added all that time, a
+/// restart included: what is written to it still gives way, and what it gave
+/// the chat there already is taken back once that one shows.
+#[test]
+fn an_added_chat_acked_before_its_row_is_shown_still_gives_way() {
+    for meanwhile in ["nothing", "words", "delete"] {
+        for (restarted, full) in [(false, false), (true, false), (false, true)] {
+            let case = format!("{meanwhile}, restarted: {restarted}, full: {full}");
+            let mut there = RegistryDoc::new("dev-a");
+            there.claim_chat("chat-1", Some("/tmp/repo"), None, ts(2_000));
+            let real = there.chat("chat-1").unwrap();
+            let (mut server, mut seq) = (HashMap::new(), 0u64);
+            server_round(&mut server, &mut seq, &mut [&mut there]);
+            // (The clocks of what follows are the later ones, as in life.)
+            std::thread::sleep(std::time::Duration::from_millis(2));
+
+            let mut adds = RegistryDoc::new("dev-z");
+            // What was pushed is acked, and no row comes.
+            let mut push = |doc: &mut RegistryDoc| {
+                for batch in doc.take_pushable() {
+                    seq += 1;
+                    for op in &batch.ops {
+                        let key = (op.kind.clone(), op.id.clone());
+                        if let (Some(mut next), true) = apply_op(server.get(&key), op) {
+                            next.seq = seq;
+                            server.insert(key, next);
+                        }
+                    }
+                    assert!(doc.ack_batch(&batch.batch, seq));
+                }
+                (seq, server.values().cloned().collect::<Vec<RegistryRow>>())
+            };
+            adds.add_chat(&chat("chat-1", "dev-z")).unwrap();
+            push(&mut adds);
+            if restarted {
+                adds = RegistryDoc::from_bytes(&adds.to_bytes().unwrap(), "dev-z").unwrap();
+            }
+            assert!(adds.chat("chat-1").unwrap().is_some(), "{case}: gone until its row is pulled");
+            match meanwhile {
+                "words" => assert!(adds.set_chat_last_message("chat-1", "words", ts(9_000)).unwrap(), "{case}"),
+                "delete" => assert!(adds.delete_chat("chat-1").unwrap(), "{case}"),
+                _ => {}
+            }
+            let (at, rows) = push(&mut adds);
+            adds.apply_state(at, full, 0, rows);
+            assert_eq!(adds.chat("chat-1").unwrap(), real, "{case}: here");
+            let (at, rows) = push(&mut adds);
+            there.apply_state(at, false, 0, rows);
+            assert_eq!(there.chat("chat-1").unwrap(), real, "{case}: on its host");
+        }
+    }
+}
+
+/// The chat an agent made, claimed by its host before its row got there, is
+/// that chat: what the claim left out still comes from the agent's row.
+#[test]
+fn an_added_chat_its_host_has_claimed_keeps_its_fields() {
+    for added_first in [true, false] {
+        let (mut adds, mut host) = (RegistryDoc::new("dev-z"), RegistryDoc::new("dev-a"));
+        let mut made = chat("chat-1", "dev-a");
+        made.created_at = ts(3_600_000);
+        adds.add_chat(&made).unwrap();
+        // (By a clock a little behind.)
+        host.claim_chat("chat-1", Some("/tmp/repo"), None, ts(3_590_000));
+        let (mut server, mut seq) = (HashMap::new(), 0u64);
+        if added_first {
+            server_round(&mut server, &mut seq, &mut [&mut adds]);
+        }
+        for _ in 0..2 {
+            server_round(&mut server, &mut seq, &mut [&mut host, &mut adds]);
+        }
+        for doc in [&adds, &host] {
+            let now = doc.chat("chat-1").unwrap().unwrap();
+            assert_eq!((now.config, now.title), (made.config.clone(), made.title.clone()), "added first: {added_first}");
+        }
+    }
+}
+
 #[test]
 fn delete_space_cascades_and_converges() {
     let mut a = RegistryDoc::new("dev-a");

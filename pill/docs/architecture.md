@@ -132,7 +132,8 @@ One per place that can run work: this computer, a virtual machine on it, a serve
   before this. Such an answer is for the turn that asked alone: should that end while the
   hub is asked, the answer begins no other. One given to a turn that has ended already is a
   task for its thread, held as any other, and refused from a helper to the thread that
-  started it.
+  started it. With no words in it, or to a question no longer open, it would begin nothing,
+  so it is refused without asking the hub.
   Hearing nothing for 30 s counts as a refusal. The engine's tool for starting a helper
   cannot name a role, so such a helper is in the role of the thread that started it; a
   thread that wants another role uses the hub's own command for starting a thread.

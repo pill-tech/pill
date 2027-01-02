@@ -20,7 +20,9 @@ use zeron_proto::{
 };
 
 use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
-use crate::zeron::{HarnessInfo, TranscriptFollow, TurnOutcome, Zeron, session_for, short};
+use crate::zeron::{
+    HarnessInfo, StillPending, TranscriptFollow, TurnOutcome, Zeron, session_for, short,
+};
 
 mod plugins;
 mod themes;
@@ -193,7 +195,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "respond_to_input",
-            description: "Answer a question the chat's agent is blocked on (see get_chat / wait_for_turn pendingInput). Labels are the option strings, or free text for open questions.",
+            description: "Answer a question the chat's agent is blocked on (see get_chat / wait_for_turn pendingInput). Labels are the option strings, or free text for open questions. An error means the answer did not arrive; a `note` in the reply, that the chat has not taken it up yet.",
             input_schema: chat_key_schema(json!({
                 "request_id": { "type": "string", "description": "The pending request id. Defaults to the chat's current pending question." },
                 "answers": {
@@ -1775,7 +1777,22 @@ impl Tools {
                 },
             )
             .await?;
-        Ok(json!({ "chatId": chat.id, "requestId": request_id, "commandId": command_id }))
+        let mut reply =
+            json!({ "chatId": chat.id, "requestId": request_id, "commandId": command_id });
+        // Queued is not answered: the run that asked may be gone by now.
+        match self.zeron.refusal_of(&chat.id, &command_id).await {
+            Ok(None) => {}
+            Ok(Some(why)) => anyhow::bail!(
+                "chat {} did not take the answer: {why}",
+                short(&chat.id)
+            ),
+            Err(StillPending) => {
+                reply["note"] = json!(
+                    "The chat has not taken the answer up yet: check get_chat to see whether it did"
+                );
+            }
+        }
+        Ok(reply)
     }
 
     // ---- shared pieces -------------------------------------------------------
@@ -2108,6 +2125,8 @@ mod tests {
         reads: Mutex<Vec<(String, Value)>>,
         /// `DeviceStats` reply; absent = an engine without the method.
         stats: Option<Value>,
+        /// `CommandOutcome` reply; absent = an engine without the method.
+        outcome: Option<Value>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -2259,6 +2278,16 @@ mod tests {
                     }
                     RpcReply::Value(json!({ "commandId": "cmd-1", "id": "q-1" }))
                 }
+                methods::COMMAND_OUTCOME if self.outcome.is_some() => {
+                    assert_eq!(params, json!({ "chatId": "chat-alpha-1", "commandId": "cmd-1" }));
+                    RpcReply::Value(self.outcome.clone().unwrap_or_default())
+                }
+                // An older engine, in its own words.
+                methods::COMMAND_OUTCOME => {
+                    return Err(RpcError::Failed(
+                        "CommandOutcome isn't open to agents: only the person can do that, in Pill".into(),
+                    ));
+                }
                 methods::DEVICE_STATS if self.stats.is_some() => {
                     self.reads
                         .lock()
@@ -2348,6 +2377,32 @@ mod tests {
         for def in &defs {
             assert_eq!(def.input_schema["type"], "object", "{}", def.name);
             assert!(!def.description.is_empty());
+        }
+    }
+
+    /// An answer the chat refused after it was queued is an error with the
+    /// engine's reason, and one it has not got to yet says so.
+    #[tokio::test]
+    async fn respond_to_input_tells_an_answer_that_was_not_taken() {
+        let answered = async |outcome: Option<Value>| {
+            let world = Arc::new(World { outcome, ..Default::default() });
+            let answer = json!({ "chat": "alpha", "request_id": "r-1",
+                "answers": [{ "question_id": "q", "labels": ["Blue"] }] });
+            tools(world, Origin::default()).call("respond_to_input", answer).await
+        };
+        let why = "the run that asked is gone";
+        let refused = answered(Some(json!({ "status": "rejected", "resolution": why }))).await;
+        assert!(refused.as_ref().is_err_and(|error| error.contains(why)), "{refused:?}");
+        let expired = answered(Some(json!({ "status": "expired", "resolution": null }))).await;
+        assert!(expired.as_ref().is_err_and(|error| error.contains("expired")), "{expired:?}");
+
+        let taken = json!({ "chatId": "chat-alpha-1", "requestId": "r-1", "commandId": "cmd-1" });
+        let applied = json!({ "status": "applied", "resolution": "answered as new turn" });
+        assert_eq!(answered(Some(applied)).await.unwrap(), taken);
+        assert_eq!(answered(None).await.unwrap(), taken, "an older engine");
+        for waiting in [json!("pending"), Value::Null] {
+            let queued = answered(Some(json!({ "status": waiting, "resolution": null }))).await.unwrap();
+            assert!(queued["note"].as_str().is_some_and(|note| note.contains("not taken")), "{queued}");
         }
     }
 

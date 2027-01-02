@@ -589,6 +589,10 @@ async fn an_agents_new_chat_never_takes_the_place_of_one_not_synced_here() {
     };
     let create = |chat| create_on(chat, false);
     create("chat-real").await.expect("it looks new here");
+    // Nor what is written to it here before the sync.
+    on_b.handle(methods::MUTATE, json!({ "op": "renameChat", "chatId": "chat-real", "title": "B's" }))
+        .await
+        .expect("a rename");
     create("chat-own").await.expect("the agent's own");
 
     let _link = bridge(&a, &b).await;
@@ -615,10 +619,10 @@ async fn an_agents_new_chat_never_takes_the_place_of_one_not_synced_here() {
     }
 
     // Nor does naming one that is here change it, or bring a deleted one back.
-    // (On Cloud, no machine is started for it first.)
-    for cloud in [false, true] {
-        create_on("chat-real", cloud).await.expect("nothing to do");
-    }
+    // (On Cloud, no machine is started for it, and it is told why.)
+    create("chat-real").await.expect("nothing to do");
+    let refused = create_on("chat-real", true).await.expect_err("there is no machine to name");
+    assert!(refused.to_string().contains("already here"), "{refused}");
     assert_eq!(b.workspace.chat("chat-real").unwrap().unwrap(), real);
     on_a.handle(methods::MUTATE, json!({ "op": "deleteChat", "chatId": "chat-real" }))
         .await

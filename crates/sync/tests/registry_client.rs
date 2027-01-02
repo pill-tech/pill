@@ -3,11 +3,12 @@
 //! speaks the DO's JSON WS protocol. TS↔Rust interop is proven separately by
 //! the `--ignored` live-edge test (registry_edge.rs) and scripts/e2e-smoke.sh.
 
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use zeron_doc::{REGISTRY_DOC_ID, RegistryDoc};
+use zeron_doc::{REGISTRY_DOC_ID, RegistryDoc, RegistryRow, RowOp, apply_op};
 use zeron_proto::{Chat, Device, Session, SessionStatus};
 use zeron_sync::registry::mock_server::MockRegistryServer;
 use zeron_sync::{DocsStore, RegistryClient, RegistryEvent};
@@ -312,6 +313,147 @@ async fn gc_floor_forces_full_resync() {
         .await
         .expect("reconnects");
     wait_until(|| doc_a.lock().unwrap().read_chats().unwrap().len() == 2).await;
+    client.shutdown().await;
+}
+
+/// A chat added under the id of one on a device that was away: once that one
+/// comes, what the added row put in the fields it lacks is taken back, with
+/// nobody writing anything here.
+#[tokio::test]
+async fn an_added_chats_fields_are_taken_back_as_the_real_one_arrives() {
+    let server = MockRegistryServer::start().await;
+    let adds = new_doc("dev-b");
+    let mut added = chat("chat-1", "dev-b");
+    added.title = Some("The agent's".into());
+    adds.lock().unwrap().add_chat(&added).unwrap();
+    let client_b = RegistryClient::connect(&server.url(), adds.clone(), "dev-b").await.expect("b connects");
+    let title = || server.row("chats", "chat-1").map(|row| row.fields.get("title").cloned());
+    wait_until(|| title() == Some(Some("The agent's".into()))).await;
+    wait_until(|| adds.lock().unwrap().pending_len() == 0).await;
+
+    let there = new_doc("dev-a");
+    there.lock().unwrap().claim_chat("chat-1", Some("/tmp/repo"), None, ts(1_000));
+    let client_a = RegistryClient::connect(&server.url(), there.clone(), "dev-a").await.expect("a connects");
+    wait_until(|| title() == Some(None)).await;
+    for doc in [&there, &adds] {
+        wait_until(|| {
+            let now = doc.lock().unwrap().chat("chat-1").unwrap().unwrap();
+            (now.device_id.as_str(), now.title) == ("dev-a", None)
+        })
+        .await;
+    }
+    client_a.shutdown().await;
+    client_b.shutdown().await;
+}
+
+/// A server reached over HTTPS alone: a push merges and is acked with no rows,
+/// which only a pull brings. Pulls fail while it is `deaf`.
+#[derive(Default)]
+struct HttpsServer {
+    rows: Mutex<std::collections::BTreeMap<(String, String), RegistryRow>>,
+    seq: std::sync::atomic::AtomicU64,
+    deaf: std::sync::atomic::AtomicBool,
+}
+
+impl HttpsServer {
+    fn take(&self, ops: &[RowOp]) -> u64 {
+        let mut rows = self.rows.lock().unwrap();
+        let seq = self.seq.fetch_add(1, SeqCst) + 1;
+        for op in ops {
+            let key = (op.kind.clone(), op.id.clone());
+            if let (Some(mut next), true) = apply_op(rows.get(&key), op) {
+                next.seq = seq;
+                rows.insert(key, next);
+            }
+        }
+        seq
+    }
+
+    fn field(&self, chat: &str, field: &str) -> Option<serde_json::Value> {
+        self.rows.lock().unwrap()[&("chats".to_owned(), chat.to_owned())].fields.get(field).cloned()
+    }
+}
+
+struct Https(Arc<HttpsServer>);
+
+impl zeron_sync::registry::RegistryTransport for Https {
+    fn fetch(&self, since: u64) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+        let server = self.0.clone();
+        Box::pin(async move {
+            if server.deaf.load(SeqCst) {
+                return Err(zeron_sync::SyncError::WebSocket("no pull gets through".into()));
+            }
+            let rows = server.rows.lock().unwrap();
+            let rows: Vec<&RegistryRow> = rows.values().filter(|row| row.seq > since).collect();
+            let seq = server.seq.load(SeqCst);
+            Ok(serde_json::json!({ "seq": seq, "full": false, "gcFloor": 0, "rows": rows }).to_string())
+        })
+    }
+
+    fn push(&self, body: String) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+        let server = self.0.clone();
+        Box::pin(async move {
+            let body: serde_json::Value = serde_json::from_str(&body).expect("push body is json");
+            let ops: Vec<RowOp> = serde_json::from_value(body["ops"].clone()).expect("ops");
+            let seq = server.take(&ops);
+            Ok(serde_json::json!({ "batch": body["batch"], "seq": seq, "applied": ops.len() }).to_string())
+        })
+    }
+}
+
+/// dev-b, where no socket joins, adds a chat under the id of one dev-a has
+/// claimed: the server, dev-b's replica and client, and the chat as it was.
+async fn added_over_https(deaf: bool) -> (Arc<HttpsServer>, Arc<Mutex<RegistryDoc>>, RegistryClient, Chat) {
+    let server = Arc::new(HttpsServer::default());
+    server.deaf.store(deaf, SeqCst);
+    let mut there = RegistryDoc::new("dev-a");
+    there.claim_chat("chat-1", Some("/tmp/repo"), None, ts(1_000));
+    for batch in there.take_pushable() {
+        server.take(&batch.ops);
+    }
+    let adds = new_doc("dev-b");
+    let mut added = chat("chat-1", "dev-b");
+    (added.title, added.parent_chat_id) = (Some("The agent's".into()), Some("chat-parent".into()));
+    adds.lock().unwrap().add_chat(&added).unwrap();
+    let client = RegistryClient::connect_via_transport(
+        Arc::new(zeron_sync::StaticUrl("ws://127.0.0.1:1/ws".into())),
+        adds.clone(),
+        "dev-b",
+        zeron_sync::RegistryTuning::default(),
+        Arc::new(Https(server.clone())),
+    )
+    .await
+    .expect("transport clients construct immediately");
+    (server, adds, client, there.chat("chat-1").unwrap().unwrap())
+}
+
+/// The same where a push is acked before the pull that brings the real chat.
+#[tokio::test]
+async fn an_added_chats_fields_are_taken_back_over_https_too() {
+    let (server, adds, client, real) = added_over_https(false).await;
+    wait_until(|| adds.lock().unwrap().chat("chat-1").unwrap().as_ref() == Some(&real)).await;
+    wait_until(|| ["title", "parentChatId"].iter().all(|field| server.field("chat-1", field).is_none())).await;
+    client.shutdown().await;
+}
+
+/// A run's words, kept between the ack and the pull as the engine keeps them
+/// (a chat with no row here is claimed first), leave the chat its host.
+#[tokio::test]
+async fn words_kept_before_the_pull_leave_a_chat_its_host() {
+    let (server, adds, client, real) = added_over_https(true).await;
+    wait_until(|| adds.lock().unwrap().pending_len() == 0).await;
+    {
+        let mut doc = adds.lock().unwrap();
+        if doc.chat("chat-1").unwrap().is_none() {
+            doc.claim_chat("chat-1", None, None, ts(9_000));
+        }
+        doc.set_chat_last_message("chat-1", "words", ts(9_000)).unwrap();
+    }
+    wait_until(|| adds.lock().unwrap().pending_len() == 0).await;
+    assert_eq!(server.field("chat-1", "deviceId"), Some("dev-a".into()));
+    server.deaf.store(false, SeqCst);
+    wait_until(|| adds.lock().unwrap().chat("chat-1").unwrap().as_ref() == Some(&real)).await;
+    wait_until(|| ["title", "lastMessagePreview"].iter().all(|field| server.field("chat-1", field).is_none())).await;
     client.shutdown().await;
 }
 

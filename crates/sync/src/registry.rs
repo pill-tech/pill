@@ -804,7 +804,13 @@ impl Actor {
                     };
                     last_frame = tokio::time::Instant::now();
                     probe_deadline = None;
+                    let queued = lock(&self.doc).pending_len();
                     if !self.handle_frame(&text) {
+                        return SessionEnd::Reconnect;
+                    }
+                    // What the doc writes for the rows themselves (an added
+                    // chat's fields taken back), nobody nudges for.
+                    if lock(&self.doc).pending_len() > queued && !self.push_pending(&mut pipe).await {
                         return SessionEnd::Reconnect;
                     }
                 }

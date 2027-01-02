@@ -178,6 +178,16 @@ struct RelayCommandParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CommandOutcomeParams {
+    chat_id: String,
+    command_id: String,
+}
+
+/// How long `CommandOutcome` waits for a command still pending.
+const COMMAND_OUTCOME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TakeProjectActionSetupParams {
     chat_id: String,
     command_id: String,
@@ -1380,7 +1390,8 @@ impl EngineRpc {
     /// (minted by the edge, idempotent per chat) cloning the project's GitHub
     /// repository — or, for a side chat whose parent runs on a session
     /// machine, that same machine (they share files). `None` = not Cloud;
-    /// create normally.
+    /// create normally. An agent's for a chat that is here but not on Cloud
+    /// is an error: there is no machine to name, and none is started.
     async fn cloud_chat_host(
         &self,
         chat_id: &str,
@@ -1419,11 +1430,13 @@ impl EngineRpc {
             }));
         }
         // No machine is started for a chat an agent can't make: one deleted,
-        // or one here already, which its `createChat` leaves as it is.
+        // or one here already, whether or not its row reads.
         if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
             self.workspace.refuse_deleted_id(chat_id).map_err(failed)?;
-            if self.workspace.chat(chat_id).map_err(failed)?.is_some() {
-                return Ok(None);
+            if self.workspace.chat_row_exists(chat_id) {
+                return Err(RpcError::Failed(format!(
+                    "chat {chat_id} is already here, and not on Cloud: a new chat needs an id of its own"
+                )));
             }
         }
         // On a Cloud machine: a delegate of the chat this machine runs, on a
@@ -3750,6 +3763,18 @@ impl RpcService for EngineRpc {
                 };
                 let command_id = queued.map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
+            }
+            methods::COMMAND_OUTCOME => {
+                let p: CommandOutcomeParams = parse_params(params)?;
+                let outcome = self
+                    .doc_host
+                    .command_outcome(&p.chat_id, &p.command_id, COMMAND_OUTCOME_WAIT)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let (status, resolution) = outcome.unzip();
+                RpcReply::value(&serde_json::json!({
+                    "status": status, "resolution": resolution.flatten(),
+                }))
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {
                 let p: TakeProjectActionSetupParams = parse_params(params)?;

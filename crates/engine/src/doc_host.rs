@@ -1648,6 +1648,29 @@ impl ChatDocHandle {
         &self.doc
     }
 
+    /// What `request_id` asks, where no run waits on it: the doc shows it as
+    /// an OPEN question on a SETTLED entry. A still-streaming entry's belongs
+    /// to the live run (a just-consumed resolver racing a second answer must
+    /// not spawn a duplicate turn).
+    pub fn open_question(&self, request_id: &str) -> Option<Vec<UserInputQuestion>> {
+        let entries = self.doc.read_entries_shared().ok()?;
+        entries
+            .iter()
+            .rev()
+            .filter(|e| e.status != Some(MessageStatus::Streaming))
+            .find_map(|e| {
+                e.parts.iter().find_map(|p| match p {
+                    MessagePart::Input {
+                        request_id: rid,
+                        questions,
+                        resolved: false,
+                        ..
+                    } if rid == request_id => Some(questions.clone()),
+                    _ => None,
+                })
+            })
+    }
+
     pub fn writer(&self) -> DocWriter {
         self.writers.fetch_add(1, Ordering::AcqRel);
         DocWriter {
@@ -5734,6 +5757,32 @@ impl DocHost {
         self.queue_command_from(chat_id, payload, Vec::new(), true)
     }
 
+    /// How a command queued here stands and why, waiting up to `within` for
+    /// one still pending. `None` where the chat shows no such command.
+    pub async fn command_outcome(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        within: std::time::Duration,
+    ) -> Result<Option<(SessionCommandStatus, Option<String>)>, EngineError> {
+        // Opening one would make it.
+        if !self.workspace().is_some_and(|w| w.chat_row_exists(chat_id)) {
+            return Ok(None);
+        }
+        let handle = self.open(chat_id)?;
+        let mut changes = handle.changes.clone();
+        let until = tokio::time::Instant::now() + within;
+        loop {
+            changes.mark_unchanged();
+            let commands = handle.doc.read_commands()?;
+            let found = commands.into_iter().find(|entry| entry.id == command_id);
+            let settled = found.as_ref().is_none_or(|entry| entry.status != SessionCommandStatus::Pending);
+            if settled || !matches!(tokio::time::timeout_at(until, changes.changed()).await, Ok(Ok(()))) {
+                return Ok(found.map(|entry| (entry.status, entry.resolution)));
+            }
+        }
+    }
+
     /// A send revives an archived chat on every device (best-effort).
     fn unarchive_on_send(&self, chat_id: &str) {
         let Some(workspace) = self.workspace() else {
@@ -8717,30 +8766,10 @@ impl DocHost {
                         Some("the run that asked is gone".into()),
                     ));
                 }
-                // No live resolver. Only a request id the doc shows as an
-                // OPEN question on a SETTLED entry gets the orphan fallback:
-                // a mismatched or already-resolved id is a stale/buggy answer
-                // and must still reject, and a still-streaming entry's
-                // question belongs to the live run (a just-consumed resolver
-                // racing a second answer must not spawn a duplicate turn).
-                let questions = handle.doc.read_entries_shared().ok().and_then(|entries| {
-                    entries
-                        .iter()
-                        .rev()
-                        .filter(|e| e.status != Some(MessageStatus::Streaming))
-                        .find_map(|e| {
-                            e.parts.iter().find_map(|p| match p {
-                                MessagePart::Input {
-                                    request_id: rid,
-                                    questions,
-                                    resolved: false,
-                                    ..
-                                } if rid == request_id => Some(questions.clone()),
-                                _ => None,
-                            })
-                        })
-                });
-                let Some(questions) = questions else {
+                // No live resolver. Only a question still open gets the
+                // orphan fallback: any other id is a stale/buggy answer and
+                // must still reject.
+                let Some(questions) = handle.open_question(request_id) else {
                     return Ok((
                         SessionCommandStatus::Rejected,
                         Some("no pending input request".into()),
@@ -13767,6 +13796,19 @@ mod sent_message_tests {
         rig.send(&answer("c-2", true));
         assert_eq!(rig.resolved("c-2").await, (SessionCommandStatus::Rejected, Some("the run that asked is gone".into())));
         assert!(open(), "its question was closed");
+        // Whoever queued it can learn so, and an agent may ask.
+        let outcome = async |command: &str| {
+            let asked = serde_json::json!({ "chatId": CHAT, "commandId": command });
+            let rpc = rig.core.rpc_service();
+            let asking = zeron_rpc::RpcService::handle(&*rpc, zeron_rpc::methods::COMMAND_OUTCOME, asked);
+            match zeron_rpc::with_caller(zeron_rpc::Caller::Agent { chat: None }, asking).await {
+                Ok(zeron_rpc::RpcReply::Value(outcome)) => outcome,
+                _ => panic!("{command}: no outcome"),
+            }
+        };
+        assert!(zeron_rpc::agent_allowed(zeron_rpc::methods::COMMAND_OUTCOME));
+        assert_eq!(outcome("c-2").await, serde_json::json!({ "status": "rejected", "resolution": "the run that asked is gone" }));
+        assert_eq!(outcome("no-such").await, serde_json::json!({ "status": null, "resolution": null }));
         rig.send(&answer("c-3", false));
         assert_eq!(rig.resolved("c-3").await, (SessionCommandStatus::Applied, Some("answered as new turn".into())));
         rig.until("the other runs", || rig.was_told("words of c-3") == 1).await;

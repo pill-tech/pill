@@ -90,6 +90,10 @@ pub mod methods {
     pub const LIST_SKILLS: &str = "ListSkills";
     pub const LIST_COMMANDS: &str = "ListCommands";
     pub const QUEUE_COMMAND: &str = "QueueCommand";
+    /// What became of a command queued here: `{chatId, commandId}` →
+    /// `{status, resolution}`, once it is no longer pending or after a few
+    /// seconds. `status` is null where the chat shows no such command.
+    pub const COMMAND_OUTCOME: &str = "CommandOutcome";
     pub const TAKE_PROJECT_ACTION_SETUP: &str = "TakeProjectActionSetup";
     /// Peer-to-peer delivery fallback: the SENDER's engine forwards a queued
     /// command entry (client-minted id and all) straight over the device-room
@@ -806,6 +810,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::MUTATE
             | methods::QUEUE_MESSAGE
             | methods::QUEUE_COMMAND
+            | methods::COMMAND_OUTCOME
             // Showing the person something in the calling chat.
             | methods::PUBLISH_VISUAL
             | methods::PUBLISH_IMAGE
@@ -862,6 +867,12 @@ pub mod capability_errors {
     /// `ReadToolOutput`: the command has no result yet.
     pub const TOOL_OUTPUT_NOT_FINISHED: &str = "tool_output.not_finished";
 }
+
+/// In the refusal of a method [`agent_allowed`] does not list. An engine older
+/// than a method lists it no more than one it withholds, so to an agent this
+/// is how that engine says it has no such method. The words are in engines
+/// already out: keep them.
+pub const NOT_OPEN_TO_AGENTS: &str = "isn't open to agents";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {

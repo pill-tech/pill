@@ -23,7 +23,7 @@
 //! drop-in swap.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -71,6 +71,21 @@ fn hlc_newer(a: &str, b: Option<&str>) -> bool {
         Some(b) => a > b,
     }
 }
+
+/// The time of an added row's clocks ([`RegistryDoc::add_chat`]): any other
+/// write is newer.
+const ADDED_AT: &str = "0000000000000-";
+
+fn is_added(clock: &str) -> bool {
+    clock.starts_with(ADDED_AT)
+}
+
+/// How much older than the chat added here another's row must be to be told
+/// from it by age alone: past what two devices' clocks usually differ by. Where
+/// this device's runs further ahead than that, the claim of the chat added here
+/// by its own host looks older too, and the title, config and parent given to
+/// it are cleared: the loss is the added chat's, never one there already.
+const ADDED_SKEW_MS: i64 = 5 * 60 * 1000;
 
 /// Monotonic HLC source: never emits the same or an earlier clock twice, even
 /// across a wall-clock regression or restart (state persists with the doc).
@@ -129,6 +144,20 @@ impl RegistryRow {
             fields: BTreeMap::new(),
             clocks: BTreeMap::new(),
         }
+    }
+
+    /// Nobody has written this row but as one added.
+    fn only_added(&self) -> bool {
+        self.max_clock().is_some_and(is_added)
+    }
+
+    /// The next of an added row's clocks: past those on it, and older than any
+    /// other write. `None` where it has none of them.
+    fn next_added_clock(&self, device: &str) -> Option<String> {
+        let clocks = self.clocks.values().chain(&self.del_hlc);
+        let newest = clocks.filter(|clock| is_added(clock)).max()?;
+        let counter = newest.split('-').nth(1)?.parse::<u32>().ok()? + 1;
+        (counter <= 999_999).then(|| encode_hlc(0, counter, device))
     }
 
     /// The newest clock anywhere on the row (delete-vs-live comparison base).
@@ -624,6 +653,21 @@ impl StoredRow {
                     BTreeMap::new()
                 }
             },
+        }
+    }
+
+    /// Whether an added row's clock ([`is_added`]) is on this one.
+    fn has_added(&self) -> bool {
+        match self {
+            Self::Tombstone { del_hlc, .. } => del_hlc.as_deref().is_some_and(is_added),
+            Self::Live { clocks, .. } => clocks.hlcs.iter().any(|clock| is_added(clock)),
+        }
+    }
+
+    /// Server seq of the batch that last touched this row (0 locally).
+    fn seq(&self) -> u64 {
+        match self {
+            Self::Tombstone { seq, .. } | Self::Live { seq, .. } => *seq,
         }
     }
 
@@ -1201,10 +1245,12 @@ impl RegistryDoc {
         rows: Vec<RegistryRow>,
     ) -> StateOutcome {
         self.generation += 1;
+        let others = self.others_rows(&rows);
         if !full {
             for row in rows {
                 self.put_authoritative(row);
             }
+            self.take_back_added(&others);
             self.server_seq = seq;
             self.gc_floor = gc_floor;
             return StateOutcome::Delta;
@@ -1221,6 +1267,7 @@ impl RegistryDoc {
             if !seed.is_empty() {
                 self.enqueue_ops(seed);
             }
+            self.take_back_added(&others);
             return StateOutcome::Reseeded;
         }
         // Full replace — but local-only rows the server never saw (e.g. it
@@ -1235,11 +1282,81 @@ impl RegistryDoc {
         self.touch_everything();
         self.server_seq = seq;
         self.gc_floor = gc_floor;
-        if seed.is_empty() {
+        let outcome = if seed.is_empty() {
             StateOutcome::Replaced
         } else {
             self.enqueue_ops(seed);
             StateOutcome::Reseeded
+        };
+        self.take_back_added(&others);
+        outcome
+    }
+
+    /// The chats among the server's `rows` that are others' than the ones
+    /// added here under their ids ([`Self::add_chat`]), by what shows here
+    /// before `rows` apply. One hosted elsewhere, or made well before, is
+    /// another's. Else it is the chat added, claimed by its host before the
+    /// added row reached it ([`Self::claim_chat`]), which still wants the
+    /// fields its claim left out.
+    fn others_rows(&self, rows: &[RegistryRow]) -> BTreeSet<String> {
+        let made = |row: &RegistryRow| row.fields.get("createdAt").and_then(Value::as_i64);
+        // (Looked up first: a full state holds every row there is.)
+        let queued: HashSet<&str> = self
+            .pending_ops()
+            .filter(|op| op.kind == KIND_CHATS && is_added(&op.hlc))
+            .map(|op| op.id.as_str())
+            .collect();
+        let added = |id: &str| {
+            queued.contains(id) || self.stored_row(KIND_CHATS, id).is_some_and(StoredRow::has_added)
+        };
+        rows.iter()
+            .filter(|row| row.kind == KIND_CHATS && !row.deleted && added(&row.id))
+            .filter(|row| row.clocks.get("id").is_some_and(|clock| !is_added(clock)))
+            .filter(|row| {
+                let Some(here) = self.overlay_row_or_tombstone(KIND_CHATS, &row.id) else {
+                    return false;
+                };
+                if here.deleted {
+                    return here.only_added();
+                }
+                here.clocks.get("id").is_some_and(|clock| is_added(clock))
+                    && (here.fields.get("deviceId") != row.fields.get("deviceId")
+                        || made(&here)
+                            .zip(made(row))
+                            .is_some_and(|(here, there)| there < here - ADDED_SKEW_MS))
+            })
+            .map(|row| row.id.clone())
+            .collect()
+    }
+
+    /// Clear what an added row gave, or is about to give, to another's chat
+    /// of its id: the older clocks leave all that chat's row holds alone, but
+    /// not the fields nobody wrote in it. Cleared by clocks of the same kind,
+    /// so what its own device writes there still lands.
+    fn take_back_added(&mut self, chats: &BTreeSet<String>) {
+        for id in chats {
+            let Some(row) = self.overlay_row(KIND_CHATS, id) else {
+                continue;
+            };
+            let given: BTreeMap<String, Value> = row
+                .fields
+                .keys()
+                .filter(|key| row.clocks.get(*key).is_some_and(|clock| is_added(clock)))
+                .map(|key| (key.clone(), Value::Null))
+                .collect();
+            let Some(hlc) = row.next_added_clock(&self.device_id) else {
+                continue;
+            };
+            if !given.is_empty() {
+                self.enqueue_ops(vec![RowOp {
+                    kind: KIND_CHATS.to_string(),
+                    id: id.clone(),
+                    op: OpKind::Update,
+                    set: Some(given),
+                    hlc,
+                    clocks: None,
+                }]);
+            }
         }
     }
 
@@ -1253,9 +1370,11 @@ impl RegistryDoc {
     #[must_use]
     pub fn apply_rows(&mut self, seq: u64, rows: Vec<RegistryRow>) -> bool {
         self.generation += 1;
+        let others = self.others_rows(&rows);
         for row in rows {
             self.put_authoritative(row);
         }
+        self.take_back_added(&others);
         if seq > self.server_seq + 1 {
             return false;
         }
@@ -1277,6 +1396,14 @@ impl RegistryDoc {
     /// while updates to already-known rows kept flowing). The cursor only
     /// advances with actual row payloads (state/pull/contiguous broadcasts);
     /// re-pulling our own batch is an idempotent LWW no-op.
+    ///
+    /// A chat added here ([`Self::add_chat`]) stays known as added until its
+    /// row is shown. Over HTTPS that is a pull later than the ack, or many if
+    /// pulls fail: with nothing here to say so, another's row under its id
+    /// would not be told from ours ([`Self::others_rows`]), and a write would
+    /// claim the chat by a clock that beats its host's
+    /// ([`Self::write_clock`]). Over the socket the row is here already, and
+    /// this changes nothing.
     pub fn ack_batch(&mut self, batch: &str, _seq: u64) -> bool {
         let before = self.pending.len();
         let acked: Vec<RowOp> = self
@@ -1286,6 +1413,9 @@ impl RegistryDoc {
             .flat_map(|b| b.ops.iter().cloned())
             .collect();
         self.pending.retain(|b| b.batch != batch);
+        for op in acked.iter().filter(|op| op.kind == KIND_CHATS && is_added(&op.hlc)) {
+            self.fold_op(op);
+        }
         self.touch_ops(&acked);
         if self.pending.len() != before {
             self.generation += 1;
@@ -1509,8 +1639,26 @@ impl RegistryDoc {
         folded
     }
 
+    /// The clock of a write to `(kind, id)`. A chat that is here only as one
+    /// added ([`Self::add_chat`]) may be another device's that hasn't synced
+    /// yet: each write to it gives way as the add does, newer than the last
+    /// and older than any other. Once anyone has written it as their own, the
+    /// clocks are the usual ones.
+    fn write_clock(&mut self, kind: &str, id: &str) -> String {
+        self.added_clock(kind, id).unwrap_or_else(|| self.next_hlc())
+    }
+
+    fn added_clock(&self, kind: &str, id: &str) -> Option<String> {
+        if kind != KIND_CHATS {
+            return None;
+        }
+        self.overlay_row(kind, id)
+            .filter(RegistryRow::only_added)?
+            .next_added_clock(&self.device_id)
+    }
+
     fn write(&mut self, kind: &str, id: &str, op: OpKind, set: BTreeMap<String, Value>) {
-        let hlc = self.next_hlc();
+        let hlc = self.write_clock(kind, id);
         self.enqueue_ops(vec![RowOp {
             kind: kind.to_string(),
             id: id.to_string(),
@@ -1550,8 +1698,19 @@ impl RegistryDoc {
         }
     }
 
+    /// A chat added that the server hasn't shown us is deleted as it was
+    /// added, for the same reason as in [`Self::write_clock`]. One it has is
+    /// deleted for good: the server drops old tombstones, and by a clock that
+    /// old would drop this one before every device has seen it.
     fn delete_row_ops(&mut self, keys: &[(&str, &str)]) {
         let hlc = self.next_hlc();
+        let clock = |kind: &str, id: &str| {
+            let unseen = kind == KIND_CHATS && self.stored_row(kind, id).is_none_or(|row| row.seq() == 0);
+            unseen
+                .then(|| self.added_clock(kind, id))
+                .flatten()
+                .unwrap_or_else(|| hlc.clone())
+        };
         let ops = keys
             .iter()
             .map(|(kind, id)| RowOp {
@@ -1559,7 +1718,7 @@ impl RegistryDoc {
                 id: (*id).to_string(),
                 op: OpKind::Delete,
                 set: None,
-                hlc: hlc.clone(),
+                hlc: clock(kind, id),
                 clocks: None,
             })
             .collect();
@@ -1997,7 +2156,9 @@ impl RegistryDoc {
     /// field carries the oldest clock there is, so if the chat already exists
     /// on a device this one hasn't synced with, each field it has stands and a
     /// delete of it holds, whichever row lands first. Writes made to the chat
-    /// from here on carry their own clocks.
+    /// from here on give way too, until someone has written it as their own
+    /// ([`Self::write_clock`]), and what this row puts in fields nobody wrote
+    /// in the other is taken back ([`Self::take_back_added`]).
     pub fn add_chat(&mut self, chat: &Chat) -> Result<(), DocError> {
         let set = chat_fields(chat)?;
         let hlc = encode_hlc(0, 0, &self.device_id);
@@ -2113,6 +2274,12 @@ impl RegistryDoc {
             .overlay_row(KIND_CHATS, chat_id)
             .and_then(|row| row_to::<crate::workspace::RawChat>(&row))
             .map(Chat::from))
+    }
+
+    /// Whether `chat_id` has a row here, one [`Self::chat`] can't read
+    /// included.
+    pub fn chat_row_exists(&self, chat_id: &str) -> bool {
+        self.row_exists(KIND_CHATS, chat_id)
     }
 
     /// Whether `chat_id`'s row has recorded its parent: `createChat` writes
@@ -2640,7 +2807,6 @@ impl RegistryDoc {
                     ("spaceId", opt_str(chat.space_id.as_deref())),
                     ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                     ("lastSeenAt", opt_ms(chat.last_seen_at)),
-                    ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                     ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
                 ]),
             );
@@ -2762,7 +2928,6 @@ fn chat_fields(chat: &Chat) -> Result<BTreeMap<String, Value>, DocError> {
             "roomGen",
             chat.room_gen.map(|g| json!(g)).unwrap_or(Value::Null),
         ),
-        ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
         ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
     ]))
 }

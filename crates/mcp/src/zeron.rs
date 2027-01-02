@@ -72,6 +72,10 @@ impl Origin {
     }
 }
 
+/// A command its chat has not taken up yet, as far as is known.
+#[derive(Debug)]
+pub struct StillPending;
+
 /// A dial failure as an RPC error.
 fn transport(error: anyhow::Error) -> RpcError {
     RpcError::Transport(format!("{error:#}"))
@@ -510,6 +514,34 @@ impl Zeron {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned())
+    }
+
+    /// Why a command queued in a chat was not taken: `Ok(Some(why))`.
+    /// `Ok(None)` where it was, or where this engine is too old to say; an
+    /// error where it has not been taken up yet, or its end is not known.
+    pub async fn refusal_of(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+    ) -> Result<Option<String>, StillPending> {
+        let asked = json!({ "chatId": chat_id, "commandId": command_id });
+        let outcome = match self.call_rpc(methods::COMMAND_OUTCOME, asked).await {
+            Ok(outcome) => outcome,
+            Err(RpcError::UnknownMethod(_)) => return Ok(None),
+            Err(RpcError::Failed(said)) if said.contains(zeron_rpc::NOT_OPEN_TO_AGENTS) => return Ok(None),
+            Err(error) => {
+                tracing::debug!(chat = %chat_id, %error, "a command's outcome could not be read");
+                return Err(StillPending);
+            }
+        };
+        match outcome["status"].as_str() {
+            Some("applied") => Ok(None),
+            None | Some("pending") => Err(StillPending),
+            Some(ended) => {
+                let why = outcome["resolution"].as_str().filter(|why| !why.trim().is_empty());
+                Ok(Some(why.unwrap_or(ended).to_owned()))
+            }
+        }
     }
 
     /// Queue-row send for a busy chat whose harness cannot steer mid-turn:

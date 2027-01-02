@@ -646,6 +646,7 @@ impl Engine {
             inner: core.rpc_service(),
             workspace: core.workspace.clone(),
             sessions: core.sessions.clone(),
+            docs: core.doc_host.clone(),
             gate,
         });
         let (socket, port) = listen(options.port, &options.data_dir, door).await?;
@@ -2236,9 +2237,11 @@ impl Hooked {
 /// **An answer is a message once the run that asked is gone.** An agent's
 /// answer to a run that waits on it is held only for the hub's word on who
 /// asks ([`Act::Answer`]). With that run gone, the engine would begin a turn
-/// with it, so it is then held as a message is. The run may also end while the
-/// hub is asked, or between here and there: what goes on as an answer says it
-/// is for that run alone (`onlyIfAsking`), and the engine refuses it after.
+/// with it, so it is then held as a message is: where it could begin one, that
+/// is. To a question no longer open, or with no words in it, it is refused, and
+/// the hub not asked. The run may also end while the hub is asked, or between
+/// here and there: what goes on as an answer says it is for that run alone
+/// (`onlyIfAsking`), and the engine refuses it after.
 ///
 /// **No thread runs without a title.** The engine spends a model request of
 /// its own to name an untitled thread on its first run. A thread about to run
@@ -2247,6 +2250,7 @@ struct Door {
     inner: Arc<dyn RpcService>,
     workspace: zeron_engine::workspace_host::WorkspaceHost,
     sessions: zeron_engine::SessionsEngine,
+    docs: zeron_engine::DocHost,
     gate: Arc<dyn StartGate>,
 }
 
@@ -2261,6 +2265,12 @@ const NOT_ANSWERED: &str = "The other thread's question was not answered: ";
 const NOT_STOPPED: &str = "The other thread was not stopped: ";
 /// Why no run starts in a thread the engine has no row of that it can read.
 const NOT_LISTED: &str = "this machine has no such thread, or could not read it";
+/// Why an answer begins no run where what it answers is not open.
+const NOT_ASKED: &str = "that question is no longer open there (it was answered or closed, or never asked)";
+/// Why an answer begins no run where its thread could not be opened to look.
+const NOT_OPENED: &str = "this machine could not open that thread to see what it asks";
+/// Why an answer with nothing in it begins no run.
+const NO_WORDS: &str = "the answer has no words in it";
 /// How long a thread that was not started may take to leave the engine's list.
 const GONE_FROM_LIST: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -2335,14 +2345,38 @@ impl Door {
         if asker == target {
             return Ok(());
         }
-        let request = command.get("requestId").and_then(Value::as_str).unwrap_or_default();
-        if self.sessions.is_asking(target, request) {
+        let request = command.get("requestId").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if self.sessions.is_asking(target, &request) {
             command.insert("onlyIfAsking".into(), Value::Bool(true));
             return self.may_act(Act::Answer, asker, target).await;
         }
         if self.started_by(asker).as_deref() == Some(target) {
             tracing::info!(parent = %target, "a helper's answer that would begin a run in the thread that started it: refused");
             return Err(RpcError::Failed(HELPER_REFUSAL.into()));
+        }
+        // The hub shows a helper it allows as running: it is asked only for an
+        // answer a run would begin with. (A thread that is not listed has no
+        // questions to look for: `hub_allows` says so.)
+        if matches!(self.workspace.chat(target), Ok(Some(_))) {
+            let worded = command.get("answers").and_then(Value::as_array).into_iter().flatten().any(|answer| {
+                let labels = answer.get("labels").and_then(Value::as_array);
+                labels.into_iter().flatten().any(|label| label.as_str().is_some_and(|label| !label.trim().is_empty()))
+            });
+            let why = if !worded {
+                Some(NO_WORDS)
+            } else {
+                match self.docs.open_local(target) {
+                    Ok(chat) => chat.open_question(&request).is_none().then_some(NOT_ASKED),
+                    Err(err) => {
+                        tracing::warn!(thread = %target, error = %err, "could not open a thread to see what it asks");
+                        Some(NOT_OPENED)
+                    }
+                }
+            };
+            if let Some(why) = why {
+                tracing::info!(thread = %target, asked_by = %asker, why, "an answer that begins no run: refused");
+                return Err(RpcError::Failed(not_started_text(why)));
+            }
         }
         // The thread was there to ask: refused or not, it stays, and under the
         // title it has. An answer ("yes") is no name for it.
@@ -4044,7 +4078,7 @@ print('accepted', flush=True)";
             chat_in_engine(&node, chat, &place.work()).await;
         }
         let core = node.engine.runtime.core();
-        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: node.shared.clone() };
+        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), docs: core.doc_host.clone(), gate: node.shared.clone() };
         let held = |chat: &str| core.workspace.chat(chat).unwrap().is_some();
         let refused = |answer: Result<(), RpcError>| match answer {
             Err(RpcError::Failed(why)) => why,
@@ -4118,7 +4152,7 @@ print('accepted', flush=True)";
         assert!(node.store().thread_id_of_chat(&target.chat).is_err());
 
         let core = node.engine.runtime.core();
-        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: node.shared.clone() };
+        let door = Door { inner: core.rpc_service(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), docs: core.doc_host.clone(), gate: node.shared.clone() };
         for asker in [&isolated, &bare] {
             let Err(RpcError::Failed(why)) = door.allowed(&asker.chat, &target.chat, "hi").await else { panic!("{}: the run was not refused", asker.title) };
             assert!(why.starts_with(NOT_STARTED) && why.contains("could not read"), "{}: {why}", asker.title);
@@ -4192,7 +4226,7 @@ print('accepted', flush=True)";
         let helper = json!({ "op": "createChat", "chatId": "helper", "deviceId": core.device_id, "parentChatId": target.chat, "childKind": "subagent" });
         core.rpc_service().handle(methods::MUTATE, helper).await.unwrap();
         let (reached, asked) = (Arc::new(Reached::default()), Arc::new(Asked::default()));
-        let door = Door { inner: reached.clone(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: asked.clone() };
+        let door = Door { inner: reached.clone(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), docs: core.doc_host.clone(), gate: asked.clone() };
         let to = &target.chat;
         let request = json!({ "prompt": "hi", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null });
         let calls = [
@@ -4265,7 +4299,7 @@ print('accepted', flush=True)";
         let target = place.thread(node.store(), "target", None);
         chat_in_engine(&node, &target.chat, &place.work()).await;
         let reached = Arc::new(Reached::default());
-        let door = Door { inner: reached.clone(), workspace: node.engine.runtime.core().workspace.clone(), sessions: node.engine.runtime.core().sessions.clone(), gate: node.shared.clone() };
+        let door = Door { inner: reached.clone(), workspace: node.engine.runtime.core().workspace.clone(), sessions: node.engine.runtime.core().sessions.clone(), docs: node.engine.runtime.core().doc_host.clone(), gate: node.shared.clone() };
         let calls = [
             (NOT_STARTED, methods::QUEUE_COMMAND, json!({ "chatId": target.chat, "command": { "kind": "run", "request": { "prompt": "hi" } } })),
             (NOT_STARTED, methods::QUEUE_COMMAND, json!({ "chatId": target.chat, "command": { "kind": "steer", "prompt": "hi" } })),
@@ -4311,7 +4345,7 @@ print('accepted', flush=True)";
         let took = Arc::new(Took::default());
         let core = node.engine.runtime.core();
         let (workspace, sessions) = (core.workspace.clone(), core.sessions.clone());
-        let door = Door { inner: took.clone(), workspace: workspace.clone(), sessions: sessions.clone(), gate: node.shared.clone() };
+        let door = Door { inner: took.clone(), workspace: workspace.clone(), sessions: sessions.clone(), docs: core.doc_host.clone(), gate: node.shared.clone() };
         let within = std::time::Duration::from_secs(20);
         let reached = || std::mem::take(&mut *took.0.lock().unwrap());
         let why = |answer: Result<RpcReply, RpcError>| match answer {
@@ -4397,7 +4431,8 @@ print('accepted', flush=True)";
     /// The door, on a real node: an agent's answer begins no run the hub has not
     /// allowed. One a run waits on is asked about as an answer, and goes on for
     /// that run alone, whatever the agent says of it; with the run gone, it is
-    /// asked about as a run. An agent that names no thread answers nothing. An
+    /// asked about as a run, where the question is still open and the answer
+    /// says something. An agent that names no thread answers nothing. An
     /// agent's answer to its own thread, and anyone else's, goes on as it was.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_agents_answer_begins_no_run_the_hub_has_not_allowed() {
@@ -4432,8 +4467,23 @@ print('accepted', flush=True)";
         let helper = json!({ "op": "createChat", "chatId": "helper", "deviceId": core.device_id, "parentChatId": gone.chat, "childKind": "subagent" });
         core.rpc_service().handle(methods::MUTATE, helper).await.unwrap();
 
+        // What a run that is gone left open in each, and one answered since.
+        let left = |chat: &str, request: &str, resolved: bool| {
+            let question = json!({ "id": "q", "header": "Pick", "question": "Which one?", "options": [], "multiSelect": false });
+            let entry = json!({
+                "id": format!("asked-{request}"), "role": "assistant", "createdAt": 1, "deviceId": core.device_id, "status": "complete",
+                "parts": [{ "kind": "input", "id": request, "requestId": request, "questions": [question], "resolved": resolved }],
+            });
+            let doc = core.doc_host.open_local(chat).unwrap();
+            doc.doc().push_message(&serde_json::from_value(entry).unwrap()).unwrap();
+        };
+        for chat in [&gone.chat, &waits.chat] {
+            left(chat, "q-gone", false);
+            left(chat, "q-answered", true);
+        }
+
         let (took, hub) = (Arc::new(Took::default()), Arc::new(Hub::default()));
-        let door = Door { inner: took.clone(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), gate: hub.clone() };
+        let door = Door { inner: took.clone(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), docs: core.doc_host.clone(), gate: hub.clone() };
         let agent = |chat: &str| Caller::Agent { chat: Some(chat.to_owned()) };
         let plain = |request: &str| json!({ "kind": "respondInput", "requestId": request, "answers": [{ "questionId": "q", "labels": ["do it"] }] });
         let marked = |request: &str, only: bool| {
@@ -4462,11 +4512,12 @@ print('accepted', flush=True)";
             assert_eq!(sent(agent(&asker.chat), &waits.chat, command.clone()).await, (None, vec![marked(&live, true)], vec![Act::Answer]), "{command}");
             assert_eq!(sent(Caller::Agent { chat: None }, &waits.chat, command.clone()).await, (unnamed(), Vec::new(), Vec::new()), "{command}");
         }
-        // None does: nothing asks there, or the run there asks something else.
+        // None does, and it is open: nothing asks there, or the run there asks
+        // something else.
         let titles = [&gone.chat, &waits.chat].map(|chat| (chat.clone(), core.workspace.chat(chat).unwrap().unwrap().title));
         let titles = BTreeMap::from(titles);
         assert_eq!(titles[&gone.chat], None);
-        for (chat, request) in [(&gone.chat, "q-gone"), (&gone.chat, live.as_str()), (&waits.chat, "q-gone")] {
+        for (chat, request) in [(&gone.chat, "q-gone"), (&waits.chat, "q-gone")] {
             for command in [plain(request), marked(request, true)] {
                 hub.allows.store(false, SeqCst);
                 assert_eq!(sent(agent(&asker.chat), chat, command.clone()).await, (Some(not_started_text("not now")), Vec::new(), vec![Act::Run]), "{command}");
@@ -4477,7 +4528,24 @@ print('accepted', flush=True)";
                 assert_eq!(sent(Caller::Agent { chat: None }, chat, command.clone()).await, (unnamed(), Vec::new(), Vec::new()), "{command}");
             }
         }
-        // Nor where the engine lists no such thread, or cannot read its row.
+        // No run would begin with it: the hub is not asked, and shows none. One
+        // answered since, one asked elsewhere, and answers with no words.
+        for (chat, request) in [(&gone.chat, "q-answered"), (&gone.chat, live.as_str()), (&waits.chat, "q-answered")] {
+            assert_eq!(sent(agent(&asker.chat), chat, plain(request)).await, (Some(not_started_text(NOT_ASKED)), Vec::new(), Vec::new()), "{request}");
+        }
+        for answers in [json!([]), json!([{ "questionId": "q", "labels": [] }]), json!([{ "questionId": "q", "labels": [" "] }])] {
+            let mut command = plain("q-gone");
+            command["answers"] = answers;
+            assert_eq!(sent(agent(&asker.chat), &gone.chat, command.clone()).await, (Some(not_started_text(NO_WORDS)), Vec::new(), Vec::new()), "{command}");
+        }
+        // Nor where what the thread asks can't be read: it says that, and not
+        // that the question is closed.
+        let broken = json!({ "op": "createChat", "chatId": "broken", "deviceId": core.device_id });
+        core.rpc_service().handle(methods::MUTATE, broken).await.unwrap();
+        core.doc_host.store().save_snapshot_with_cursor("broken", b"no snapshot", 0, 2).unwrap();
+        assert_eq!(sent(agent(&asker.chat), "broken", plain("q-gone")).await, (Some(not_started_text(NOT_OPENED)), Vec::new(), Vec::new()));
+        // Nor where the engine lists no such thread. (One whose row it cannot
+        // read is none to it either.)
         for command in [plain("q-gone"), json!({ "kind": "steer", "prompt": "go" })] {
             assert_eq!(sent(agent(&asker.chat), "unlisted", command.clone()).await, (Some(not_started_text(NOT_LISTED)), Vec::new(), Vec::new()), "{command}");
         }
