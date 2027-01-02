@@ -158,7 +158,9 @@
 //!   hub kept (`reexec`; Unix only, and not under `--parent-pid`). One that
 //!   does not answer `--self-check` within `PILL_WATCHDOG_SELF_CHECK_MS`
 //!   (10 s) is never run. One put in place later is looked for every
-//!   `PILL_WATCHDOG_RECHECK_MS` (60 s). The hub that runs keeps what the
+//!   `PILL_WATCHDOG_RECHECK_MS` (60 s), and waits while the `pill-hub` in
+//!   place is not the one that runs (a release whose reload is still to be
+//!   asked). The hub that runs keeps what the
 //!   watchdog that started it told it (`PILL_WATCHDOG_FEATURES`) until its
 //!   next start.
 //! - It holds `<data>/watchdog.lock` while it runs, so a second one for the

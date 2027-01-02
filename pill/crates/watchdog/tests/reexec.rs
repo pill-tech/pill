@@ -11,8 +11,10 @@
 //! in place is not run again; a release rolled back puts the old
 //! `pill-watchdog` back unrun; and a stop or a reload asked while the new
 //! program starts, or the hub's end then, is neither lost nor ends it with its
-//! hub left behind. One put in place long after is taken up too, and one that
-//! cannot read its hand-off leaves neither the lock nor the hub behind.
+//! hub left behind, and one told to stop deletes no old backup. One put in
+//! place long after is taken up too, but not ahead of the reload onto the hub
+//! it came with, and one that cannot read its hand-off leaves neither the lock
+//! nor the hub behind.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -40,7 +42,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "self-check":
 if len(sys.argv) > 1 and sys.argv[1] == "gateway":
     sys.exit(0)
 signal.signal(signal.SIGHUP, lambda *_: os._exit(75))
-signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1 if MODE == "slow-stop" else 0), os._exit(0)))
 data = os.environ["PILL_HUB_DATA"]
 pipe = os.fdopen(int(os.environ["PILL_HUB_STATUS_FD"]), "w", buffering=1)
 def say(**k):
@@ -244,6 +246,24 @@ impl Lane {
         let next = self.install.join("pill-watchdog.next");
         write(&next);
         std::fs::rename(&next, self.install.join("pill-watchdog")).unwrap();
+    }
+
+    /// None of `old` was deleted, or begun to be: each is there, and whole.
+    fn kept_all(&self, old: &[PathBuf]) {
+        for dir in old {
+            assert!(dir.join("snapshot.json").exists(), "{}\n{}", dir.display(), self.log());
+        }
+        assert!(!self.log().contains("pill-watchdog: deleted"), "{}", self.log());
+    }
+
+    /// Old snapshots, one more of them than all that are kept.
+    fn old_snapshots(&self) -> Vec<PathBuf> {
+        let old: Vec<PathBuf> = (1..=pill_watchdog::KEEP_SNAPSHOTS + 1).map(|n| self.data.join(format!("backups/pre-0.0.{n}"))).collect();
+        for (n, dir) in old.iter().enumerate() {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("snapshot.json"), format!("{{\"at\":{},\"files\":[]}}", n + 1)).unwrap();
+        }
+        old
     }
 
     fn put_real(&self) {
@@ -471,7 +491,12 @@ const STARTS_SLOWLY: &str = r#"exec python3 -c 'import os, sys, time; time.sleep
 
 /// A new program that takes a moment to start, and has started.
 fn starting(name: &str) -> (Lane, i32) {
-    let lane = Lane::start(name, "good");
+    starting_with(name, "good")
+}
+
+/// [`starting`], with the hub that runs in `mode`.
+fn starting_with(name: &str, mode: &str) -> (Lane, i32) {
+    let lane = Lane::start(name, mode);
     lane.stage_script("0.2.0", TAKES_IT, STARTS_SLOWLY);
     lane.swap("0.2.0");
     let hub = lane.up("0.2.0");
@@ -482,9 +507,13 @@ fn starting(name: &str) -> (Lane, i32) {
 
 #[test]
 fn a_stop_asked_while_the_new_watchdog_starts_stops_the_hub_too() {
-    let (mut lane, hub) = starting("stop");
+    // The hub takes a second to stop: ample for a prune wrongly begun to
+    // delete what it would.
+    let (mut lane, hub) = starting_with("stop", "slow-stop");
+    let old = lane.old_snapshots();
     signal(lane.pid(), libc::SIGTERM);
     lane.ends(hub);
+    lane.kept_all(&old);
 }
 
 #[test]
@@ -520,6 +549,31 @@ fn a_new_watchdog_put_in_place_while_the_hub_runs_on_is_taken_up() {
     lane.ends(hub);
 }
 
+/// As `install.sh` does: the `pill-hub`, the `pill-watchdog`, and the reload
+/// only later, with looks in between.
+#[test]
+fn a_new_watchdog_put_in_place_ahead_of_the_reload_waits_until_its_hub_is_through() {
+    let mut lane = Lane::start("ahead", "good");
+    let hub = lane.up("0.1.0");
+    // Looked for, and none there.
+    std::thread::sleep(LOOKED);
+    std::fs::rename(lane.staged("0.2.0").join("pill-hub"), lane.install.join("pill-hub")).unwrap();
+    lane.put_real();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(lane.info()["execs"], 0, "{}", lane.log());
+    assert_eq!(lane.hub(), Some(("0.1.0".into(), hub)), "{}", lane.log());
+    signal(lane.pid(), libc::SIGHUP);
+    let hub = lane.up_after("0.2.0", hub);
+    lane.taken_up(1);
+    let log = lane.log();
+    let (through, run) = (log.find("pill-watchdog: 0.2.0 is up"), log.find("a new pill-watchdog is in place"));
+    assert!(through.is_some() && through < run, "the one before judged the hub\n{log}");
+    assert_eq!(lane.hub(), Some(("0.2.0".into(), hub)), "the hub runs on\n{log}");
+    lane.held_all_along();
+    signal(lane.pid(), libc::SIGTERM);
+    lane.ends(hub);
+}
+
 /// Linux alone refuses to run a file open for writing.
 #[cfg(target_os = "linux")]
 #[test]
@@ -544,8 +598,11 @@ fn a_new_watchdog_still_open_for_writing_is_taken_up_once_it_is_not() {
 #[test]
 fn a_hub_that_ends_while_the_new_watchdog_starts_is_started_again() {
     let (mut lane, hub) = starting("ended");
+    let old = lane.old_snapshots();
     signal(hub, libc::SIGKILL);
     lane.taken_up(1);
+    // Not told to stop, it deletes the old backups as it starts.
+    until("the oldest snapshot deleted", || lane.log(), || (!old[0].exists()).then_some(()));
     let hub = lane.up_after("0.2.0", hub);
     lane.held_all_along();
     signal(lane.pid(), libc::SIGTERM);
@@ -555,10 +612,14 @@ fn a_hub_that_ends_while_the_new_watchdog_starts_is_started_again() {
 #[test]
 fn a_stop_asked_once_the_hub_has_ended_while_the_new_watchdog_starts_ends_it() {
     let (mut lane, hub) = starting("ended-stop");
+    let old = lane.old_snapshots();
     signal(hub, libc::SIGKILL);
     signal(lane.pid(), libc::SIGTERM);
     lane.ends(hub);
-    assert!(!lane.log().contains("prune"), "{}", lane.log());
+    // Told to stop, it begins to delete none. It ends at once here, so most
+    // often before one wrongly begun would show: the test of a stop with the
+    // hub still there gives that the time.
+    lane.kept_all(&old);
 }
 
 #[test]

@@ -14,6 +14,11 @@
 //! very file this process runs), so there is nothing to take up. The hub
 //! runs on all the while and is taken over, not started again.
 //!
+//! The `pill-hub` in place is the one that runs, too. `install.sh` renames a
+//! release's `pill-hub` in, then its `pill-watchdog`, and asks for the reload
+//! only later: a new `pill-watchdog` seen with a `pill-hub` no one started yet
+//! waits until that one runs and is through.
+//!
 //! **What first.** The file on disk is another than the one this process
 //! runs (by size, inode and time), and says on `--self-check`, with this
 //! process's own arguments and within [`Options::self_check`], that it reads
@@ -21,7 +26,8 @@
 //! nothing in time, or is too old to know the option is said and never run:
 //! this process runs on, and asks that file again only once another hub start
 //! is through. While the hub runs on, the file is looked at again every
-//! [`Options::recheck`]: one put in place later is taken up too, and one that
+//! [`Options::recheck`]: one put in place later is taken up too (with a new
+//! `pill-hub` beside it, only once that hub is through), and one that
 //! could not be run for a reason that passes (still open for writing) is
 //! tried again.
 //!
@@ -426,26 +432,33 @@ fn inherited(fds: [RawFd; 3]) -> [Option<OwnedFd>; 3] {
 
 /// Whether `fd` is a stream socket that listens.
 fn listens(fd: &OwnedFd) -> bool {
-    let option = |name| {
-        let (mut value, mut len): (libc::c_int, _) = (0, std::mem::size_of::<libc::c_int>() as libc::socklen_t);
-        // SAFETY: an int and its length, both valid for the call.
-        match unsafe { libc::getsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, name, (&raw mut value).cast(), &mut len) } {
-            0 => Ok(value),
-            _ => Err(std::io::Error::last_os_error()),
-        }
-    };
-    if !option(libc::SO_TYPE).is_ok_and(|kind| kind == libc::SOCK_STREAM) {
-        return false;
-    }
-    match option(libc::SO_ACCEPTCONN) {
-        Ok(listens) => listens != 0,
-        // macOS has the option's name and never answers it: there, a stream
-        // with no one at its other end is taken for one that listens.
-        Err(err) if err.raw_os_error() == Some(libc::ENOPROTOOPT) => {
-            fd.try_clone().is_ok_and(|fd| TcpStream::from(fd).peer_addr().is_err_and(|err| err.kind() == std::io::ErrorKind::NotConnected))
-        }
-        Err(_) => false,
-    }
+    socket_option::<libc::c_int>(fd, libc::SOL_SOCKET, libc::SO_TYPE) == Some(libc::SOCK_STREAM) && in_listen_state(fd)
+}
+
+/// Whether `listen` was called on the stream socket `fd`.
+#[cfg(not(target_os = "macos"))]
+fn in_listen_state(fd: &OwnedFd) -> bool {
+    socket_option::<libc::c_int>(fd, libc::SOL_SOCKET, libc::SO_ACCEPTCONN).is_some_and(|listens| listens != 0)
+}
+
+/// Whether `listen` was called on the stream socket `fd`. macOS has
+/// `SO_ACCEPTCONN`'s name and never answers it (`ENOPROTOOPT`): TCP says the
+/// state the socket is in.
+#[cfg(target_os = "macos")]
+fn in_listen_state(fd: &OwnedFd) -> bool {
+    /// As in `<netinet/tcp_fsm.h>`: `libc` does not have it.
+    const TCPS_LISTEN: u8 = 1;
+    socket_option::<libc::tcp_connection_info>(fd, libc::IPPROTO_TCP, libc::TCP_CONNECTION_INFO).is_some_and(|tcp| tcp.tcpi_state == TCPS_LISTEN)
+}
+
+/// What the socket `fd` says of the option `name` of `level`, None where it
+/// says nothing. `T` is what C has for it: an int, or a struct of integers.
+fn socket_option<T: Copy>(fd: &OwnedFd, level: libc::c_int, name: libc::c_int) -> Option<T> {
+    // SAFETY: integers alone, for which zero is a value.
+    let mut value: T = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<T>() as libc::socklen_t;
+    // SAFETY: a value to fill and its length, both valid for the call.
+    (unsafe { libc::getsockopt(fd.as_raw_fd(), level, name, (&raw mut value).cast(), &mut len) } == 0).then_some(value)
 }
 
 /// Stops a hub: asked first, killed after `grace`.
@@ -598,6 +611,17 @@ impl Own {
 }
 
 impl Watchdog {
+    /// The program on disk, where it is one to take up now ([`Own::replaced`]):
+    /// not while the `pill-hub` in place is another than the one that runs,
+    /// started from `hub_file`. A release is on its way in then, and this
+    /// process is the one to watch its hub's probation.
+    fn successor(&self, hub_file: &Option<Value>) -> Option<(&Path, Value)> {
+        // In this order: a release's `pill-hub` is put in place ahead of its
+        // `pill-watchdog`, so behind the new one of these the other is seen.
+        let replaced = self.own.replaced()?;
+        (hub_file.is_some() && program_id(&self.hub_program()) == *hub_file).then_some(replaced)
+    }
+
     /// One look, while the hub is through and nothing is asked of it: takes
     /// up a new `pill-watchdog` a step at a time, and never waits. Does not
     /// come back where the new program runs.
@@ -609,7 +633,7 @@ impl Watchdog {
                     return;
                 }
                 let refused = refused.take();
-                *at = match self.own.replaced().filter(|(_, id)| refused.as_ref() != Some(id)) {
+                *at = match self.successor(hub_file).filter(|(_, id)| refused.as_ref() != Some(id)) {
                     None => Successor::Look { since: Instant::now(), wait: self.options.recheck, refused },
                     Some((path, id)) => match SelfCheck::start(path, self.options.self_check) {
                         Ok(check) => Successor::Check { id, check },
@@ -630,8 +654,9 @@ impl Watchdog {
                 if prunes_running() || said.phase != "healthy" || self.pending_path().exists() || self.intent_path().exists() {
                     return;
                 }
-                // Only the file that was asked.
-                let Some((path, _)) = self.own.replaced().filter(|(_, now)| now == id) else {
+                // Only the file that was asked, and the hub's still the one
+                // that runs.
+                let Some((path, _)) = self.successor(hub_file).filter(|(_, now)| now == id) else {
                     *at = Successor::look(Duration::ZERO);
                     return;
                 };
@@ -981,14 +1006,12 @@ mod tests {
         clients("datagram", std::net::UdpSocket::bind("127.0.0.1:0").unwrap().into_raw_fd());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         clients("connected", TcpStream::connect(listener.local_addr().unwrap()).unwrap().into_raw_fd());
-        // macOS does not say whether a socket listens.
-        #[cfg(target_os = "linux")]
-        {
-            // SAFETY: a new socket, or -1.
-            let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-            assert!(fd > 2);
-            clients("no-listener", fd);
-        }
+        // Never connected, as a listener is not either. Closed on exec as the
+        // hand-off is read.
+        // SAFETY: a new socket, or -1.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        assert!(fd > 2);
+        clients("no-listener", fd);
         for (name, file) in [("status-file", "a file"), ("status-folder", "")] {
             let path = std::env::temp_dir().join(format!("pill-watchdog-reexec-{name}-{}.txt", std::process::id()));
             let file = if file.is_empty() { fs::File::open(std::env::temp_dir()) } else { fs::write(&path, file).and_then(|()| fs::File::open(&path)) };
@@ -1172,6 +1195,59 @@ mod tests {
         assert!(replaced.watchdog.own.replaced().is_none(), "not tried again");
         let next = replaced.watchdog.not_taken_up(replaced.id.clone(), refusal);
         assert!(matches!(next, Successor::Look { refused: Some(id), .. } if id == replaced.id));
+        replaced.end();
+    }
+
+    /// One step of the look for a new program, the hub healthy for long enough
+    /// and started from `hub_file`.
+    fn step(replaced: &mut Replaced, at: &mut Successor, hub_file: &Option<Value>) {
+        let mut said = replaced.watchdog.said.lock().unwrap().clone();
+        said.healthy_since = Instant::now().checked_sub(SETTLE);
+        assert!(said.healthy_since.is_some());
+        replaced.watchdog.succeed(at, &said, &mut replaced.hub, &mut replaced.reader, hub_file);
+    }
+
+    /// `install.sh` puts a release's `pill-hub` in place, then its
+    /// `pill-watchdog`, and asks for the reload later: a look in between must
+    /// not have the new watchdog judge the hub it came with.
+    #[test]
+    fn a_new_program_is_not_asked_while_another_hub_than_the_one_that_runs_is_in_place() {
+        let mut replaced = Replaced::new("hub-first", "#!/bin/sh\necho '{\"ok\":true,\"handoff\":1}'\n", 0o755);
+        let hub = replaced.dir.join(hub_file_name());
+        let running = Some(put(&hub, "the hub that runs", 0o644));
+        let next = Some(put(&hub, "the release's hub", 0o644));
+        assert!(replaced.watchdog.own.replaced().is_some(), "the new watchdog is there");
+        for (started_from, why) in [(&running, "the release's hub is not started yet"), (&None, "not known which hub runs")] {
+            let mut at = Successor::look(Duration::ZERO);
+            step(&mut replaced, &mut at, started_from);
+            assert!(matches!(&at, Successor::Look { wait, refused: None, .. } if *wait == replaced.watchdog.options.recheck), "{why}");
+        }
+        // The reload's hub runs, and is through.
+        let at = soon("the new watchdog is asked", || {
+            let mut at = Successor::look(Duration::ZERO);
+            step(&mut replaced, &mut at, &next);
+            if matches!(at, Successor::Check { .. }) { Ok(at) } else { Err(std::io::ErrorKind::WouldBlock.into()) }
+        });
+        assert!(matches!(&at, Successor::Check { id, .. } if *id == replaced.id));
+        drop(at);
+        replaced.end();
+    }
+
+    #[test]
+    fn a_new_program_that_was_asked_is_not_run_once_another_hub_is_in_place() {
+        // One that cannot be run: were it tried, it would be refused.
+        let mut replaced = Replaced::new("hub-since", "not to be run", 0o644);
+        let hub = replaced.dir.join(hub_file_name());
+        let running = Some(put(&hub, "the hub that runs", 0o644));
+        put(&hub, "the release's hub", 0o644);
+        let mut at = Successor::Ready { id: replaced.id.clone() };
+        // Not looked at while another test's old backups are deleted.
+        soon("looked at", || {
+            step(&mut replaced, &mut at, &running);
+            if matches!(at, Successor::Ready { .. }) { Err(std::io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+        });
+        assert!(matches!(&at, Successor::Look { wait: Duration::ZERO, refused: None, .. }), "looked for again, not tried");
+        assert!(replaced.watchdog.own.replaced().is_some());
         replaced.end();
     }
 
