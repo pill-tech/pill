@@ -2539,6 +2539,11 @@ struct Covered<'a> {
     /// above it.
     folders: Vec<Lies>,
     by_id: std::collections::HashMap<u64, (&'a Path, &'a Mount)>,
+    /// [`Covered::mounted_in_one`], by the mount, and [`Covered::has_record`], by
+    /// the folder: each asked again of every place looked at, where overlays made
+    /// of one another give one place a great many.
+    in_one: std::cell::RefCell<std::collections::HashMap<u64, bool>>,
+    records: std::cell::RefCell<std::collections::HashMap<Lies, bool>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -2549,7 +2554,7 @@ impl<'a> Covered<'a> {
         // the whole machine.)
         let folders = each_once(each_once(named).iter().flat_map(|folder| mounts.lies_by_any(folder, folder.ancestors().skip(1))));
         let by_id = mounts.known.on.iter().flat_map(|(at, here)| here.iter().map(move |mount| (mount.id, (at.as_path(), mount)))).collect();
-        Covered { mounts, kept, folders, by_id }
+        Covered { mounts, kept, folders, by_id, in_one: Default::default(), records: Default::default() }
     }
 
     /// Whether what lies at `lies` is in one of the folders, or in what was
@@ -2578,11 +2583,23 @@ impl<'a> Covered<'a> {
     /// Whether `lies` is in a folder of that name, by its path on its disk, whose
     /// record a path leads to: in the folder it is in, or mounted by itself.
     fn beside_record(&self, lies: &Lies) -> bool {
-        let mounts = self.mounts;
         let holders = lies.1.ancestors().filter(|above| above.file_name().is_some_and(self.kept.named)).filter_map(Path::parent);
+        holders.map(|holder| (lies.0.clone(), holder.to_path_buf())).any(|holder| {
+            let known = self.records.borrow().get(&holder).copied();
+            known.unwrap_or_else(|| {
+                let has = self.has_record(&holder);
+                self.records.borrow_mut().insert(holder, has);
+                has
+            })
+        })
+    }
+
+    /// Whether a path leads to a record in the folder that lies at `holder`.
+    fn has_record(&self, holder: &Lies) -> bool {
+        let mounts = self.mounts;
         // (An overlay may have the record from one layer and the folder from
         // another, or be all that leads to either.)
-        holders.flat_map(|holder| self.aliases(&(lies.0.clone(), holder.to_path_buf()))).any(|(disk, holder)| {
+        self.aliases(holder).into_iter().any(|(disk, holder)| {
             let record = holder.join(self.kept.record);
             let leads = |path: &Path, to: &Path| mounts.lies(path).is_some_and(|(theirs, at)| theirs == disk && at == to);
             mounts.seen().get(&disk).into_iter().flatten().any(|(on, root)| {
@@ -2609,22 +2626,35 @@ impl<'a> Covered<'a> {
     /// those, only what is in the layer is let through for it: where any place on
     /// `mount` is kept, so is its top.
     fn took(&self, at: &Path, mount: &Mount, place: &Path) -> bool {
-        let (mut at, mut mount, mut place) = (at, mount, place.to_path_buf());
+        let Some(under) = self.under(at, mount) else { return false };
+        let known = self.in_one.borrow().get(&mount.id).copied();
+        let in_one = known.unwrap_or_else(|| {
+            let in_one = self.mounted_in_one(at, mount);
+            self.in_one.borrow_mut().insert(mount.id, in_one);
+            in_one
+        });
+        in_one && !self.holds_its_place((at, mount), under, place)
+    }
+
+    /// [`Covered::took`], of all on `mount` (at `at`) but what
+    /// [`Covered::holds_its_place`] says of a place on it: the same for each.
+    fn mounted_in_one(&self, at: &Path, mount: &Mount) -> bool {
+        let (mut at, mut mount) = (at, mount);
         // Each mount gone through on the way up, the last the one at `place`.
         let mut inner: Vec<(&Path, &Mount)> = Vec::new();
         // (No more often than there are mounts, whatever `mountinfo` says.)
         for _ in 0..self.by_id.len() {
             let Some((above, parent)) = self.under(at, mount) else { return false };
-            if self.holds_its_place((at, mount), (above, parent), &place) && (inner.is_empty() || self.carried(&inner, (at, mount), &place)) {
-                return false;
-            }
             let by_path = at.iter().any(self.kept.named);
             if parent.lies(above, at).is_some_and(|lies| self.aliases(&lies).iter().any(|lies| self.in_known(lies) || (by_path && self.beside_record(lies)))) {
                 return true;
             }
-            place = joined(&parent.root, at.strip_prefix(above).unwrap_or(Path::new("")));
+            let place = joined(&parent.root, at.strip_prefix(above).unwrap_or(Path::new("")));
             inner.push((at, mount));
             (at, mount) = (above, parent);
+            if self.under(at, mount).is_some_and(|under| self.holds_its_place((at, mount), under, &place)) && self.carried(&inner, (at, mount), &place) {
+                return false;
+            }
         }
         false
     }

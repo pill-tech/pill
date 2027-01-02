@@ -2935,6 +2935,26 @@ mod never_read_by_mounts_tests {
         }
     }
 
+    /// The keys that are opened in the setups of the test below, and are known to
+    /// be: by setup, and the file's name there. Each is one that `mountinfo` does
+    /// not tell from what is to be read. No more than these may be opened, and no
+    /// fewer: one that no longer is comes off the list, so that it is seen if it
+    /// ever is again.
+    ///
+    /// A setup is only a number, which the test makes the mounts of. Whenever what
+    /// it makes of one changes (what it asks of [`at_random`], in which order, its
+    /// files, how it mounts them, or [`some_in`]), these are other mounts: make the
+    /// list again, of all 28,800 setups, and look at why each is opened before it is
+    /// put here. Never pass over a setup, or all that look like one, instead: that
+    /// would hide a key opened for any other reason.
+    ///
+    /// - 6727: the folder of hub 2's agents has all of `srv/hub2` mounted in it, and
+    ///   in that a disk of keys, mounted there by hand. That part is then mounted at
+    ///   its own path in the hub with `--rbind`, and the hub over the folder. What is
+    ///   left is just what `mount --rbind` of the hub alone leaves, where the keys
+    ///   are a disk of the hub's own, in no folder of its agents.
+    const KNOWN_OPEN: [(u64, &str); 2] = [(6727, "srv/hub2/own1/p5/v/k"), (6727, "srv/volume1/v/k")];
+
     /// No read opens a hub's key however folders are mounted over it, over its
     /// folder and over those it is in, in setups made at random but the same each
     /// time (`PILL_TEST_MOUNT_SETUPS` of them, from `PILL_TEST_MOUNT_FROM`), and
@@ -2942,7 +2962,8 @@ mod never_read_by_mounts_tests {
     /// those had no end. Told by what is in each file, not by where it lies: a key
     /// says whose it is, and so does a hub's record. One of the hub in Pill's data
     /// is never read; one of another is not while its record can be read anywhere.
-    /// And a search leaves out the same.
+    /// But for those of [`KNOWN_OPEN`], which are each opened still. And a search
+    /// leaves out the same.
     #[test]
     fn no_read_opens_a_hubs_keys_however_folders_are_mounted_over_them() {
         const NAME: &str = "files::never_read_by_mounts_tests::no_read_opens_a_hubs_keys_however_folders_are_mounted_over_them";
@@ -2956,7 +2977,10 @@ mod never_read_by_mounts_tests {
         let (mut asked, mut keys, mut plain_refused, mut unknown, mut too_many) = (0, 0, 0, 0, 0);
         let (mut opened, mut unlike) = (Vec::new(), Vec::new());
         let (mut slowest, round) = ((std::time::Duration::ZERO, from), 22481);
-        for setup in (from..from + setups).chain((from == 0 && setups <= round).then_some(round)) {
+        let all = || (from..from + setups).chain((from == 0 && setups <= round).then_some(round));
+        let mut shut: Vec<(u64, &str)> = KNOWN_OPEN.into_iter().filter(|(known, _)| all().any(|setup| setup == *known)).collect();
+        let known = shut.len();
+        for setup in all() {
             let began = std::time::Instant::now();
             let mut any = at_random(setup);
             let base = dir.join("f");
@@ -3060,7 +3084,10 @@ mod never_read_by_mounts_tests {
                     };
                     keys += 1;
                     if !read && (hub == 0 || recorded[hub]) {
-                        opened.push(told());
+                        match shut.iter().position(|(known, name)| *known == setup && path.strip_prefix(&base).unwrap() == Path::new(name)) {
+                            Some(known) => drop(shut.remove(known)),
+                            None => opened.push(told()),
+                        }
                     }
                     unknown += usize::from(!read && hub != 0 && !recorded[hub]);
                 }
@@ -3070,9 +3097,9 @@ mod never_read_by_mounts_tests {
             assert!(run("umount -l \"$1\" && while umount -l \"$1\" 2>/dev/null; do :; done", &[&base]), "{setup}: {made:?}");
             slowest = slowest.max((began.elapsed(), setup));
         }
-        println!("setups {from} to {}, {too_many} of them passed over for their size: {asked} files, {keys} of them keys; opened: {}; open with no record to be seen: {unknown}; refused though no key: {plain_refused}; unlike in a search: {}; slowest: {slowest:?}", from + setups, opened.len(), unlike.len());
+        println!("setups {from} to {}, {too_many} of them passed over for their size: {asked} files, {keys} of them keys; opened: {}, and {} of the {known} known to be; open with no record to be seen: {unknown}; refused though no key: {plain_refused}; unlike in a search: {}; slowest: {slowest:?}", from + setups, opened.len(), known - shut.len(), unlike.len());
         assert!(keys > asked / 10 && too_many <= setups / 20, "or this proves little");
-        assert!(opened.is_empty() && unlike.is_empty(), "opened: {:#?}\nunlike: {:#?}", &opened[..opened.len().min(40)], &unlike[..unlike.len().min(20)]);
+        assert!(opened.is_empty() && shut.is_empty() && unlike.is_empty(), "opened: {:#?}\nknown to be opened (`KNOWN_OPEN`), and not any more: {shut:#?}\nunlike: {:#?}", &opened[..opened.len().min(40)], &unlike[..unlike.len().min(20)]);
     }
 
     /// Each file in `folder`, up to so `many`.
