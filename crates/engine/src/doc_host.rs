@@ -105,6 +105,8 @@ enum CancelSeam {
     Renamed,
     /// An agent's message may go under its id, and is not yet written.
     Allowed,
+    /// A prompt is in the transcript, and not yet handed on.
+    Written,
     /// A prompt is about to look whether its id is free.
     Claiming,
     /// It has looked, and not yet let go of the lock it looked under.
@@ -6770,18 +6772,21 @@ impl DocHost {
     /// way, that may be the command's own: it was left by it, whatever it says
     /// since it was edited, or it says the same. That row is told apart as it is
     /// taken, and takes the mark left here along ([`Self::take_row`]); on its
-    /// way, it may be what is shown.
+    /// way, it may be what is shown. Nor anything shown once `command` has
+    /// claimed `id`, which it can't where that clashes ([`Self::claim_id`]): it
+    /// is its own, maybe in other words (its files are named by their paths
+    /// here, [`Self::resolve_request_attachments`]).
     fn another_under(&self, handle: &ChatDocHandle, under_way: &UnderWay, id: &str, command: &SessionCommandEntry) -> bool {
         let Some(said) = command_said(command) else {
             return false;
         };
         let row = under_way.row.as_ref().filter(|row| row.id == id);
+        let send = under_way.send.as_ref().filter(|send| send.message_id == id);
+        let claimed = send.is_some_and(|send| send.command == command.id);
         row.is_some_and(|row| row_said(handle, row).clashes(&said) && !self.left_by(handle, row).contains(&command.id))
-            || under_way
-                .send
-                .as_ref()
-                .is_some_and(|send| send.message_id == id && send.command != command.id && send.said.clashes(&said))
-            || (shown_under(handle, id).is_ok_and(|shown| shown.is_some_and(|shown| shown.clashes(&said)))
+            || send.is_some_and(|send| !claimed && send.said.clashes(&said))
+            || (!claimed
+                && shown_under(handle, id).is_ok_and(|shown| shown.is_some_and(|shown| shown.clashes(&said)))
                 && !handle.doc.read_queue().map_or(true, |rows| {
                     rows.iter().chain(&under_way.row).any(|row| {
                         let own = || self.left_by(handle, row).contains(&command.id);
@@ -8583,6 +8588,8 @@ impl DocHost {
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
+                #[cfg(test)]
+                self.at_seam(CancelSeam::Written);
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -9015,6 +9022,8 @@ impl DocHost {
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
+        #[cfg(test)]
+        self.at_seam(CancelSeam::Written);
         // A steer is read at once: while a command runs, its turn stops in
         // place first (the runtime and its background work stay). Not a
         // system's (`non_preemptive`): it waits for the step boundary.
@@ -12865,6 +12874,50 @@ mod sent_message_tests {
             assert_ne!(rig.shown("THEIRS"), ["m-1"], "{when}");
             rig.never_told("THEIRS", when).await;
             assert_eq!(rig.was_told("AGENTS"), 1, "{when}");
+            rig.close().await;
+        }
+    }
+
+    /// A Stop that finds an agent's message shown and not yet handed on still
+    /// drops it, though it is not shown in its command's words: those name its
+    /// file by reference, and what is shown by its path on this host.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_drops_an_agents_message_shown_in_other_words_than_its_commands() {
+        for (way, recorded) in ["run", "steer"].into_iter().flat_map(|way| [(way, true), (way, false)]) {
+            let what = format!("{way}, its sender recorded: {recorded}");
+            let rig = Rig::new();
+            // (A run for a steer that starts a turn to go by.)
+            rig.says("by row", "c-0", "m-0", "before").await;
+            rig.core.uploads.commit_fetched("up-1", "a.png", b"png").unwrap();
+            let file = crate::uploads::pending_ref("up-1", "a.png");
+            let mut words = format!("STOPPED\n\n{ATTACHMENT_PROMPT_HEADER}\n- {file}");
+            if !recorded {
+                // As from an engine from before the record, or pasted.
+                words = zeron_proto::agent_messages::agent_message("Other", "chat-2", &words);
+            }
+            let mut sent = if way == "run" { Rig::run("c-1", "m-1", &words) } else { Rig::steer("c-1", "m-1", &words) };
+            sent.by_agent = recorded;
+            match &mut sent.payload {
+                SessionCommandPayload::Run { request, .. } => request.attachments = vec![file],
+                SessionCommandPayload::Steer { attachments, .. } => *attachments = vec![file],
+                _ => unreachable!(),
+            }
+            let said = command_said(&sent).unwrap();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (host, handle, once) = (rig.host().clone(), rig.handle.clone(), stopped.clone());
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam == CancelSeam::Written && !once.swap(true, Ordering::AcqRel) {
+                    let shown = shown_under(&handle, "m-1").unwrap();
+                    assert!(shown.is_some_and(|shown| shown.by_agent && shown.clashes(&said)), "the premise");
+                    assert!(host.cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
+                }
+            }));
+            rig.send(&sent);
+            assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied, "{what}");
+            assert!(stopped.load(Ordering::Acquire), "{what}: stopped in that window");
+            rig.until(&what, || !rig.marked("c-1")).await;
+            rig.never_told("STOPPED", &what).await;
+            assert_eq!(rig.users(), ["m-0", "m-1", "m-last"], "{what}: shown, once");
             rig.close().await;
         }
     }
