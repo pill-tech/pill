@@ -1186,7 +1186,8 @@ fn without_strings(text: &str) -> String {
     out
 }
 
-/// The CSS named colors (and `currentcolor`'s kin are not among them).
+/// The CSS named colors (and `currentcolor`'s kin are not among them), in
+/// order ([`named_color`]).
 const NAMED_COLORS: &[&str] = &[
     "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black", "blanchedalmond", "blue", "blueviolet", "brown", "burlywood",
     "cadetblue", "chartreuse", "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod", "darkgray",
@@ -1203,6 +1204,11 @@ const NAMED_COLORS: &[&str] = &[
     "slateblue", "slategray", "slategrey", "snow", "springgreen", "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet", "wheat",
     "white", "whitesmoke", "yellow", "yellowgreen",
 ];
+
+/// Whether `word`, lowercase, is one of [`NAMED_COLORS`].
+fn named_color(word: &str) -> bool {
+    NAMED_COLORS.binary_search(&word).is_ok()
+}
 
 /// The color functions that make a raw color.
 const COLOR_FUNCTIONS: &[&str] = &["rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(", "oklab(", "oklch(", "color("];
@@ -1247,7 +1253,7 @@ fn color_in(value: &str) -> Option<(usize, String)> {
             (Some(s), false) => {
                 let word = &lower[s..i];
                 // Inside `var(--…)` a name is a token's, never a color.
-                if !word.starts_with("--") && (NAMED_COLORS.contains(&word) || SYSTEM_COLORS.contains(&word) || word.starts_with("-apple-system-")) && !(s > 0 && bytes[s - 1] == b'.') {
+                if !word.starts_with("--") && (named_color(word) || SYSTEM_COLORS.contains(&word) || word.starts_with("-apple-system-")) && !(s > 0 && bytes[s - 1] == b'.') {
                     return Some((s, word.to_owned()));
                 }
                 start = None;
@@ -1645,30 +1651,43 @@ const SIGN_LINKS_MOST: usize = 8;
 /// The tones kit 3 adds to `data-tone`. `fault` is kit 2's too.
 const KIT3_TONES: &[&str] = &["ok", "warn", "info", "merged", "muted"];
 
-/// Past the whitespace from `i`, and back over the whitespace before `i`, as a
-/// script reads it: U+2028 and a no-break space too. `i` may be inside a
-/// character, which is then no whitespace.
-fn past(bytes: &[u8], mut i: usize) -> usize {
-    while let Some(len) = (1..=3).find(|len| bytes.get(i..i + len).is_some_and(a_space)) {
-        i += len;
+/// How many bytes the one space at `i` is, as a script reads it: U+2028 and a
+/// no-break space too. 0: none is there, as where `i` is inside a character.
+fn space_len(bytes: &[u8], i: usize) -> usize {
+    match bytes.get(i) {
+        // One byte tells of an ASCII one, as nearly all are.
+        Some(b) if b.is_ascii() => usize::from(js_space(char::from(*b))),
+        _ => (2..=3).find(|len| bytes.get(i..i + len).is_some_and(wide_space)).unwrap_or(0),
     }
-    i
+}
+
+/// Past the whitespace from `i`, and back over the whitespace before `i`, each
+/// space as [`space_len`] has it.
+fn past(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        match space_len(bytes, i) {
+            0 => return i,
+            len => i += len,
+        }
+    }
 }
 
 fn back(bytes: &[u8], mut i: usize) -> usize {
-    while let Some(len) = (1..=3).find(|len| i.checked_sub(*len).is_some_and(|from| a_space(&bytes[from..i]))) {
+    loop {
+        let len = match bytes[..i].last() {
+            Some(b) if b.is_ascii() => usize::from(js_space(char::from(*b))),
+            _ => (2..=3).find(|len| i.checked_sub(*len).is_some_and(|from| wide_space(&bytes[from..i]))).unwrap_or(0),
+        };
+        if len == 0 {
+            return i;
+        }
         i -= len;
     }
-    i
 }
 
-/// Whether `bytes` are one space of a script's, whole ([`js_space`]).
-fn a_space(bytes: &[u8]) -> bool {
-    match bytes {
-        [b] => js_space(char::from(*b)) && b.is_ascii(),
-        [first, ..] if first.is_ascii() => false,
-        _ => std::str::from_utf8(bytes).is_ok_and(|c| c.chars().all(js_space)),
-    }
+/// Whether `bytes` are one space of a script's past ASCII, whole ([`js_space`]).
+fn wide_space(bytes: &[u8]) -> bool {
+    !bytes[0].is_ascii() && std::str::from_utf8(bytes).is_ok_and(|c| c.chars().all(js_space))
 }
 
 /// Past the whitespace from `i` as HTML reads it, which is ASCII's alone.
@@ -1857,12 +1876,12 @@ fn expr_end(bytes: &[u8], from: usize, args: bool) -> (usize, bool) {
             }
             _ => {}
         }
-        match (1..=3).find(|len| bytes.get(i..i + len).is_some_and(a_space)) {
-            Some(space) => i += space,
-            None => {
+        match space_len(bytes, i) {
+            0 => {
                 last = b;
                 i += 1;
             }
+            space => i += space,
         }
     }
     (stop, stop == bytes.len())
@@ -2615,6 +2634,9 @@ fn global_name(bytes: &[u8], at: usize, len: usize) -> bool {
 /// ([`says_load`]).
 const LOADS: &[&str] = &["fetch", "websocket", "eventsource", "sendbeacon", "xmlhttprequest", "import(", "importscripts", "src", "href", "url(", "location", "srcset"];
 
+/// Any of [`LOADS`], looked for at once: each address of a script asks.
+static LOADS_ANY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&LOADS.iter().map(|word| regex::escape(word)).collect::<Vec<_>>().join("|")).expect("the loading words pattern"));
+
 /// The calls whose string is a selector: an id that reads as hex
 /// (`querySelector('#bad')`) is not a color.
 const SELECTS: &[&str] = &["queryselector(", "queryselectorall(", "closest(", "matches("];
@@ -2962,7 +2984,7 @@ fn says_load(said: &str, cut: bool) -> bool {
         let before = said[..at].trim_end_matches(in_name);
         matches!(&said[before.len()..at], "" | "form") && !(cut && before.is_empty())
     };
-    LOADS.iter().any(|word| said.contains(word)) || said.match_indices("action").any(|(at, _)| whole(at))
+    LOADS_ANY.is_match(said) || said.match_indices("action").any(|(at, _)| whole(at))
 }
 
 /// Whether a script loads or calls what is at `at`: one of [`LOADS`] stands
@@ -3280,15 +3302,16 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool, module: bool) {
         };
         let whole = value.starts_with('#') && color_in(value).is_some_and(|(o, c)| o == 0 && c.len() == value.len()) && !selector();
         let function = COLOR_FUNCTIONS.iter().any(|f| lower_value.starts_with(f));
-        let named = NAMED_COLORS.contains(&lower_value.as_str()) && PAINTS.iter().any(|p| before(text, at, 40).replace(['-', '_'], "").contains(p));
+        let named = named_color(&lower_value) && PAINTS.iter().any(|p| before(text, at, 40).replace(['-', '_'], "").contains(p));
         if whole || function || named {
             found.at("raw-color", base + at, value);
         }
         // A radius the script sets.
-        if before(text, at, 30).replace('-', "").contains("borderradius") && !radius_ok(&lower_value) {
+        let set = before(text, at, 30).replace('-', "");
+        if set.contains("borderradius") && !radius_ok(&lower_value) {
             found.at("radius", base + at, value);
         }
-        if before(text, at, 30).replace('-', "").contains("fontfamily") && !script_family_ok(&lower_value) {
+        if set.contains("fontfamily") && !script_family_ok(&lower_value) {
             found.at("font", base + at, value);
         }
     }
@@ -5117,6 +5140,26 @@ mod tests {
         assert_eq!(check(&page("pill.contract.call('ledger', 'list');")), check_with_slots(&page("pill.contract.call('ledger', 'list');"), None, 3));
     }
 
+    /// An expression goes on over a line's end after `=` or `?`, whatever
+    /// spaces stand between them.
+    #[test]
+    fn sidebar_page_kit_signs_are_read_past_the_spaces_at_a_lines_end() {
+        for space in ["", " ", "\t", "\r", " \t ", "\u{a0}", "\u{2028}", "\u{feff}", "\u{3000} "] {
+            for page in [format!("<script>el.dataset.tone ={space}\n'merged'</script>"), format!("<script>el.dataset.tone = done ?{space}\n'merged' : 'fault'</script>")] {
+                assert_eq!(kit_needed(&page, 3), 3, "{page:?}");
+            }
+        }
+        assert_eq!(kit_needed("<script>el.dataset.tone = done \n'merged'</script>", 3), 2);
+    }
+
+    /// [`named_color`] finds a word only in a list in order.
+    #[test]
+    fn sidebar_page_named_colors_are_in_order() {
+        assert!(NAMED_COLORS.is_sorted());
+        assert!(NAMED_COLORS.iter().all(|color| named_color(color)));
+        assert!(!named_color("") && !named_color("blu") && !named_color("currentcolor"));
+    }
+
     /// This thread's CPU time so far: the lint's own cost, with none of the
     /// time a loaded machine kept it waiting for a CPU.
     #[cfg(unix)]
@@ -5135,19 +5178,61 @@ mod tests {
         FIRST.get_or_init(std::time::Instant::now).elapsed()
     }
 
-    /// Lints each of `cases`, 2 MiB or near it, and holds it to the CPU time it
-    /// takes: beside the rest of the suite one waited past the bound. Linear,
-    /// each is done in a moment even in a test build.
-    fn linted_in_linear_time(cases: &[(&str, String)]) {
-        for (what, html) in cases {
-            assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
-            let (started, began) = (std::time::Instant::now(), cpu_time());
-            let linted = check(html);
-            let _ = kit_needed(html, 3);
-            let took = cpu_time() - began;
-            eprintln!("{what}: {} bytes, {} problems, {took:?} of CPU in {:?}", html.len(), linted.total, started.elapsed());
-            assert!(linted.issues.len() <= PER_RULE_MOST * RULES.len());
-            assert!(took < std::time::Duration::from_secs(10), "{what} took {took:?}");
+    /// A page of one shape, as many bytes long as it is asked to be, or near it.
+    type Shape<'a> = &'a dyn Fn(usize) -> String;
+
+    /// How many times as long as its part each whole page is.
+    const PARTS: usize = 8;
+
+    /// How many times its part's CPU time a whole page may take. In linear time
+    /// that is [`PARTS`]; in quadratic time, 64. Both are timed on the same
+    /// machine, so how fast it is does not matter. Noise on a busy one has taken
+    /// a linear page to 13 in a single try, so a case over this is timed again
+    /// ([`TRIES`]). What slows a whole page to less than some twice its linear
+    /// time can pass.
+    const TIMES_MOST: f64 = 16.0;
+
+    /// How often a case is timed before it is held to be over [`TIMES_MOST`].
+    const TRIES: usize = 3;
+
+    /// The CPU time a whole page may take at all, for what costs more at every
+    /// size. Far past what any takes in a test build on a busy machine, which
+    /// is no fault of the lint's.
+    const TIME_MOST: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// The CPU time it takes to lint `html`, a page of `what`.
+    fn lint_time(what: &str, html: &str) -> std::time::Duration {
+        assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
+        let began = cpu_time();
+        let linted = check(html);
+        let _ = kit_needed(html, 3);
+        let took = cpu_time() - began;
+        assert!(linted.issues.len() <= PER_RULE_MOST * RULES.len());
+        took
+    }
+
+    /// Lints each of `cases` at 2 MiB, or near it, and at an eighth of that,
+    /// and holds the CPU time of the one to the other's: a lint that reads a
+    /// page again for each thing on it takes far more than eight times as long.
+    /// Of a case timed again, the least time of each size counts, not the least
+    /// ratio: one slow try of the part would pass for a fast whole.
+    fn linted_in_linear_time(cases: &[(&str, Shape)]) {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        for (what, page) in cases {
+            let (part, whole) = (page(most / PARTS), page(most));
+            let (mut part_took, mut took) = (std::time::Duration::MAX, std::time::Duration::MAX);
+            let mut times = f64::INFINITY;
+            for tried in 1..=TRIES {
+                part_took = part_took.min(lint_time(what, &part));
+                took = took.min(lint_time(what, &whole));
+                times = took.as_secs_f64() / part_took.as_secs_f64();
+                eprintln!("{what}: {} bytes in {part_took:?} of CPU, {} in {took:?}: {times:.1} times, try {tried}", part.len(), whole.len());
+                if times < TIMES_MOST {
+                    break;
+                }
+            }
+            assert!(times < TIMES_MOST, "{what}: {} bytes took {part_took:?} and {} took {took:?}, {times:.1} times as long", part.len(), whole.len());
+            assert!(took < TIME_MOST, "{what} took {took:?}");
         }
     }
 
@@ -5156,195 +5241,185 @@ mod tests {
 
     #[test]
     fn a_two_mebibyte_page_of_controls_and_the_sdk_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
-            ("h1 x 500k", "<h1>".repeat(most / 4)),
-            ("hash runs", format!("<style>a{{--x:{}}}</style>", "#g".repeat((most - 32) / 2))),
-            ("url( x 500k", format!("<style>a{{b:{}}}</style>", "url(".repeat((most - 32) / 4))),
-            ("50k inline colors", (0..50_000).map(|_| "<p style=\"color:#ccc\">x</p>\n").collect::<String>()),
+            ("h1 x 500k", &|most| "<h1>".repeat(most / 4)),
+            ("hash runs", &|most| format!("<style>a{{--x:{}}}</style>", "#g".repeat((most - 32) / 2))),
+            ("url( x 500k", &|most| format!("<style>a{{b:{}}}</style>", "url(".repeat((most - 32) / 4))),
+            ("inline colors", &|most| (0..most / 29).map(|_| "<p style=\"color:#ccc\">x</p>\n").collect::<String>()),
             // Kit 2's (Review 1 m4): controls left open, icon buttons, the
             // SDK reached through itself, contract calls and drags.
-            ("unclosed icon buttons", "<button><svg>".repeat(most / 13)),
-            ("icon buttons", "<button><svg></svg></button>\n".repeat(most / 30)),
-            ("pill.pill.pill", format!("<script>{}</script>", "pill.".repeat((most - 32) / 5))),
-            ("contract calls", format!("<script>{}</script>", "pill.contract.call('x',".repeat((most - 32) / 23))),
-            ("drags and dots", "<div draggable=\"true\" class=\"d\"></div><span data-dot></span>\n".repeat(most / 61)),
+            ("unclosed icon buttons", &|most| "<button><svg>".repeat(most / 13)),
+            ("icon buttons", &|most| "<button><svg></svg></button>\n".repeat(most / 30)),
+            ("pill.pill.pill", &|most| format!("<script>{}</script>", "pill.".repeat((most - 32) / 5))),
+            ("contract calls", &|most| format!("<script>{}</script>", "pill.contract.call('x',".repeat((most - 32) / 23))),
+            ("drags and dots", &|most| "<div draggable=\"true\" class=\"d\"></div><span data-dot></span>\n".repeat(most / 61)),
             // Kit 3's: tokens with no end, grounds with no start, icons with
             // no name, the SDK taken apart, helpers called on nothing.
-            ("tokens", format!("<style>.a{{b:{}}}</style>", "var(--u-merged".repeat((most - 32) / 14))),
-            ("grounds", format!("<style>.a{{background:{}}}</style>", "var(--u-merged) ".repeat((most - 48) / 16))),
-            ("nameless icons", format!("<script>'{}'</script>", "<pill-icon name ".repeat((most - 32) / 16))),
-            ("classes", format!("<p class=\"{}\">x</p>", "u-bar-x u- ".repeat((most - 32) / 11))),
-            ("taken apart", format!("<script>pill.ui;{}</script>", "{{}={ui}=pill ".repeat((most - 48) / 14))),
-            ("helpers called on nothing", format!("<script>pill.ui;{}</script>", ". \n tabs ?. ".repeat((most - 48) / 13))),
+            ("tokens", &|most| format!("<style>.a{{b:{}}}</style>", "var(--u-merged".repeat((most - 32) / 14))),
+            ("grounds", &|most| format!("<style>.a{{background:{}}}</style>", "var(--u-merged) ".repeat((most - 48) / 16))),
+            ("nameless icons", &|most| format!("<script>'{}'</script>", "<pill-icon name ".repeat((most - 32) / 16))),
+            ("classes", &|most| format!("<p class=\"{}\">x</p>", "u-bar-x u- ".repeat((most - 32) / 11))),
+            ("taken apart", &|most| format!("<script>pill.ui;{}</script>", "{{}={ui}=pill ".repeat((most - 48) / 14))),
+            ("helpers called on nothing", &|most| format!("<script>pill.ui;{}</script>", ". \n tabs ?. ".repeat((most - 48) / 13))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_icons_and_names_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Calls, values and tags with no end, each inside the one before.
-            ("icons called for ever", format!("<script>{}</script>", "icon(".repeat((most - 32) / 5))),
-            ("icons in values with no end", format!("<script>{}</script>", "icon=\"${".repeat((most - 32) / 8))),
-            ("icons joined for ever", format!("<script>'{}</script>", "<pill-icon name=\"' + ".repeat((most - 32) / 21))),
-            ("tones of tones", format!("<script>{}</script>", "data-tone=".repeat((most - 32) / 10))),
-            ("icons made and toned", format!("<script>{}</script>", "i=\"pill-icon\";i.setAttribute(\"data-tone\",".repeat((most - 32) / 42))),
-            ("braces with no end", format!("<script>{}</script>", "{ui".repeat((most - 32) / 3))),
+            ("icons called for ever", &|most| format!("<script>{}</script>", "icon(".repeat((most - 32) / 5))),
+            ("icons in values with no end", &|most| format!("<script>{}</script>", "icon=\"${".repeat((most - 32) / 8))),
+            ("icons joined for ever", &|most| format!("<script>'{}</script>", "<pill-icon name=\"' + ".repeat((most - 32) / 21))),
+            ("tones of tones", &|most| format!("<script>{}</script>", "data-tone=".repeat((most - 32) / 10))),
+            ("icons made and toned", &|most| format!("<script>{}</script>", "i=\"pill-icon\";i.setAttribute(\"data-tone\",".repeat((most - 32) / 42))),
+            ("braces with no end", &|most| format!("<script>{}</script>", "{ui".repeat((most - 32) / 3))),
             // `ui` for ever, each a link of the one before; and as many names
             // for it, each new, with a helper called on none of them.
-            ("ui.1.ui.1", format!("<script>{}</script>", "ui.1.".repeat((most - 32) / 5))),
-            ("ui aliases", format!("<script>{}</script>", (0..most / 14).map(|n| format!("a{n}=b.ui;")).collect::<String>())),
+            ("ui.1.ui.1", &|most| format!("<script>{}</script>", "ui.1.".repeat((most - 32) / 5))),
+            ("ui aliases", &|most| format!("<script>{}</script>", (0..most / 14).map(|n| format!("a{n}=b.ui;")).collect::<String>())),
             // Menus of anything, and anchors and rules that are none.
-            ("menus and anchors", format!("<script>{}</script>", "a.menu ;, anchor ; ( \"-\" ;".repeat((most - 32) / 28))),
+            ("menus and anchors", &|most| format!("<script>{}</script>", "a.menu ;, anchor ; ( \"-\" ;".repeat((most - 32) / 28))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_comments_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Comments before nothing, with no end, and one after another.
-            ("comments and rules", format!("<script>{}</script>", "*/{ // {\n\"-\" /*".repeat((most - 32) / 16))),
-            ("comments with no end", format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
-            ("comments ended by carriage returns", format!("<script>{}</script>", "//\r".repeat((most - 32) / 3))),
-            ("comments ended by U+2028", format!("<script>{}</script>", "//\u{2028}".repeat((most - 32) / 5))),
-            ("HTML-like comments", format!("<script>{}</script>", "<!--'\n-->/*\r".repeat((most - 32) / 12))),
-            ("counts down", format!("<script>{}</script>", "a-->".repeat((most - 32) / 4))),
+            ("comments and rules", &|most| format!("<script>{}</script>", "*/{ // {\n\"-\" /*".repeat((most - 32) / 16))),
+            ("comments with no end", &|most| format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
+            ("comments ended by carriage returns", &|most| format!("<script>{}</script>", "//\r".repeat((most - 32) / 3))),
+            ("comments ended by U+2028", &|most| format!("<script>{}</script>", "//\u{2028}".repeat((most - 32) / 5))),
+            ("HTML-like comments", &|most| format!("<script>{}</script>", "<!--'\n-->/*\r".repeat((most - 32) / 12))),
+            ("counts down", &|most| format!("<script>{}</script>", "a-->".repeat((most - 32) / 4))),
             // Comments with no end between scripts, each read on its own.
-            ("comments with no end between scripts", "/*<script>a</script>".repeat(most / 20)),
-            ("modules that compare", "<script type=module>a<!--b</script>".repeat(most / 35)),
-            ("spaces past ASCII", format!("<script>{{{}anchor</script>", "\u{2028}\u{a0}".repeat((most - 48) / 5))),
-            ("strings over lines", format!("<script>{}</script>", "'\\\r\n".repeat((most - 32) / 4))),
-            ("comments in a row", format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
-            ("menus never closed", format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
+            ("comments with no end between scripts", &|most| "/*<script>a</script>".repeat(most / 20)),
+            ("modules that compare", &|most| "<script type=module>a<!--b</script>".repeat(most / 35)),
+            ("spaces past ASCII", &|most| format!("<script>{{{}anchor</script>", "\u{2028}\u{a0}".repeat((most - 48) / 5))),
+            ("strings over lines", &|most| format!("<script>{}</script>", "'\\\r\n".repeat((most - 32) / 4))),
+            ("comments in a row", &|most| format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
+            ("menus never closed", &|most| format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_schemes_and_opens_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // A scheme, and an `open`, each before a comment with no end or
             // spaces that go on.
-            ("schemes before comments", format!("<script>{}</script>", "src\"https:\"/*".repeat((most - 32) / 13))),
-            ("schemes before HTML-like comments", format!("<script>{}</script>", "src\"https:\"<!--\n".repeat((most - 32) / 16))),
-            ("schemes in calls of concat", format!("<script>{}</script>", "src\"https:\"./*".repeat((most - 32) / 14))),
-            ("opens before comments", format!("<script>pill;{}</script>", "open/*\"https:\"".repeat((most - 48) / 14))),
-            ("opens over lines", format!("<script>pill;{}</script>", "with open/**/(\n\"//\"".repeat((most - 48) / 19))),
-            ("spaces before an address", format!("<script>pill.open({}\"https:\"{}</script>", " ".repeat(most / 2), "\"https:\" ".repeat(most / 20))),
-            ("settings blocks", "<i id=\"pill-customize\">".repeat(most / 23)),
-            ("a settings block with no end", format!("<script type=\"application/json\" id=\"pill-customize\">{}", "[".repeat(most - 64))),
+            ("schemes before comments", &|most| format!("<script>{}</script>", "src\"https:\"/*".repeat((most - 32) / 13))),
+            ("schemes before HTML-like comments", &|most| format!("<script>{}</script>", "src\"https:\"<!--\n".repeat((most - 32) / 16))),
+            ("schemes in calls of concat", &|most| format!("<script>{}</script>", "src\"https:\"./*".repeat((most - 32) / 14))),
+            ("opens before comments", &|most| format!("<script>pill;{}</script>", "open/*\"https:\"".repeat((most - 48) / 14))),
+            ("opens over lines", &|most| format!("<script>pill;{}</script>", "with open/**/(\n\"//\"".repeat((most - 48) / 19))),
+            ("spaces before an address", &|most| format!("<script>pill.open({}\"https:\"{}</script>", " ".repeat(most / 2), "\"https:\" ".repeat(most / 20))),
+            ("settings blocks", &|most| "<i id=\"pill-customize\">".repeat(most / 23)),
+            ("a settings block with no end", &|most| format!("<script type=\"application/json\" id=\"pill-customize\">{}", "[".repeat(most - 64))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_emoji_and_escapes_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Emoji, and text past ASCII that is none: as themselves, and
             // with each kind of escape, whole and with no end.
-            ("emoji", format!("<p>{}</p>", "\u{2705}".repeat((most - 32) / 3))),
-            ("text past ASCII", format!("<p>{}</p>", "\u{e9}\u{2713} ".repeat((most - 32) / 6))),
-            ("emoji references", format!("<p>{}</p>", "&#x2705;".repeat((most - 32) / 8))),
-            ("references past ASCII", format!("<p>{}</p>", "&#x2713;\u{e9}".repeat((most - 32) / 10))),
-            ("references with no end", format!("<p>\u{e9}{}</p>", "&#x".repeat((most - 32) / 3))),
-            ("a reference of zeros", format!("<p>\u{e9}&#x{}</p>", "0".repeat(most - 48))),
-            ("emoji in a style", format!("<style>.a{{--b:'{}'}}</style>", "\\2705 ".repeat((most - 32) / 6))),
-            ("emoji in a style attribute", format!("<p style=\"--b:'{}'\">x</p>", "\\2705 \u{2705}".repeat((most - 32) / 9))),
-            ("emoji in a script", format!("<script>'{}'</script>", "\\u2705\\u{1F680}\\uD83D\\uDE80".repeat((most - 32) / 27))),
-            ("emoji in comments", format!("<script>{}</script>", "/*\u{2705}*/".repeat((most - 32) / 7))),
-            ("ranges in a script", format!("<script>'{}'</script>", "\\u2705-".repeat((most - 32) / 7))),
-            ("script escapes with no end", format!("<script>'\u{e9}{}'</script>", "\\u{0".repeat((most - 32) / 4))),
-            ("a script escape of zeros", format!("<script>'\u{e9}\\u{{{}'</script>", "0".repeat(most - 48))),
+            ("emoji", &|most| format!("<p>{}</p>", "\u{2705}".repeat((most - 32) / 3))),
+            ("text past ASCII", &|most| format!("<p>{}</p>", "\u{e9}\u{2713} ".repeat((most - 32) / 6))),
+            ("emoji references", &|most| format!("<p>{}</p>", "&#x2705;".repeat((most - 32) / 8))),
+            ("references past ASCII", &|most| format!("<p>{}</p>", "&#x2713;\u{e9}".repeat((most - 32) / 10))),
+            ("references with no end", &|most| format!("<p>\u{e9}{}</p>", "&#x".repeat((most - 32) / 3))),
+            ("a reference of zeros", &|most| format!("<p>\u{e9}&#x{}</p>", "0".repeat(most - 48))),
+            ("emoji in a style", &|most| format!("<style>.a{{--b:'{}'}}</style>", "\\2705 ".repeat((most - 32) / 6))),
+            ("emoji in a style attribute", &|most| format!("<p style=\"--b:'{}'\">x</p>", "\\2705 \u{2705}".repeat((most - 32) / 9))),
+            ("emoji in a script", &|most| format!("<script>'{}'</script>", "\\u2705\\u{1F680}\\uD83D\\uDE80".repeat((most - 32) / 27))),
+            ("emoji in comments", &|most| format!("<script>{}</script>", "/*\u{2705}*/".repeat((most - 32) / 7))),
+            ("ranges in a script", &|most| format!("<script>'{}'</script>", "\\u2705-".repeat((most - 32) / 7))),
+            ("script escapes with no end", &|most| format!("<script>'\u{e9}{}'</script>", "\\u{0".repeat((most - 32) / 4))),
+            ("a script escape of zeros", &|most| format!("<script>'\u{e9}\\u{{{}'</script>", "0".repeat(most - 48))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_strings_and_regexes_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Strings, escapes and comments in a style, whole and with no
             // end; regexes, divisions and templates likewise.
-            ("strings in a style", format!("<style>/**/{}</style>", "'/*'\"\\\"*/\" ".repeat((most - 32) / 11))),
-            ("strings with no end in a style", format!("<style>/**/{}</style>", "'/*\n".repeat((most - 32) / 4))),
-            ("escapes and comments in a style", format!("<style>{}</style>", "\\'/**/".repeat((most - 32) / 6))),
-            ("style attributes with comments", "<p style=\"/*\u{2705}*/--a:'\u{2705}'\">".repeat(most / 30)),
-            ("regexes", format!("<script>{}</script>", "=/[/*]/g;".repeat((most - 32) / 9))),
-            ("regexes with no end", format!("<script>{}</script>", "(/[".repeat((most - 32) / 3))),
-            ("regexes with no end on many lines", format!("<script>{}</script>", "=/[/*\n".repeat((most - 32) / 6))),
-            ("divisions", format!("<script>{}</script>", "a/".repeat((most - 32) / 2))),
-            ("templates in templates", format!("<script>{}</script>", "`${".repeat((most - 32) / 3))),
-            ("braces in templates", format!("<script>`${{{}</script>", "{`}`}".repeat((most - 48) / 5))),
+            ("strings in a style", &|most| format!("<style>/**/{}</style>", "'/*'\"\\\"*/\" ".repeat((most - 32) / 11))),
+            ("strings with no end in a style", &|most| format!("<style>/**/{}</style>", "'/*\n".repeat((most - 32) / 4))),
+            ("escapes and comments in a style", &|most| format!("<style>{}</style>", "\\'/**/".repeat((most - 32) / 6))),
+            ("style attributes with comments", &|most| "<p style=\"/*\u{2705}*/--a:'\u{2705}'\">".repeat(most / 30)),
+            ("regexes", &|most| format!("<script>{}</script>", "=/[/*]/g;".repeat((most - 32) / 9))),
+            ("regexes with no end", &|most| format!("<script>{}</script>", "(/[".repeat((most - 32) / 3))),
+            ("regexes with no end on many lines", &|most| format!("<script>{}</script>", "=/[/*\n".repeat((most - 32) / 6))),
+            ("divisions", &|most| format!("<script>{}</script>", "a/".repeat((most - 32) / 2))),
+            ("templates in templates", &|most| format!("<script>{}</script>", "`${".repeat((most - 32) / 3))),
+            ("braces in templates", &|most| format!("<script>`${{{}</script>", "{`}`}".repeat((most - 48) / 5))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_addresses_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Addresses on other lines than what calls them: many in one call,
             // in one object and in one chain, each in a call of its own, and each
             // after spaces that go on.
-            ("addresses in one call", format!("<script>a({}</script>", "\n\"//a\",".repeat((most - 32) / 7))),
-            ("addresses in one object", format!("<script>a({}{{{}</script>", " ".repeat(most / 2), "b:\n\"//a\",".repeat(most / 18))),
-            ("addresses that go on", format!("<script>{}</script>", "?\n\"//a\"".repeat((most - 32) / 7))),
-            ("addresses over lines", format!("<script>{}</script>", "a(\n\"//a\")\n".repeat((most - 32) / 10))),
-            ("addresses after gaps", format!("<script>{}</script>", format!("a({}\"//a\")", "\n".repeat(1000)).repeat((most - 32) / 1008))),
-            ("a long name that calls", format!("<script>{}(\n{}</script>", "a.".repeat(most / 4), "\"//a\",\n".repeat(most / 18))),
-            ("names that call in calls", format!("<script>{}</script>", "a.b?.(\n\"//a\",".repeat((most - 32) / 13))),
+            ("addresses in one call", &|most| format!("<script>a({}</script>", "\n\"//a\",".repeat((most - 32) / 7))),
+            ("addresses in one object", &|most| format!("<script>a({}{{{}</script>", " ".repeat(most / 2), "b:\n\"//a\",".repeat(most / 18))),
+            ("addresses that go on", &|most| format!("<script>{}</script>", "?\n\"//a\"".repeat((most - 32) / 7))),
+            ("addresses over lines", &|most| format!("<script>{}</script>", "a(\n\"//a\")\n".repeat((most - 32) / 10))),
+            ("addresses after gaps", &|most| format!("<script>{}</script>", format!("a({}\"//a\")", "\n".repeat(1000)).repeat((most - 32) / 1008))),
+            ("a long name that calls", &|most| format!("<script>{}(\n{}</script>", "a.".repeat(most / 4), "\"//a\",\n".repeat(most / 18))),
+            ("names that call in calls", &|most| format!("<script>{}</script>", "a.b?.(\n\"//a\",".repeat((most - 32) / 13))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_addresses_in_strings_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Strings in what templates put in, those written over lines, and
             // those that a U+2028 or a carriage return is in.
-            ("addresses in templates", format!("<script>{}</script>", "`${\n\"//a\"}`".repeat((most - 32) / 11))),
-            ("addresses in templates in templates", format!("<script>{}</script>", "`${\"//a\"+".repeat((most - 32) / 9))),
-            ("an address over lines", format!("<script>fetch(\"{}//a\")</script>", "\\\n".repeat((most - 48) / 2))),
-            ("addresses over lines of their own", format!("<script>{}</script>", "fetch(\"ht\\\ntps://a\")\n".repeat((most - 32) / 21))),
-            ("strings ended by carriage returns", format!("<script>{}</script>", "'\r".repeat((most - 32) / 2))),
-            ("strings ended by U+2028", format!("<script>{}</script>", "'\u{2028}".repeat((most - 32) / 4))),
-            ("strings with no end past U+2028", format!("<script>{}</script>", "'\u{2028}\\".repeat((most - 32) / 5))),
-            ("both quotes with no end past U+2028", format!("<script>{}</script>", "'\u{2028}\"\u{2029}a=".repeat((most - 32) / 10))),
-            ("regexes that hold quotes", format!("<script>{}</script>", "a(/\"/g,\n\"//a\")".repeat((most - 32) / 14))),
+            ("addresses in templates", &|most| format!("<script>{}</script>", "`${\n\"//a\"}`".repeat((most - 32) / 11))),
+            ("addresses in templates in templates", &|most| format!("<script>{}</script>", "`${\"//a\"+".repeat((most - 32) / 9))),
+            ("an address over lines", &|most| format!("<script>fetch(\"{}//a\")</script>", "\\\n".repeat((most - 48) / 2))),
+            ("addresses over lines of their own", &|most| format!("<script>{}</script>", "fetch(\"ht\\\ntps://a\")\n".repeat((most - 32) / 21))),
+            ("strings ended by carriage returns", &|most| format!("<script>{}</script>", "'\r".repeat((most - 32) / 2))),
+            ("strings ended by U+2028", &|most| format!("<script>{}</script>", "'\u{2028}".repeat((most - 32) / 4))),
+            ("strings with no end past U+2028", &|most| format!("<script>{}</script>", "'\u{2028}\\".repeat((most - 32) / 5))),
+            ("both quotes with no end past U+2028", &|most| format!("<script>{}</script>", "'\u{2028}\"\u{2029}a=".repeat((most - 32) / 10))),
+            ("regexes that hold quotes", &|most| format!("<script>{}</script>", "a(/\"/g,\n\"//a\")".repeat((most - 32) / 14))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_sizes_and_pictures_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Sizes, and tokens put in, each inside the one before.
-            ("sizes with no end", format!("<style>.a{{font:{}}}</style>", "calc(".repeat((most - 32) / 5))),
-            ("sizes", format!("<style>.a{{font:{} var(--u-sans)}}</style>", "max(1px,min(2px,3px))/".repeat((most - 48) / 22))),
-            ("families put in with no end", format!("<script>a.fontFamily=`{}`</script>", "var(--u-${a}".repeat((most - 48) / 12))),
-            ("ui aliases and helpers", format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
+            ("sizes with no end", &|most| format!("<style>.a{{font:{}}}</style>", "calc(".repeat((most - 32) / 5))),
+            ("sizes", &|most| format!("<style>.a{{font:{} var(--u-sans)}}</style>", "max(1px,min(2px,3px))/".repeat((most - 48) / 22))),
+            ("families put in with no end", &|most| format!("<script>a.fontFamily=`{}`</script>", "var(--u-${a}".repeat((most - 48) / 12))),
+            ("ui aliases and helpers", &|most| format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
             // Pictures with no end, each address looking for the name it is in.
-            ("pictures with no end", format!("<style>.a{{b:{}</style>", "image-set('".repeat((most - 32) / 11))),
-            ("pictures and far addresses", format!("<style>.a{{b:{}</style>", "image-set(\n'//a' ".repeat((most - 32) / 17))),
+            ("pictures with no end", &|most| format!("<style>.a{{b:{}</style>", "image-set('".repeat((most - 32) / 11))),
+            ("pictures and far addresses", &|most| format!("<style>.a{{b:{}</style>", "image-set(\n'//a' ".repeat((most - 32) / 17))),
         ]);
     }
 
     #[test]
     fn a_two_mebibyte_page_of_functions_and_callbacks_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
         linted_in_linear_time(&[
             // Names that end as one that loads does, and callbacks handed to Pill.
-            ("names that end in action", format!("<script>{}</script>", "action".repeat((most - 48) / 6))),
-            ("actions of actions", format!("<script>{}</script>", "action.".repeat((most - 48) / 7))),
-            ("callbacks handed to Pill", format!("<script>{}</script>", "pill.x(()=>a=\n\"//a\",".repeat((most - 48) / 20))),
-            ("callbacks in one call", format!("<script>pill.x({}</script>", "()=>a=\n\"//a\",".repeat((most - 48) / 13))),
+            ("names that end in action", &|most| format!("<script>{}</script>", "action".repeat((most - 48) / 6))),
+            ("actions of actions", &|most| format!("<script>{}</script>", "action.".repeat((most - 48) / 7))),
+            ("callbacks handed to Pill", &|most| format!("<script>{}</script>", "pill.x(()=>a=\n\"//a\",".repeat((most - 48) / 20))),
+            ("callbacks in one call", &|most| format!("<script>pill.x({}</script>", "()=>a=\n\"//a\",".repeat((most - 48) / 13))),
             // Functions, classes and arrows, each inside the one before.
-            ("functions in functions", format!("<script>{}</script>", "async function*a(b=".repeat((most - 48) / 19))),
-            ("bodies in bodies", format!("<script>{}</script>", "x=function(){".repeat((most - 48) / 13))),
-            ("classes with no body", format!("<script>{}</script>", "class a extends ".repeat((most - 48) / 16))),
-            ("generators after fields", format!("<script>class a{{{}</script>", "x=async in b\ny\n*g(){}".repeat((most - 48) / 21))),
-            ("classes in fields", format!("<script>{}</script>", "class a{x\n*g(){}y=".repeat((most - 48) / 18))),
-            ("arrows that give arrows", format!("<script>{}</script>", "async a=>".repeat((most - 48) / 9))),
+            ("functions in functions", &|most| format!("<script>{}</script>", "async function*a(b=".repeat((most - 48) / 19))),
+            ("bodies in bodies", &|most| format!("<script>{}</script>", "x=function(){".repeat((most - 48) / 13))),
+            ("classes with no body", &|most| format!("<script>{}</script>", "class a extends ".repeat((most - 48) / 16))),
+            ("generators after fields", &|most| format!("<script>class a{{{}</script>", "x=async in b\ny\n*g(){}".repeat((most - 48) / 21))),
+            ("classes in fields", &|most| format!("<script>{}</script>", "class a{x\n*g(){}y=".repeat((most - 48) / 18))),
+            ("arrows that give arrows", &|most| format!("<script>{}</script>", "async a=>".repeat((most - 48) / 9))),
         ]);
     }
 
@@ -5352,31 +5427,22 @@ mod tests {
     /// 2 MiB or near it, as the test above holds the rest.
     #[test]
     fn a_two_mebibyte_page_of_positions_or_words_is_linted_in_linear_time() {
-        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
-        let script = |unit: &str| format!("<script>{}</script>", unit.repeat((most - 32) / unit.len()));
-        let cases: Vec<(&str, String)> = vec![
-            ("positions", script("position=")),
-            ("positions of choices", script("position:a?b:")),
-            ("positions before spaces", script(&format!("position:a{}", " ".repeat(1000)))),
-            ("a position before spaces", format!("<script>position:{}</script>", " ".repeat(most - 32))),
-            ("a position before equals signs", format!("<script>position=a{}</script>", "=".repeat(most - 32))),
-            ("positions before comments", script("position=//\n")),
-            ("positions by name", script("'position', ")),
-            ("positions by name, of choices", script("'position',a?b:")),
-            ("positions by name before spaces", script(&format!("'position',a{}", " ".repeat(1000)))),
-            ("positions by name, of choices in choices", script(&format!("'position',{}?{}", "a ".repeat(40), "b ?".repeat(39)))),
-            ("positions set when nothing else is", script("position||=a||")),
-            ("words in elements", "<xmp><script></xmp><noscript><style></noscript>".repeat(most / 47)),
-            ("words with no end", "<xmp><script></xmpx>".repeat(most / 20)),
-        ];
-        for (what, html) in &cases {
-            assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
-            let began = cpu_time();
-            let _ = (check(html), kit_needed(html, 3));
-            let took = cpu_time() - began;
-            eprintln!("{what}: {} bytes, {took:?} of CPU", html.len());
-            assert!(took < std::time::Duration::from_secs(10), "{what} took {took:?}");
-        }
+        let script = |most: usize, unit: &str| format!("<script>{}</script>", unit.repeat((most - 32) / unit.len()));
+        linted_in_linear_time(&[
+            ("positions", &|most| script(most, "position=")),
+            ("positions of choices", &|most| script(most, "position:a?b:")),
+            ("positions before spaces", &|most| script(most, &format!("position:a{}", " ".repeat(1000)))),
+            ("a position before spaces", &|most| format!("<script>position:{}</script>", " ".repeat(most - 32))),
+            ("a position before equals signs", &|most| format!("<script>position=a{}</script>", "=".repeat(most - 32))),
+            ("positions before comments", &|most| script(most, "position=//\n")),
+            ("positions by name", &|most| script(most, "'position', ")),
+            ("positions by name, of choices", &|most| script(most, "'position',a?b:")),
+            ("positions by name before spaces", &|most| script(most, &format!("'position',a{}", " ".repeat(1000)))),
+            ("positions by name, of choices in choices", &|most| script(most, &format!("'position',{}?{}", "a ".repeat(40), "b ?".repeat(39)))),
+            ("positions set when nothing else is", &|most| script(most, "position||=a||")),
+            ("words in elements", &|most| "<xmp><script></xmp><noscript><style></noscript>".repeat(most / 47)),
+            ("words with no end", &|most| "<xmp><script></xmpx>".repeat(most / 20)),
+        ]);
     }
 
     #[test]
