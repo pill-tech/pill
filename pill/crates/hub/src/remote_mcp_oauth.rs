@@ -78,8 +78,9 @@ use pill_record::SqliteStore;
 use serde_json::{json, Value};
 
 use crate::integrations::{Entry, RemoteMcpAuth};
+use crate::mcp_held::Held;
 use crate::remote_mcp::{
-    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
+    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post_held, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
     RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, SignInHosts, TokenClient, Tokens, Transport, VersionsNamed, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
@@ -109,6 +110,18 @@ const PROBE_PAGES_MOST: usize = 8;
 /// proxied call's, so a server whose tools can be called can be signed in to
 /// (a long list of them runs past [`crate::remote_mcp::RESPONSE_MOST`]).
 const PROBE_MOST: usize = pill_proto::MCP_PROXY_REPLY_MOST;
+/// What it reads of an answer that opens its session (`initialize`,
+/// `server/discover`): as much as of any of a sign-in's own.
+const PROBE_OPEN_MOST: usize = crate::remote_mcp::RESPONSE_MOST;
+/// What it reads of an answer to a notification, which has none.
+const PROBE_NOTICE_MOST: usize = 16 * 1024;
+/// The most memory one answer's JSON takes, beside a list's tools
+/// ([`crate::mcp_held`]).
+const PROBE_HELD_MOST: usize = 4 * 1024 * 1024;
+/// The most memory the tools of a whole list take as read: room for about
+/// 1 MiB of nothing but small objects, or for [`PROBE_MOST`] of wordier
+/// tools. [`PROBE_MOST`] of tiny objects would take over a gigabyte.
+const PROBE_TOOLS_HELD_MOST: usize = 32 * 1024 * 1024;
 /// The longest a finish may take, from the trade to the profile marked:
 /// past it the flow is let go, whatever its task is doing.
 pub const FINISH_WITHIN: Duration = Duration::from_secs(120);
@@ -1842,10 +1855,10 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     // The server called with the new sign-in before anything is kept: one
     // it will not take is never kept, and one kept before is left as it is.
     let mut tool_count = probe_new_sign_in(&probe_transport, &flow.mcp_url, &flow.headers, &kept.access_token).await.map_err(|why| failed(format!("{} did not take the new sign-in: {why}", flow.integration_id), &hidden))?;
-    // A bundle's other servers counted where they answer, all at once and
-    // each within its own bound: one the account has not turned on (an API
-    // not enabled), or one that stalls, leaves the rest usable and never
-    // holds the sign-in past FINISH_WITHIN.
+    // A bundle's other servers counted where they answer, a few at once,
+    // each within its own bound and all within one: one the account has not
+    // turned on (an API not enabled), or one that stalls, leaves the rest
+    // usable and never holds the sign-in past FINISH_WITHIN.
     tool_count = tool_count.saturating_add(probe_bundle(&probe_transport, &flow.bundle_urls, &flow.headers, &kept.access_token, BUNDLE_PROBE_WITHIN).await);
     Ok(Traded { kept, tool_count, hidden })
 }
@@ -2237,15 +2250,28 @@ async fn probe_new_sign_in<T: Transport + Sync>(transport: &T, url: &str, header
 /// How long each of a bundle's other servers is given to take a new
 /// sign-in and list its tools ([`probe_bundle`]).
 pub const BUNDLE_PROBE_WITHIN: Duration = Duration::from_secs(8);
+/// How many of a bundle's other servers are called at once: each may have a
+/// whole answer in memory.
+const BUNDLE_PROBES_AT_ONCE: usize = 5;
+/// How many times one server's time they all have between them.
+const BUNDLE_PROBE_ROUNDS: u32 = 3;
 
 /// A bundle's other servers (`urls`) each called with a new sign-in as
-/// [`probe_tools`] calls one, all at the same time and each for at most
-/// `each`: the tools of those that answered, counted. One that refuses it,
-/// fails or does not answer in time counts none and holds up none of the
-/// rest.
+/// [`probe_tools`] calls one, [`BUNDLE_PROBES_AT_ONCE`] at the same time,
+/// each for at most `each` and all for at most [`BUNDLE_PROBE_ROUNDS`] of
+/// it: the tools of those that answered, counted. One that refuses it,
+/// fails or does not answer in time counts none, and the next takes its
+/// place.
 pub async fn probe_bundle<T: Transport + Sync>(transport: &T, urls: &[String], headers: &BTreeMap<String, String>, bearer: &str, each: Duration) -> u64 {
-    let probes = urls.iter().map(|url| async move { tokio::time::timeout(each, probe_tools(transport, url, headers, bearer)).await });
-    futures_util::future::join_all(probes).await.into_iter().filter_map(|probed| probed.ok().and_then(Result::ok)).fold(0u64, u64::saturating_add)
+    use futures_util::stream::StreamExt;
+    let until = tokio::time::Instant::now() + each * BUNDLE_PROBE_ROUNDS;
+    let probes: Vec<_> = urls.iter().map(|url| async move { tokio::time::timeout(each, probe_tools(transport, url, headers, bearer)).await }).collect();
+    let mut probed = futures_util::stream::iter(probes).buffer_unordered(BUNDLE_PROBES_AT_ONCE);
+    let mut count = 0u64;
+    while let Ok(Some(one)) = tokio::time::timeout_at(until, probed.next()).await {
+        count = count.saturating_add(one.ok().and_then(Result::ok).unwrap_or(0));
+    }
+    count
 }
 
 /// A hosted server called once with a new sign-in, as the hub calls it:
@@ -2267,9 +2293,11 @@ pub async fn probe_tools_as<T: Transport + Sync>(transport: &T, url: &str, heade
 /// [`probe_tools`] under any sign-in ([`McpAuth`]: an API key too, or none), its
 /// tools as listed, within what a proxied session keeps of them
 /// ([`crate::mcp_proxy::TOOLS_KEPT_MOST`],
-/// [`crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST`]): a longer list is read no
+/// [`crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST`]) and within what they take
+/// in memory ([`PROBE_TOOLS_HELD_MOST`]): a longer list is read no
 /// further and is no failure; and, where `call` names one, that tool called once with
-/// its fixed arguments before the session ends: only where `policy` lets it
+/// its fixed arguments before the session ends: never off a list cut short
+/// in memory, whose unread end may list it again; only where `policy` lets it
 /// through at the server's own list ([`crate::remote_mcp::authorize_tool_call`]),
 /// and passing only where its answer is neither a JSON-RPC error nor
 /// `isError`. A `401` anywhere is "it refused the key". No error repeats
@@ -2287,7 +2315,8 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
     });
     let client = client_info(CLIENT_NAME);
     let (mut era, mut session, mut protocol) = (McpEra::Legacy, None, None);
-    match mcp_post(transport, url, auth, headers, None, None, &init, PROBE_MOST).await {
+    let counted = || Held::counted(PROBE_HELD_MOST);
+    match mcp_post_held(transport, url, auth, headers, None, None, &init, PROBE_OPEN_MOST, &mut counted()).await {
         Ok(opened) if opened.unauthorized() => return Err(refused.into()),
         Ok(opened) => {
             let answer = opened.answers.iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some("pill-hub-probe-init"));
@@ -2295,14 +2324,14 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
             protocol = result.get("protocolVersion").and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
             session = opened.session_id;
             let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-            let _ = mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
+            let _ = mcp_post_held(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &initialized, PROBE_NOTICE_MOST, &mut counted()).await;
         }
         Err(why) => {
             match failure::versions_named(&why) {
                 Some(VersionsNamed::Stateless) => {}
                 Some(VersionsNamed::Unsaid) => {
                     let discover = discover_message("pill-hub-probe-discover", &client, false);
-                    let said = mcp_post(transport, url, auth, headers, None, None, &discover, PROBE_MOST).await?;
+                    let said = mcp_post_held(transport, url, auth, headers, None, None, &discover, PROBE_OPEN_MOST, &mut counted()).await?;
                     if said.unauthorized() {
                         return Err(refused.into());
                     }
@@ -2317,13 +2346,15 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
     }
     let mut tools: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
+    let (mut tools_left, mut cut) = (PROBE_TOOLS_HELD_MOST, false);
     let mut cursor: Option<Value> = None;
     let mut listed = Err("it did not list its tools".to_owned());
     for page in 0..PROBE_PAGES_MOST {
         let id = format!("pill-hub-probe-list-{page}");
         let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
-        let posted = match mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), era.dressed(&message, &client, false).as_ref(), PROBE_MOST).await {
+        let mut held = Held::listing(PROBE_HELD_MOST, tools_left);
+        let posted = match mcp_post_held(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), era.dressed(&message, &client, false).as_ref(), PROBE_MOST, &mut held).await {
             Ok(posted) => posted,
             Err(why) => {
                 listed = Err(why);
@@ -2341,14 +2372,19 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
             break;
         };
         let full = crate::mcp_proxy::take_page(&mut tools, &mut bytes, result);
+        (tools_left, cut) = (held.tools_left(), held.cut());
         listed = Ok(());
         cursor = crate::remote_mcp::next_cursor(result);
-        if cursor.is_none() || full {
+        if cursor.is_none() || full || cut {
             break;
         }
     }
     if let (Ok(()), Some((tool, policy))) = (&listed, call) {
-        listed = probe_call(transport, url, auth, headers, (era, &client), session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await;
+        listed = if cut {
+            Err(failure::too_dense(&crate::remote_mcp::shown(url)))
+        } else {
+            probe_call(transport, url, auth, headers, (era, &client), session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await
+        };
     }
     if let Some(session) = &session {
         mcp_delete(transport, url, auth, headers, session).await;
@@ -2363,7 +2399,7 @@ async fn probe_call<T: Transport + Sync>(transport: &T, url: &str, auth: Option<
     let message = json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "method": "tools/call", "params": { "name": tool.name, "arguments": tool.arguments } });
     let sent = era.dressed(&message, client, false);
     let mirrored = era.mirrored(tools, &message)?;
-    let posted = mcp_post(transport, url, auth, headers, session, protocol, McpMessage::mirroring(&sent, &mirrored), PROBE_MOST).await?;
+    let posted = mcp_post_held(transport, url, auth, headers, session, protocol, McpMessage::mirroring(&sent, &mirrored), PROBE_MOST, &mut Held::outcome(PROBE_HELD_MOST)).await?;
     if posted.unauthorized() {
         return Err(refused.into());
     }
@@ -3358,7 +3394,139 @@ pub(crate) mod tests {
         assert_eq!(counted, 4, "the two healthy servers' tools");
         assert!(started.elapsed() < Duration::from_secs(2), "the stalled ones waited on together, not one after another: {:?}", started.elapsed());
         assert_eq!(probe_bundle(&BundleServers, &[], &BTreeMap::new(), "at-1", Duration::from_millis(300)).await, 0);
-        assert!(BUNDLE_PROBE_WITHIN.saturating_mul(2) < FINISH_WITHIN);
+        assert!(BUNDLE_PROBE_WITHIN.saturating_mul(BUNDLE_PROBE_ROUNDS).saturating_mul(2) < FINISH_WITHIN);
+    }
+
+    /// Lists one tool, a moment after each message, and keeps count of how
+    /// many it was answering at once; with `stall`, it never answers.
+    #[derive(Default)]
+    struct Busy {
+        stall: bool,
+        now: AtomicUsize,
+        most: AtomicUsize,
+        called: AtomicUsize,
+    }
+
+    impl crate::remote_mcp::Transport for Busy {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            self.called.fetch_add(1, Ordering::SeqCst);
+            self.most.fetch_max(self.now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            if self.stall {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "protocolVersion": "2025-06-18", "tools": [{ "name": "a" }] } }).to_string().into_bytes();
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body })
+        }
+    }
+
+    /// However many servers a bundle has, a few are called at once, every one
+    /// in its turn; and where none answers, all are let go within a bound
+    /// that leaves the sign-in its time.
+    #[tokio::test(start_paused = true)]
+    async fn a_bundles_servers_are_called_a_few_at_once() {
+        let urls: Vec<String> = (0..15).map(|n| format!("https://s{n}.example.com/mcp")).collect();
+        let busy = Busy::default();
+        assert_eq!(probe_bundle(&busy, &urls, &BTreeMap::new(), "at-1", BUNDLE_PROBE_WITHIN).await, 15, "each counted");
+        assert_eq!(busy.most.load(Ordering::SeqCst), BUNDLE_PROBES_AT_ONCE);
+        for (servers, called) in [(15, 15), (40, 15)] {
+            let stalled = Busy { stall: true, ..Busy::default() };
+            let urls: Vec<String> = (0..servers).map(|n| format!("https://s{n}.example.com/mcp")).collect();
+            let started = tokio::time::Instant::now();
+            assert_eq!(probe_bundle(&stalled, &urls, &BTreeMap::new(), "at-1", BUNDLE_PROBE_WITHIN).await, 0);
+            assert!(started.elapsed() <= BUNDLE_PROBE_WITHIN * BUNDLE_PROBE_ROUNDS + Duration::from_millis(10), "{servers}: {:?}", started.elapsed());
+            let asked = stalled.called.load(Ordering::SeqCst);
+            assert!((called..=called + BUNDLE_PROBES_AT_ONCE).contains(&asked), "{servers}: {asked} called");
+        }
+    }
+
+    /// A server that answers `long` in `bytes` (its own answer, then
+    /// spaces), and everything else as it should; its tools are `tools`, as
+    /// written. What it was asked is kept.
+    struct Overlong {
+        long: &'static str,
+        bytes: usize,
+        tools: String,
+        stream: bool,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Overlong {
+        fn new(long: &'static str, bytes: usize, tools: &str, stream: bool) -> Overlong {
+            Overlong { long, bytes, tools: tools.to_owned(), stream, seen: Mutex::default() }
+        }
+
+        fn asked(&self, method: &str) -> usize {
+            self.seen.lock().unwrap().iter().filter(|seen| *seen == method).count()
+        }
+    }
+
+    impl crate::remote_mcp::Transport for Overlong {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let method = message["method"].as_str().unwrap_or(request.method).to_owned();
+            self.seen.lock().unwrap().push(method.clone());
+            let result = match method.as_str() {
+                "initialize" => r#"{"protocolVersion":"2025-06-18","capabilities":{}}"#.to_owned(),
+                "tools/list" => format!(r#"{{"tools":[{}],"nextCursor":"more"}}"#, self.tools),
+                _ => "{}".to_owned(),
+            };
+            let mut said = format!(r#"{{"jsonrpc":"2.0","result":{result},"id":{}}}"#, message["id"]);
+            if method == self.long {
+                said.push_str(&" ".repeat(self.bytes.saturating_sub(said.len())));
+            }
+            let (kind, body) = if self.stream { ("text/event-stream", format!("data: {said}\n\n")) } else { ("application/json", said) };
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), kind.into()), ("mcp-session-id".into(), "srv-1".into())], body: body.into_bytes() })
+        }
+    }
+
+    /// Only a list of tools is read as long as a proxied call's answer: what
+    /// opens the session is read as a sign-in's answers are, and what is said
+    /// to a notification or to its end never fails the check.
+    #[tokio::test]
+    async fn a_check_reads_little_of_what_is_not_a_list() {
+        use crate::remote_mcp::{failure, PostFailure};
+        let url = "https://mcp.example.com/mcp";
+        let probe = |long: &'static str, bytes: usize| async move {
+            let server = Overlong::new(long, bytes, r#"{"name":"a"}"#, false);
+            let said = probe_tools(&server, url, &BTreeMap::new(), "at-1").await;
+            (said, server.asked("tools/list"), server.asked("DELETE"))
+        };
+        assert_eq!(probe("initialize", PROBE_OPEN_MOST).await, (Ok(PROBE_PAGES_MOST as u64), PROBE_PAGES_MOST, 1));
+        let (said, listed, _) = probe("initialize", PROBE_OPEN_MOST + 1).await;
+        assert_eq!((said.as_ref().unwrap_err(), listed), (&failure::too_long(url, PROBE_OPEN_MOST), 0));
+        assert_eq!(PostFailure::of(&said.unwrap_err()), PostFailure::Body);
+        for ignored in ["notifications/initialized", "DELETE"] {
+            assert_eq!(probe(ignored, PROBE_MOST + 1).await, (Ok(PROBE_PAGES_MOST as u64), PROBE_PAGES_MOST, 1), "{ignored}");
+        }
+    }
+
+    /// A list within its bytes that would take a gigabyte as read is cut: the
+    /// server passes with the tools before that, asked for no more; but none
+    /// is called, since what the rest lists is not known.
+    #[tokio::test]
+    async fn a_check_holds_little_of_a_list_of_tiny_objects() {
+        use crate::remote_mcp::{failure, PostFailure, ToolPolicy};
+        let url = "https://mcp.example.com/mcp";
+        // One tool to call, then over a million objects of seven bytes.
+        let dense = format!(r#"{{"name":"t0"}},{{"name":"t1","x":[{}]}}"#, vec![r#"{"":0}"#; 1_100_000].join(","));
+        assert!(dense.len() > 7_000_000 && dense.len() + 1024 < PROBE_MOST);
+        let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(&["t0".to_owned()]));
+        let check = pill_plugin::integration::McpTestTool { name: "t0".into(), arguments: serde_json::Map::new() };
+        for stream in [false, true] {
+            let server = Overlong::new("", 0, &dense, stream);
+            assert_eq!(probe_session(&server, url, None, &BTreeMap::new(), None).await, Ok(vec![json!({ "name": "t0" })]), "stream: {stream}");
+            assert_eq!((server.asked("tools/list"), server.asked("DELETE")), (1, 1));
+            let server = Overlong::new("", 0, &dense, stream);
+            let why = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err();
+            assert_eq!((why.as_str(), PostFailure::of(&why)), (failure::too_dense(url).as_str(), PostFailure::Body));
+            assert_eq!((server.asked("tools/call"), server.asked("DELETE")), (0, 1));
+        }
+        // The same said anywhere else is refused.
+        let server = Overlong::new("", 0, &format!(r#"{{"name":"t0"}}],"_meta":[{}"#, vec![r#"{"":0}"#; 100_000].join(",")), false);
+        assert_eq!(probe_tools(&server, url, &BTreeMap::new(), "at-1").await, Err(failure::too_dense(url)));
     }
 
     /// A hosted server and its token endpoint, its answers held to `most`
@@ -3438,7 +3606,7 @@ pub(crate) mod tests {
         }
         // To the byte: a body of the bound is read, one more is refused.
         for (len, taken) in [(PROBE_MOST, true), (PROBE_MOST + 1, false)] {
-            let posted = mcp_post(&Padded(len), url, None, &BTreeMap::new(), None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), PROBE_MOST).await;
+            let posted = crate::remote_mcp::mcp_post(&Padded(len), url, None, &BTreeMap::new(), None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), PROBE_MOST).await;
             assert_eq!(posted.is_ok(), taken, "{len} bytes: {:?}", posted.err());
         }
     }

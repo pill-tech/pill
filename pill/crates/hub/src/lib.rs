@@ -121,6 +121,7 @@ pub mod limit;
 mod local_key;
 pub mod limit_watch;
 pub mod local;
+mod mcp_held;
 pub mod mcp_proxy;
 pub mod mcp_servers;
 mod mcp_triggers;

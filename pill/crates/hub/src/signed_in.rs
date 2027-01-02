@@ -856,7 +856,7 @@ impl Renewer {
         let answer = tokio::time::timeout(self.within, async {
             let response = client.request(request).await.map_err(|_| Unrenewed::Later(format!("{at} could not be reached")))?;
             let status = response.status();
-            let body = Limited::new(response.into_body(), MOST).collect().await.map_err(|_| Unrenewed::Later(format!("{at} broke off its answer")))?.to_bytes();
+            let body = Limited::new(response.into_body(), MOST).collect().await.map_err(|err| Unrenewed::Later(crate::remote_mcp::failure::unread(&at, MOST, err.as_ref())))?.to_bytes();
             if !status.is_success() {
                 return Err(match oauth_error(&body) {
                     Some((code, why)) if lasting(&code) => Unrenewed::Refused(format!("{at} refused the refresh token: {code}{why}")),
@@ -1277,6 +1277,37 @@ pub(crate) mod tests {
             seen
         });
         (url, task)
+    }
+
+    /// An endpoint that says it sends more than it does, and goes away.
+    pub(crate) async fn breaking() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0u8; 8192]).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1024\r\nconnection: close\r\n\r\n{\"access").await;
+        });
+        url
+    }
+
+    /// An answer past what is read of one is said to be too long, never to
+    /// have broken off; one that did break off is still said so. Either way
+    /// the sign-in is kept.
+    #[tokio::test]
+    async fn a_renewals_answer_too_long_is_told_from_one_broken_off() {
+        use crate::remote_mcp::failure;
+        let renewer = Renewer::new(Vec::new());
+        let renew = |url: String| {
+            let beside = Beside { refresh_token: Some("r1".into()), token_url: Some(url), client_id: Some("c".into()), ..Beside::default() };
+            let held = Held::from_pasted("old", &beside, 0).unwrap();
+            let renewer = &renewer;
+            async move { renewer.renew(&held, 10).await }
+        };
+        let (url, _answering) = endpoint(vec![(200, Box::leak(" ".repeat(MOST + 1).into_boxed_str()))]).await;
+        assert_eq!(renew(url.clone()).await, Err(Unrenewed::Later(failure::too_long(&token_address(&url).unwrap(), MOST))));
+        let url = breaking().await;
+        assert_eq!(renew(url.clone()).await, Err(Unrenewed::Later(failure::broke_off(&token_address(&url).unwrap()))));
     }
 
     #[tokio::test]

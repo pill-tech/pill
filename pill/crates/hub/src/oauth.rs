@@ -336,7 +336,7 @@ pub async fn call_capped(client: &Https, request: hyper::Request<Full<Bytes>>, w
     tokio::time::timeout(within, async {
         let response = client.request(request).await.map_err(|_| format!("{at} could not be reached"))?;
         let status = response.status().as_u16();
-        let body = Limited::new(response.into_body(), most).collect().await.map_err(|_| format!("{at} broke off its answer"))?.to_bytes();
+        let body = Limited::new(response.into_body(), most).collect().await.map_err(|err| crate::remote_mcp::failure::unread(&at, most, err.as_ref()))?.to_bytes();
         Ok((status, body))
     })
     .await
@@ -599,7 +599,7 @@ pub async fn mint_key(client: &Https, descriptor: &Descriptor, access: &str, sec
     let (status, answer) = tokio::time::timeout(MINT_WITHIN, async {
         let response = client.request(request).await.map_err(|_| format!("{at} could not be reached"))?;
         let status = response.status().as_u16();
-        let body = Limited::new(response.into_body(), MINT_MOST).collect().await.map_err(|_| format!("{at} broke off its answer"))?.to_bytes();
+        let body = Limited::new(response.into_body(), MINT_MOST).collect().await.map_err(|err| crate::remote_mcp::failure::unread(&at, MINT_MOST, err.as_ref()))?.to_bytes();
         Ok::<_, String>((status, body))
     })
     .await
@@ -1230,6 +1230,39 @@ mod tests {
         let user = seen.iter().find(|s| s.path.starts_with("/console/api/user")).unwrap();
         assert_eq!(user.path, "/console/api/user", "no `?alt=json` at OpenCode");
         assert_eq!(user.header("authorization"), Some("Bearer oc-access-1"));
+    }
+
+    /// A provider's answer, or its mint's, past what is read of one is said
+    /// to be too long, never to have broken off; one that did break off is
+    /// still said so.
+    #[tokio::test]
+    async fn an_answer_too_long_is_told_from_one_broken_off() {
+        use crate::remote_mcp::failure;
+        use crate::signed_in::tests::{breaking, endpoint};
+        let client = crate::decisions::https(&[]).unwrap();
+        let ask = |url: &str| hyper::Request::get(url).body(Full::new(Bytes::new())).unwrap();
+        let at = |url: &str| shown(&url.parse().unwrap());
+        let (url, _answering) = endpoint(vec![(200, leak(" ".repeat(1024))), (200, leak(" ".repeat(1025)))]).await;
+        assert_eq!(call_capped(&client, ask(&url), WITHIN, 1024).await.map(|(status, body)| (status, body.len())), Ok((200, 1024)), "to the byte");
+        assert_eq!(call_capped(&client, ask(&url), WITHIN, 1024).await, Err(failure::too_long(&at(&url), 1024)));
+        let url = breaking().await;
+        assert_eq!(call(&client, ask(&url), WITHIN).await, Err(failure::broke_off(&at(&url))));
+
+        let mint = |url: &str| {
+            let mut d = named("muse");
+            d.oauth.as_mut().unwrap().mint_url = Some(url.to_owned());
+            let client = &client;
+            async move {
+                match mint_key(client, &d, "access-1", b"secret", 0).await {
+                    Err(Unminted::Later(why)) => why,
+                    _ => panic!("for now"),
+                }
+            }
+        };
+        let (url, _answering) = endpoint(vec![(200, leak(" ".repeat(MINT_MOST + 1)))]).await;
+        assert_eq!(mint(&url).await, failure::too_long(&token_address(&url).unwrap(), MINT_MOST));
+        let url = breaking().await;
+        assert_eq!(mint(&url).await, failure::broke_off(&token_address(&url).unwrap()));
     }
 
     fn muse_at(base: &str) -> Descriptor {

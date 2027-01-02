@@ -114,6 +114,7 @@ use pill_vault_sync::extract_etld_plus_one;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::mcp_held::{Held, Unread};
 use crate::oauth::{base64url, challenge, WITHIN};
 use crate::signed_in::{form, jwt_claims, oauth_error_of};
 
@@ -505,7 +506,7 @@ where
     let body = Limited::new(response.into_body(), most)
         .collect()
         .await
-        .map_err(|err| if err.is::<http_body_util::LengthLimitError>() { failure::too_long(at, most) } else { failure::broke_off(at) })?
+        .map_err(|err| failure::unread(at, most, err.as_ref()))?
         .to_bytes()
         .to_vec();
     Ok(HttpResponse { status, headers, body })
@@ -3861,9 +3862,11 @@ impl RpcRefusal {
         Some(RpcRefusal { code, versions })
     }
 
-    /// The refusal in `chunks`, of at most `most` bytes and within
+    /// The refusal in `chunks`, of at most `most` bytes (and never more
+    /// than [`RESPONSE_MOST`]: it is read whole for a code) and within
     /// [`REFUSAL_WITHIN`]; none where it is anything else.
     async fn of(mut chunks: BodyChunks, most: usize) -> Option<RpcRefusal> {
+        let most = most.min(RESPONSE_MOST);
         let read = async {
             let mut body = Vec::new();
             while let Some(chunk) = chunks.recv().await {
@@ -4126,13 +4129,13 @@ fn sort_messages(said: Value, posted: &mut McpPosted) {
 
 /// What a hosted server answered a message with, its head and any JSON body
 /// read; an event stream's events are still to come (`events`).
-struct Answered {
+struct Answered<'h> {
     posted: McpPosted,
-    events: Option<McpEvents>,
+    events: Option<McpEvents<'h>>,
 }
 
 /// `message` sent to a hosted MCP server and its answer begun: never a
-/// redirect, a body of at most `most` bytes. A `401` or `404` is said in
+/// redirect, a body of at most `most` bytes, its JSON within `held`. A `401` or `404` is said in
 /// [`McpPosted::status`]; any other status outside 2xx is an error that says
 /// only the status, and a `400`'s JSON-RPC code ([`failure::refused`]),
 /// `refused` told of it and its `Retry-After` first. A 2026-07-28 request
@@ -4140,7 +4143,7 @@ struct Answered {
 /// does not know) is answered with that error's code
 /// ([`McpPosted::refused_code`]).
 #[allow(clippy::too_many_arguments)]
-async fn post_message<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: McpMessage<'_>, most: usize, refused: impl Fn(u16, Option<&str>)) -> Result<Answered, String> {
+async fn post_message<'h, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: McpMessage<'_>, most: usize, held: &'h mut Held, refused: impl Fn(u16, Option<&str>)) -> Result<Answered<'h>, String> {
     let at = shown(url);
     let stateless = is_stateless(message.body);
     let (response, chunks) = transport.open(mcp_post_request(url, auth, extra_headers, session, protocol, message)?).await?;
@@ -4161,7 +4164,7 @@ async fn post_message<T: Transport + Sync>(transport: &T, url: &str, auth: Optio
         refused(response.status, response.headers_named("retry-after").next().map(str::trim));
         return Err(said.map_or_else(|| failure::answered(&at, response.status), |said| failure::refused(&at, response.status, said.code, said.versions)));
     }
-    let mut body = McpEvents { chunks, reader: SseReader::new(most), read: 0, most, at };
+    let mut body = McpEvents { chunks, reader: SseReader::new(most), read: 0, most, at, held };
     let kind = response.headers_named("content-type").next().unwrap_or_default().to_ascii_lowercase();
     if kind.starts_with("text/event-stream") {
         return Ok(Answered { posted, events: Some(body) });
@@ -4171,7 +4174,10 @@ async fn post_message<T: Transport + Sync>(transport: &T, url: &str, auth: Optio
         whole.extend_from_slice(&chunk);
     }
     if !whole.iter().all(u8::is_ascii_whitespace) {
-        let said: Value = serde_json::from_slice(&whole).map_err(|_| failure::not_json(&body.at))?;
+        let said = body.held.read(&whole).map_err(|why| match why {
+            Unread::NotJson => failure::not_json(&body.at),
+            Unread::TooMuch => failure::too_dense(&body.at),
+        })?;
         sort_messages(said, &mut posted);
     }
     Ok(Answered { posted, events: None })
@@ -4179,15 +4185,16 @@ async fn post_message<T: Transport + Sync>(transport: &T, url: &str, auth: Optio
 
 /// An event stream's messages, read as they come; let go, its connection
 /// closes ([`BodyChunks`]).
-struct McpEvents {
+struct McpEvents<'h> {
     chunks: BodyChunks,
     reader: SseReader,
     read: usize,
     most: usize,
     at: String,
+    held: &'h mut Held,
 }
 
-impl McpEvents {
+impl McpEvents<'_> {
     /// The body's next piece, the whole held to `most` bytes; none at its end.
     async fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
         let Some(chunk) = self.chunks.recv().await.transpose()? else { return Ok(None) };
@@ -4210,8 +4217,16 @@ impl McpEvents {
                 last => last,
             },
         };
-        let said = events.iter().filter_map(|data| serde_json::from_str::<Value>(data).ok());
-        Ok(Some(said.flat_map(|said| if let Value::Array(items) = said { items } else { vec![said] }).collect()))
+        let mut messages = Vec::new();
+        for data in events {
+            match self.held.read(data.as_bytes()) {
+                Ok(Value::Array(items)) => messages.extend(items),
+                Ok(said) => messages.push(said),
+                Err(Unread::NotJson) => {}
+                Err(Unread::TooMuch) => return Err(failure::too_dense(&self.at)),
+            }
+        }
+        Ok(Some(messages))
     }
 }
 
@@ -4228,8 +4243,15 @@ fn awaited(message: &Value) -> Option<&Value> {
 /// holds. `extra_headers`: as [`mcp_post_request`] sends them.
 #[allow(clippy::too_many_arguments)]
 pub async fn mcp_post<'m, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'m>>, most: usize) -> Result<McpPosted, String> {
+    mcp_post_held(transport, url, auth, extra_headers, session, protocol, message, most, &mut Held::whole()).await
+}
+
+/// [`mcp_post`], what its answer's JSON may take in memory held to `held`
+/// too: past it, the answer is refused ([`failure::too_dense`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn mcp_post_held<'m, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'m>>, most: usize, held: &mut Held) -> Result<McpPosted, String> {
     let message = message.into();
-    let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, |_, _| ()).await?;
+    let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, held, |_, _| ()).await?;
     let Some(mut events) = events else { return Ok(posted) };
     let wanted = awaited(message.body);
     let mut answered = false;
@@ -4368,6 +4390,24 @@ pub mod failure {
         format!("{at}{TOO_LONG}{most} bytes")
     }
 
+    /// A body whose JSON holds more than is kept of one answer
+    /// (`crate::mcp_held`), however few its bytes: too long, of another
+    /// measure.
+    pub fn too_dense(at: &str) -> String {
+        format!("{at}{TOO_LONG}pill can hold of one answer")
+    }
+
+    /// Why a body read to `most` bytes ([`http_body_util::Limited`]) was not:
+    /// past them, which is the server's answer, the same if asked again; or
+    /// broken off, which is the connection's.
+    pub fn unread(at: &str, most: usize, err: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+        if err.is::<http_body_util::LengthLimitError>() {
+            too_long(at, most)
+        } else {
+            broke_off(at)
+        }
+    }
+
     pub fn not_json(at: &str) -> String {
         format!("{at}{NOT_JSON}")
     }
@@ -4496,7 +4536,8 @@ pub trait ServerRequests: Send + Sync {
 pub async fn mcp_post_answering<'m, T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: impl Into<McpMessage<'m>>, most: usize, requests: &dyn ServerRequests) -> Result<McpPosted, String> {
     let message = message.into();
     let stateless = is_stateless(message.body);
-    let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, |status, retry_after| requests.refused(status, retry_after)).await?;
+    let mut held = Held::whole();
+    let Answered { mut posted, events } = post_message(transport, url, auth, extra_headers, session, protocol, message, most, &mut held, |status, retry_after| requests.refused(status, retry_after)).await?;
     let Some(mut events) = events else { return Ok(posted) };
     // Where an answer to the server's request goes: the session it named
     // now, else the one this message went in.
@@ -4537,10 +4578,22 @@ pub async fn mcp_post_answering<'m, T: Transport + Sync>(transport: &T, url: &st
     Ok(posted)
 }
 
-/// A session's end, said to its server; whatever it answers is let go.
-pub async fn mcp_delete<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: &str) {
+/// The most read of what a server answers a session's end with, before its
+/// connection is let go.
+const DELETED_MOST: usize = 16 * 1024;
+
+/// A session's end, said to its server; whatever it answers is let go, and
+/// past [`DELETED_MOST`] is not read.
+pub async fn mcp_delete<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: &str) {
     if let Ok(request) = mcp_delete_request(url, auth, extra_headers, session) {
-        let _ = transport.send(request).await;
+        let Ok((_, mut chunks)) = transport.open(request).await else { return };
+        let mut read = 0usize;
+        while let Some(Ok(chunk)) = chunks.recv().await {
+            read = read.saturating_add(chunk.len());
+            if read >= DELETED_MOST {
+                return;
+            }
+        }
     }
 }
 
@@ -6667,6 +6720,7 @@ mod tests {
             (failure::unreached(at), PostFailure::Connect),
             (failure::unresolved(host), PostFailure::Connect),
             (failure::too_long(at, 1024), PostFailure::Body),
+            (failure::too_dense(at), PostFailure::Body),
             (failure::not_json(at), PostFailure::Body),
             (failure::broke_off(at), PostFailure::Transport),
         ];
@@ -6790,6 +6844,50 @@ mod tests {
             assert_eq!(why, failure::too_long("x", RESPONSE_MOST));
             assert_eq!(PostFailure::of(&why), PostFailure::Body);
             assert!(!PostFailure::of(&why).retryable());
+        }
+    }
+
+    /// A session's end is said, and a server that answers it without end is
+    /// let go, its connection closed.
+    #[tokio::test]
+    async fn a_sessions_end_is_read_no_further_than_it_needs() {
+        #[derive(Default)]
+        struct Endless(Mutex<Option<tokio::task::JoinHandle<usize>>>);
+        impl Transport for Endless {
+            async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, String> {
+                unreachable!("read as it comes")
+            }
+            async fn open(&self, request: HttpRequest) -> Result<(HttpResponse, BodyChunks), String> {
+                assert_eq!(request.method, "DELETE");
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                *self.0.lock().unwrap() = Some(tokio::spawn(async move {
+                    let mut sent = 0;
+                    while tx.send(Ok(vec![b'x'; 1024])).await.is_ok() {
+                        sent += 1024;
+                    }
+                    sent
+                }));
+                Ok((HttpResponse { status: 200, ..HttpResponse::default() }, rx))
+            }
+        }
+        let server = Endless::default();
+        tokio::time::timeout(Duration::from_secs(5), mcp_delete(&server, "https://mcp.example.com/mcp", None, &BTreeMap::new(), "srv-1")).await.expect("let go");
+        let sending = server.0.lock().unwrap().take().unwrap();
+        let sent = tokio::time::timeout(Duration::from_secs(5), sending).await.expect("its connection closed").unwrap();
+        assert!((DELETED_MOST..=DELETED_MOST + 2048).contains(&sent), "{sent}");
+    }
+
+    /// A refusal is read for its code no further than any short answer: one
+    /// longer is said by its status alone.
+    #[test]
+    fn a_long_refusal_is_said_by_its_status_alone() {
+        const AT: &str = "https://mcp.example.com/mcp";
+        let said = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"no"}}"#;
+        for (bytes, why) in [(RESPONSE_MOST, failure::refused(AT, 400, -32602, None)), (RESPONSE_MOST + 1, failure::answered(AT, 400))] {
+            let body = format!("{said}{}", " ".repeat(bytes - said.len()));
+            let mock = Mock::default().on("POST", AT, 400, &[("content-type", "application/json")], &body);
+            let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+            assert_eq!(block(mcp_post(&mock, AT, None, &BTreeMap::new(), None, None, &ping, pill_proto::MCP_PROXY_REPLY_MOST)).unwrap_err(), why, "{bytes}");
         }
     }
 

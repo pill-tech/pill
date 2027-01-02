@@ -495,6 +495,8 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
         Ok(Err(why)) if why.starts_with("its check tool") => Tested::Unreachable(format!("{name} no longer offers its check tool ({why}). The key is kept.")),
         Ok(Err(why)) if why.starts_with("its check (") => Tested::Unproven(scrub_text(&format!("{name} did not pass its check with this API key ({why}). The key is kept: if this goes on, check the key and the account, then test again."), &hidden)),
         Ok(Err(why)) if forbidden(&why) => Tested::Unproven(scrub_text(&format!("{name} answered 403 (forbidden) to this API key: a firewall, the account's plan or its billing may say so too. The key is kept: check the account, then test again."), &hidden)),
+        // It was reached, and what it said was too long or no JSON.
+        Ok(Err(why)) if PostFailure::of(&why) == PostFailure::Body => Tested::Unreachable(scrub_text(&format!("{name} answered, but the key could not be checked: {why}. The key is kept; try again."), &hidden)),
         Ok(Err(why)) => Tested::Unreachable(scrub_text(&format!("{name} could not be reached to check the key: {why}. The key is kept; try again."), &hidden)),
         Err(_) => Tested::Unreachable(format!("{name} did not answer within {} s. The key is kept; try again.", TEST_WITHIN.as_secs())),
     }
@@ -633,6 +635,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_key_no_free_tool_reads_is_proved_by_its_service_or_never_said_taken() {
         const KEY: &str = "rc_0123456789abcdef";
+        const AT: &str = "https://api.rentcast.io/v1/avm/value";
         let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub("mcp-key-site", None).await;
         let service = std::sync::Arc::new(Service { site: std::sync::Mutex::new(Ok((200, ""))), asked: Default::default() });
         hub.way.remote_mcp_oauth.set_transport(service.clone());
@@ -660,6 +663,11 @@ pub(crate) mod tests {
             (Ok((302, "")), false, "could not be reached to check the key", true),
             (Ok((503, "")), false, "could not be reached to check the key", true),
             (Err(format!("could not send {KEY}")), false, "could not be reached to check the key", true),
+            (Err(failure::broke_off(AT)), false, "could not be reached to check the key: https://api.rentcast.io/v1/avm/value broke off", true),
+            // Reached, and never said not to be.
+            (Err(failure::too_long(AT, 1024)), false, "RentCast answered, but the key could not be checked: https://api.rentcast.io/v1/avm/value answered with more than 1024 bytes. The key is kept", true),
+            (Err(failure::too_dense(AT)), false, "RentCast answered, but the key could not be checked: https://api.rentcast.io/v1/avm/value answered with more than", true),
+            (Err(failure::not_json(AT)), false, "RentCast answered, but the key could not be checked: https://api.rentcast.io/v1/avm/value answered with neither JSON", true),
             (Ok((401, r#"{"status":401,"error":"auth/api-key-invalid"}"#)), false, "RentCast refused this API key", false),
         ] {
             keep(&rentcast);
@@ -667,6 +675,7 @@ pub(crate) mod tests {
             let (passed, told) = said(test(&hub.way, &rentcast).await);
             assert!(passed == ok && told.contains(words), "{site:?}: {told}");
             assert!(!told.contains(KEY), "{site:?}: {told}");
+            assert!(!(told.contains("could not be reached") && told.contains(failure::TOO_LONG)), "{site:?}: {told}");
             assert_eq!(store(&hub.way).holds(&sign_in_key(&rentcast)), kept, "{site:?}");
         }
         for asked in service.asked.lock().unwrap().drain(..) {
