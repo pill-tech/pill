@@ -2049,6 +2049,29 @@ fn check_mode_files(harness: &HarnessSettings, ends_dropped: bool) -> Result<(),
     }
 }
 
+/// Whether `at`, where a file of `harness`'s settings is written
+/// ([`Paths::write_target`]), is the place of Codex's or Muse's sign-in or its
+/// lock: in its shared `home`, or in a mode's home, whose own is a link to the
+/// shared one or, through the gateway, not to be there at all. Never for
+/// another harness.
+///
+/// Known in any letters, its folders' too, and by a name that only some disks
+/// take for it, as a file of one mode's is ([`mode_file_name`]). Any other
+/// file, in a folder or not, is none: a shared one may be anywhere in the home.
+fn sign_in_place(harness: &HarnessSettings, home: &std::path::Path, at: &std::path::Path, ends_dropped: bool) -> bool {
+    let (folder, names) = match mode_home_kind(harness) {
+        Some(ModeHomeKind::Codex) => ("", CODEX_SIGN_IN),
+        Some(ModeHomeKind::Muse) => (MUSE_CONFIG_DIR, MUSE_SIGN_IN),
+        Some(ModeHomeKind::Antigravity | ModeHomeKind::OpenCode) | None => return false,
+    };
+    // `ſ` is the one letter past ASCII that lower case leaves and a Mac's disk
+    // takes for one in ASCII.
+    let opened = |path: &std::path::Path| -> Vec<String> { any_case_parts(path).iter().map(|part| name_opened(&part.to_string_lossy().replace('ſ', "s"), ends_dropped).to_owned()).collect() };
+    let at = opened(at);
+    let modes = [RunAuth::Account, RunAuth::Api].map(|mode| home.join(MODE_HOMES).join(mode.as_str()));
+    std::iter::once(home.to_path_buf()).chain(modes).any(|root| names.iter().any(|name| opened(&root.join(folder).join(name)) == at))
+}
+
 /// Each of `names` in `dir`, a folder of a mode's home, linked to the same
 /// name in `shared` (relative to `dir`). Something the harness made there
 /// meanwhile (since the names were read) is its own: kept, never a reason to
@@ -2903,6 +2926,10 @@ pub fn write_account_files(settings: &Settings, harness: &str, paths: &Paths) ->
 /// anything that cannot be written is an error. Otherwise a file that cannot
 /// be is warned of and left out, and the rest are written. Gives how many
 /// files were written and why each one left out was.
+///
+/// One in the place of Codex's or Muse's sign-in or its lock
+/// ([`sign_in_place`]) cannot be: `strict`, that is an error before anything
+/// is written.
 fn write_harness(
     settings: &Settings,
     harness: &HarnessSettings,
@@ -2920,6 +2947,20 @@ fn write_harness(
         }
         Err(why) => return Err(why),
     };
+    let never_its_sign_in = |file: &SettingsFile, at: &std::path::Path| -> Result<(), String> {
+        if sign_in_place(harness, &home, at, cfg!(windows)) {
+            return Err(format!("{}'s settings: {}: a harness's file is never written as its sign-in or its lock", harness.harness, file.path.trim()));
+        }
+        Ok(())
+    };
+    if strict {
+        // One with no place to be written is refused in its turn below.
+        for file in files {
+            if let Ok(at) = paths.write_target(&harness.harness, &file.path) {
+                never_its_sign_in(file, &at)?;
+            }
+        }
+    }
     // The folders it is written in are this person's alone, however the
     // harness's first file reaches them.
     if !files.is_empty() || harness.tools.is_some() {
@@ -2939,6 +2980,7 @@ fn write_harness(
                 }
                 Err(why) => return Err(format!("{}'s settings: {why}", harness.harness)),
             };
+            never_its_sign_in(file, &path)?;
             let body = render_file(harness, file, &fill, targets, &path, takes_switch)?;
             if std::fs::read_to_string(&path).is_ok_and(|now| now == body) {
                 return Ok(false);
@@ -7495,6 +7537,101 @@ mod tests {
             signed_in();
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A shared file in the place of Codex's or Muse's sign-in or its lock (in
+    /// any letters, by any path that leads there; on Windows, with dots or
+    /// spaces after a name too) is never written: refused before a sign-in and
+    /// before a run with nothing written, and left out, the harness's others
+    /// written, when settings arrive. One in a folder is written as ever.
+    #[test]
+    fn a_shared_file_in_the_sign_ins_place_is_never_written() {
+        for (harness, folder, sign_in, lock) in [("codex", "", "auth.json", "auth.lock"), ("codex-security", "", "auth.json", "auth.lock"), ("muse", "xdg/config/muse/", "auth.json", ".auth.json.lock")] {
+            let dir = scratch(&format!("{harness}-shared-file-place"));
+            let (paths, settings, shipped) = if harness == "muse" { muse_settings(&dir) } else { codex_settings(&dir, harness) };
+            prepare_home(&shipped, &paths).unwrap();
+            let home = paths.harness_home(harness).unwrap();
+            let at = home.join(folder);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join(sign_in), "signed in").unwrap();
+            // Its account's mode home, with its links to the shared sign-in.
+            prepare_mode_home(&settings, &shipped, RunAuth::Account, &paths).unwrap();
+            let with = |named: &[&str]| {
+                let mut table = shipped.clone();
+                table.files.extend(named.iter().map(|path| SettingsFile { path: (*path).to_owned(), body: "shared\n".into() }));
+                Settings { harnesses: vec![table], ..settings.clone() }
+            };
+            let signed_in = |path: &str| {
+                assert_eq!(std::fs::read_to_string(at.join(sign_in)).unwrap(), "signed in", "{harness} {path:?}");
+                assert!(!at.join(lock).exists(), "{harness} {path:?}");
+            };
+            let listed = || (names_in(&home).unwrap(), names_in(&at).unwrap());
+
+            let before = listed();
+            let places = [
+                format!("{{home}}/{folder}{sign_in}"),
+                format!("{{home}}/{folder}{lock}"),
+                format!("{{home}}/{}", format!("{folder}{sign_in}").to_uppercase()),
+                format!("{{home}}/{folder}{}", lock.to_uppercase()),
+                format!("{{home}}/{folder}{}", sign_in.replace('s', "ſ")),
+                format!(" {{home}}/.//{folder}./{sign_in}\n"),
+                format!("{{data}}/homes/{harness}/{folder}{sign_in}"),
+                format!("{{home}}/{MODE_HOMES}/account/{folder}{sign_in}"),
+                format!("{{home}}/{MODE_HOMES}/api/{folder}{lock}"),
+            ];
+            for path in &places {
+                // One of its own before it: not written either.
+                let settings = with(&["{home}/before.json", path]);
+                for why in [write_account_files(&settings, harness, &paths), write_files(&settings, Some((harness, RunAuth::Account)), &paths), write_files(&settings, Some((harness, RunAuth::Api)), &paths)] {
+                    let why = why.unwrap_err();
+                    assert!(why.contains(path.trim()) && why.contains("never written as its sign-in"), "{harness} {path:?}: {why}");
+                    assert_eq!(listed(), before, "{harness} {path:?}: nothing written");
+                    signed_in(path);
+                }
+            }
+            for path in &places {
+                write_files(&with(&[path, "{home}/after.json"]), None, &paths).unwrap();
+                signed_in(path);
+                assert_eq!(std::fs::read_to_string(home.join("after.json")).unwrap(), "shared\n", "{harness} {path:?}");
+                std::fs::remove_file(home.join("after.json")).unwrap();
+            }
+
+            // Dots and spaces after a name: the sign-in's on Windows, another
+            // file's elsewhere.
+            for name in [format!("{sign_in}."), format!("{}. .", sign_in.to_uppercase()), format!("{lock} .")] {
+                let path = format!("{{home}}/{folder}{name}");
+                let to = at.join(&name);
+                assert!(sign_in_place(&shipped, &home, &to, true) && !sign_in_place(&shipped, &home, &to, false), "{harness} {name:?}");
+                assert_eq!(write_account_files(&with(&[&path]), harness, &paths).is_err(), cfg!(windows), "{harness} {name:?}");
+                signed_in(&path);
+            }
+
+            // Any other, in a folder too, and by the sign-in's name there.
+            let others = [format!("{folder}theme.json"), format!("{folder}nested/deeper/theme.json"), format!("{folder}nested/{sign_in}")];
+            let named: Vec<String> = others.iter().map(|rel| format!("{{home}}/{rel}")).collect();
+            let settings = with(&named.iter().map(String::as_str).collect::<Vec<_>>());
+            for only in [None, Some((harness, RunAuth::Account)), Some((harness, RunAuth::Api))] {
+                write_files(&settings, only, &paths).unwrap();
+                for rel in &others {
+                    assert_eq!(std::fs::read_to_string(home.join(rel)).unwrap(), "shared\n", "{harness} {rel}: {only:?}");
+                    std::fs::remove_file(home.join(rel)).unwrap();
+                }
+                signed_in("others");
+            }
+            write_account_files(&settings, harness, &paths).unwrap();
+            for rel in &others {
+                assert_eq!(std::fs::read_to_string(home.join(rel)).unwrap(), "shared\n", "{harness} {rel}: before a sign-in");
+            }
+            signed_in("others");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        // Another harness's file by such a name is its own.
+        let dir = scratch("other-shared-file-place");
+        let paths = paths(&dir);
+        let other = shipped().into_iter().find(|table| table.harness == "claude-code").unwrap();
+        let home = paths.harness_home("claude-code").unwrap();
+        assert!(!sign_in_place(&other, &home, &home.join("auth.json"), true));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// B126-FU2 (B126 M4): a Muse table with no account still has its
