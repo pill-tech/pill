@@ -65,7 +65,10 @@ mod logins;
 /// password that ends in a closing tag cut short (`…</p></abc`) or in labels
 /// joined by more marks than one (`ok/#&+|no=`); and a tag with attributes
 /// kept after one, whatever its name (`…</p><my-row id="x">`).
-pub(crate) const RULES_VERSION: u32 = 7;
+/// Version 8: what a label gives in quotes that were taken for the end of a
+/// value before it (`"…?key=", session = "…"`), also where quotes in that one
+/// never close (`'…?key: db_pass="; pw='; password="…"`).
+pub(crate) const RULES_VERSION: u32 = 8;
 
 /// What the rules are now, for whoever keeps redacted text and redacts it
 /// again once they change: [`RULES_VERSION`] and [`fingerprint`]. Memory's
@@ -654,14 +657,33 @@ const QUOTED_MOST: usize = 256;
 /// [`PRIVATE_KEY`]).
 const REDACTED: &str = "[redacted";
 
+/// Whether a quote may open a value by what is right after it, and not only
+/// close one: no space, and nothing that goes on after a value in quotes.
+fn opens(next: Option<&u8>) -> bool {
+    next.is_some_and(|b| !b.is_ascii_whitespace() && !b",;.:)]}>+".contains(b))
+}
+
 fn assignments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
+    // Where the last value ends that it read: a label in it is read no more.
+    let mut past = 0usize;
+    // Where the last one in quotes does.
+    let mut closed = 0usize;
     let mut at = 0usize;
     // Where the quotes end that it reads on in, past a mark at their start:
     // the single and the double ones, since either may hold the other.
     let mut shut = [usize::MAX; 2];
     let bytes = text.as_bytes();
+    // Puts a mark for what is from `from` to `to`, or lets the last one stand
+    // for it as well where that goes as far.
+    let hide = |out: &mut String, last: &mut usize, from: usize, to: usize| {
+        if from >= *last {
+            out.push_str(&text[*last..from]);
+            out.push_str(VALUE);
+        }
+        *last = to.max(*last);
+    };
     while at < bytes.len() {
         let c = bytes[at] as char;
         if !name_char(c) || (at > 0 && name_char(bytes[at - 1] as char)) {
@@ -692,8 +714,9 @@ fn assignments(text: &str) -> String {
         while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
             p += 1;
         }
-        // Within a value redacted already: only what is given past it is left.
-        if p < last {
+        // Within a value redacted already: only what is given past it is left,
+        // and past one in quotes, only right at their end.
+        if p < past || (at < closed && p != closed) {
             at = end;
             continue;
         }
@@ -705,13 +728,26 @@ fn assignments(text: &str) -> String {
             continue;
         }
         // A quoted value: to its closing quote on the same line, or to the
-        // end of the quotes it is in. Theirs opens nothing (`…?key=" + key`).
-        if p < bytes.len() && !shut.contains(&p) && matches!(bytes[p], b'"' | b'\'') {
+        // end of the quotes it is in. Theirs opens nothing (`…?key=" + key`),
+        // unless what may be a value is right after it.
+        if p < bytes.len() && (!shut.contains(&p) || opens(bytes.get(p + 1))) && matches!(bytes[p], b'"' | b'\'') {
             let quote = bytes[p];
             let from = p + 1;
-            let line_end = text[from..].find('\n').map_or(text.len(), |n| from + n);
-            let limit = line_end.min(from + QUOTED_MOST);
-            if let Some(close) = (from..limit).find(|n| bytes[*n] == quote || shut.contains(n)) {
+            let limit = text.len().min(from + QUOTED_MOST);
+            let ends = (from..limit).find(|n| bytes[*n] == b'\n' || bytes[*n] == quote || shut.contains(n));
+            let close = ends.filter(|n| bytes[*n] != b'\n');
+            // The quote that closed the last value, or those around a mark, may
+            // open this one instead, where the one before it was an end
+            // (`"…?key=", session = "…"`). What it would hold goes too, and is
+            // read on in as where it opens nothing: this only ever hides more.
+            if p == closed || shut.contains(&p) {
+                if let Some(close) = close.filter(|close| *close > from && !text[from..].starts_with(REDACTED)) {
+                    hide(&mut out, &mut last, from, close);
+                }
+                at = from;
+                continue;
+            }
+            if let Some(close) = close {
                 // Redacted already, or its start is: the next label may be in
                 // the same quotes (`"[redacted token]; session=…"`).
                 if text[from..close].starts_with(REDACTED) {
@@ -720,11 +756,11 @@ fn assignments(text: &str) -> String {
                     continue;
                 }
                 if close > from {
-                    out.push_str(&text[last..from]);
-                    out.push_str(VALUE);
-                    last = close;
+                    hide(&mut out, &mut last, from, close);
+                    (past, closed) = (close, close);
                 }
-                at = close + 1;
+                // For a label at its very end.
+                at = from;
                 continue;
             }
         }
@@ -742,9 +778,8 @@ fn assignments(text: &str) -> String {
         // Nor what closes around the name: `**_Password:_** …`.
         let closes = !spaced && bytes.get(p).is_some_and(u8::is_ascii_whitespace) && logins::closes_label(value);
         if value.chars().count() >= 3 && !words && !closes && !variable(value) {
-            out.push_str(&text[last..value_start]);
-            out.push_str(VALUE);
-            last = value_start + value.len();
+            past = value_start + value.len();
+            hide(&mut out, &mut last, value_start, past);
         }
         // The value may end in the next label (`Token: …</td><td>Secret: …`,
         // `token: cfg.secret = …`): what that one gives is read as well. Never
@@ -901,7 +936,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (7, "36016a8b7acf147299b21984be205382398fca7d9329fc07e188c0ac0a9fbf9f");
+        const MADE_AT: (u32, &str) = (8, "be16670aa1f7bac39bea26786f7ea38400a400516e32ff9400c6b3e674b882fd");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1463,6 +1498,93 @@ mod tests {
                 assert_eq!(secrets(&out), out);
             }
         }
+    }
+
+    /// So does one in quotes that were taken for the end of a value before it,
+    /// where a label at the end of other quotes is given nothing, or quotes in
+    /// them never close.
+    #[test]
+    fn a_secret_in_quotes_taken_for_an_end_goes_too() {
+        for (text, out) in [
+            // A label at the end of a value's quotes, with a mark before it.
+            (r#"note = "[redacted token]?secret: [redacted]?key=", session = "Heron-4417x""#, r#"note = "[redacted token]?secret: [redacted]?key="[redacted]"[redacted]""#),
+            (r#"note = '[redacted token]?secret: [redacted]?key=', session = 'Heron-4417x'"#, r#"note = '[redacted token]?secret: [redacted]?key='[redacted]'[redacted]'"#),
+            (r#"note="see?key=", session="Heron-4417x", kept"#, r#"note="see?key="[redacted]"[redacted]", kept"#),
+            // And what comes after it is read as it was.
+            (r#"note="see?key=", session="Heron-4417x"; token="Plover-88z""#, r#"note="see?key="[redacted]"[redacted]"; token="[redacted]""#),
+            // Quotes in a value that never close.
+            (r#"key = 'see?api_key: db_pass="; pw='; password="see"; secret='Heron-4417x')"#, r#"key = '[redacted]'[redacted]')"#),
+            (r#"key = "see?api_key: db_pass='; pw="; password='see'; secret="Heron-4417x")"#, r#"key = "[redacted]"[redacted]")"#),
+            // The same after a mark.
+            (r#"x: 'session = key="[redacted]', key = "Heron-4417x""#, r#"x: 'session = [redacted]"[redacted]', key = "[redacted]""#),
+            // Whatever it starts with.
+            (r#"x: 'session = key="[redacted]', session = "!Heron-4417x""#, r#"x: 'session = [redacted]"[redacted]', session = "[redacted]""#),
+            (r#"x: 'session = key="[redacted]', session = "$2b$10$Heron4417x""#, r#"x: 'session = [redacted]"[redacted]', session = "[redacted]""#),
+            (r#"x: 'session = key="[redacted]', session = "_Heron-4417x""#, r#"x: 'session = [redacted]"[redacted]', session = "[redacted]""#),
+            (r#"x: 'session = key="[redacted]', session = "éHeron-4417x""#, r#"x: 'session = [redacted]"[redacted]', session = "[redacted]""#),
+        ] {
+            assert_eq!(secrets(text), out, "{text}");
+            assert_eq!(secrets(out), out, "once more: {text}");
+        }
+        // No characters of a password that runs into a label are kept with it.
+        let out = secrets(r#"key = 'see?api_key: db_pass="; pw='; Heron4417password="see""#).into_owned();
+        assert!(!out.contains("Heron"), "{out}");
+        // Where a value ends in a label, what is set apart from it goes at most
+        // to the next quote; a password's and the rest stay as they were.
+        for (text, out) in [
+            (r#"token="see?key="; note="kept""#, r#"token="[redacted]"[redacted]"kept""#),
+            (r#"password="my session="; note="kept""#, r#"password="[redacted]"; note="kept""#),
+            (r#"fetch(token="[redacted token]?key=" + key, note="kept")"#, r#"fetch(token="[redacted token]?key=" + key, note="kept")"#),
+            (r#"password = self.password="it's two words"; note='kept'"#, r#"password = [redacted]"; note='kept'"#),
+        ] {
+            assert_eq!(secrets(text), out, "{text}");
+        }
+    }
+
+    /// A password in quotes that hold the other kind goes up to its own closing
+    /// quote, where it ends in a label or in characters of more bytes than one,
+    /// and so does the one after it.
+    #[test]
+    fn a_password_with_the_other_quotes_in_it_goes_whole() {
+        for (text, out) in [
+            // Characters of more bytes than one, right before the mark.
+            (r#"x=' password="a'é=""#, r#"x=' password="[redacted]""#),
+            (r#"it's password="abc'—=""#, r#"it's password="[redacted]""#),
+            (r#"l'url password="d'été:" ok"#, r#"l'url password="[redacted]" ok"#),
+            (r#"it's password="用户's密码:" ok"#, r#"it's password="[redacted]" ok"#),
+            // And right before a label at the end.
+            (r#"don't send password="x'—key=" now"#, r#"don't send password="[redacted]" now"#),
+            (r#"it's password="abc'…key=""#, r#"it's password="[redacted]""#),
+            (r#"it's password="abc'日key=""#, r#"it's password="[redacted]""#),
+            // Each in its own quotes, all of them closed.
+            (r#"token="db_pass='"; secret="db_pass='; Kestrel77x""#, r#"token="[redacted]""#),
+            (r#"key="pw='"; password="secret='; Kestrel77x""#, r#"key="[redacted]""#),
+            (r#"key="pw='"; password="password='; Kestrel77x""#, r#"key="[redacted]""#),
+            (r#"token="db_pass='"; secret="foo: '!Kestrel77x""#, r#"token="[redacted]""#),
+            (r#"token="db_pass='"; secret="https:'//Kestrel77x""#, r#"token="[redacted]""#),
+            (r#"token='db_pass="'; secret='foo=" Kestrel77x'"#, r#"token='[redacted]'"#),
+            (r#"token="db_pass='"; note="x"; secret="pw='; Kestrel77x""#, r#"token="[redacted]""#),
+            (r#"key: 'api_key: db_pass="; pw='; session = db_pass="; Kestrel77x, msg: '[redacted]'"#, r#"key: '[redacted]'[redacted]'"#),
+        ] {
+            assert_eq!(secrets(text), out, "{text}");
+            assert_eq!(secrets(out), out, "once more: {text}");
+        }
+    }
+
+    /// A quoted value is looked for to its closing quote on its own line, and
+    /// no further than [`QUOTED_MOST`] bytes, so a long line is read once.
+    #[test]
+    fn a_quoted_value_is_read_to_its_quote_or_the_most() {
+        let fits = "a b".repeat(85);
+        assert_eq!(fits.len(), QUOTED_MOST - 1);
+        assert_eq!(assignments(&format!("token=\"{fits}\"")), format!("token=\"{VALUE}\""));
+        for beyond in [format!("{fits}c"), format!("{fits}é"), format!("{fits}\n"), "a\nb".to_owned(), "日本 ".repeat(90)] {
+            let text = format!("token=\"{beyond}\"");
+            assert_eq!(assignments(&text), text);
+        }
+        // Labels in no closed quotes, all on one line.
+        let long = "é key=\"日".repeat(40_000);
+        assert!(assignments(&long).len() <= long.len() + VALUE.len() * 40_000);
     }
 
     /// So does what a chain of fields is set to, short or a placeholder in
@@ -2373,7 +2495,7 @@ mod tests {
     /// here to hold the ones above to the very same words: what version 7
     /// reads on after is changed in both.
     mod as_it_was {
-        use super::super::{gitlab_body, name_char, prose, random_body, token_char, LONG_NAMES, QUOTED_MOST, REDACTED, SHORT_NAMES, TOKEN, TOKEN_PREFIXES, VALUE};
+        use super::super::{gitlab_body, name_char, opens, prose, random_body, token_char, LONG_NAMES, QUOTED_MOST, REDACTED, SHORT_NAMES, TOKEN, TOKEN_PREFIXES, VALUE};
 
         fn is_token(run: &str) -> bool {
             for (prefix, least) in TOKEN_PREFIXES {
@@ -2466,9 +2588,18 @@ mod tests {
         pub(super) fn assignments(text: &str) -> String {
             let mut out = String::with_capacity(text.len());
             let mut last = 0usize;
+            let mut past = 0usize;
+            let mut closed = 0usize;
             let mut at = 0usize;
             let mut shut = [usize::MAX; 2];
             let bytes = text.as_bytes();
+            let hide = |out: &mut String, last: &mut usize, from: usize, to: usize| {
+                if from >= *last {
+                    out.push_str(&text[*last..from]);
+                    out.push_str(VALUE);
+                }
+                *last = to.max(*last);
+            };
             while at < bytes.len() {
                 let c = bytes[at] as char;
                 if !name_char(c) || (at > 0 && name_char(bytes[at - 1] as char)) {
@@ -2499,7 +2630,7 @@ mod tests {
                 while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
                     p += 1;
                 }
-                if p < last {
+                if p < past || (at < closed && p != closed) {
                     at = end;
                     continue;
                 }
@@ -2508,23 +2639,30 @@ mod tests {
                     continue;
                 }
                 // A quoted value: to its closing quote on the same line.
-                if p < bytes.len() && !shut.contains(&p) && matches!(bytes[p], b'"' | b'\'') {
+                if p < bytes.len() && (!shut.contains(&p) || opens(bytes.get(p + 1))) && matches!(bytes[p], b'"' | b'\'') {
                     let quote = bytes[p];
                     let from = p + 1;
-                    let line_end = text[from..].find('\n').map_or(text.len(), |n| from + n);
-                    let limit = line_end.min(from + QUOTED_MOST);
-                    if let Some(close) = (from..limit).find(|n| bytes[*n] == quote || shut.contains(n)) {
+                    let limit = text.len().min(from + QUOTED_MOST);
+                    let ends = (from..limit).find(|n| bytes[*n] == b'\n' || bytes[*n] == quote || shut.contains(n));
+                    let close = ends.filter(|n| bytes[*n] != b'\n');
+                    if p == closed || shut.contains(&p) {
+                        if let Some(close) = close.filter(|close| *close > from && !text[from..].starts_with(REDACTED)) {
+                            hide(&mut out, &mut last, from, close);
+                        }
+                        at = from;
+                        continue;
+                    }
+                    if let Some(close) = close {
                         if text[from..close].starts_with(REDACTED) {
                             shut[usize::from(quote == b'"')] = close;
                             at = from + REDACTED.len();
                             continue;
                         }
                         if close > from {
-                            out.push_str(&text[last..from]);
-                            out.push_str(VALUE);
-                            last = close;
+                            hide(&mut out, &mut last, from, close);
+                            (past, closed) = (close, close);
                         }
-                        at = close + 1;
+                        at = from;
                         continue;
                     }
                 }
@@ -2540,9 +2678,8 @@ mod tests {
                 // a password's or a key's (`password: changeme`).
                 let words = !long && colon && spaced && prose(value);
                 if value.chars().count() >= 3 && !words {
-                    out.push_str(&text[last..value_start]);
-                    out.push_str(VALUE);
-                    last = value_start + value.len();
+                    past = value_start + value.len();
+                    hide(&mut out, &mut last, value_start, past);
                 }
                 at = if words && value.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { value_start };
             }
