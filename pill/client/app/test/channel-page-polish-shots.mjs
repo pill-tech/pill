@@ -5,7 +5,9 @@
 //   - the chevron and the arrow of a link on (Plugin, Provider) end where the rows do, its fill and ring unclipped, and so do
 //     the chevrons of Access's rows;
 //   - New senders says its whole choice;
-//   - a plugin's page and Shared links say their names once too, in the bar where the page stands on its own;
+//   - a plugin's page, Shared links, Attach a plugin and Create a plugin say their names once too, in the bar where the page
+//     stands on its own, with no line between it and what follows;
+//   - Shared links' list starts where "Public pill.link shares" does, and its Revoke ends where that row's switch does;
 //   - a name short enough stands on one row with the model and Pre-approve; a long one is never under half the bar.
 // What it reads is in notes.json, and anything wrong fails it. `--record` reads and never fails: the page before.
 // `--dist <folder>`: that build, not dist/.
@@ -17,6 +19,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
+import { cards } from "./cards-fixture.mjs";
 import { cmd } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
@@ -41,6 +44,8 @@ const CHANNELS = [
   { key: "short", name: "Front desk", oneRow: true },
   { key: "long", name: "Customer support for the Lisbon and Porto offices, nights and weekends" },
 ];
+/** The stand-in cards Shared links lists: public, of no project, still open. */
+const OPEN = cards().filter(({ card }) => card.visibility === "public_link" && !card.project && card.status === "active").length;
 const notes = [];
 const screens = [];
 
@@ -98,6 +103,19 @@ const PAGE = `(() => {
   };
 })()`;
 
+const EDGES = `(() => {
+  const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect(); };
+  const r1 = (n) => Math.round(n * 10) / 10, page = document.querySelector('.asx .adp'), all = (s) => [...page.querySelectorAll(s)];
+  const over = page.querySelector('.u-switch').closest('.lnr'), name = document.createTreeWalker(over.querySelector('.lnk'), NodeFilter.SHOW_TEXT).nextNode();
+  const from = words(name).left, to = over.querySelector('.u-switch').getBoundingClientRect().right;
+  return {
+    rows: all('.shl-r').length, from: r1(from), to: r1(to),
+    starts: all('.shl-h h4, .shl-empty, .shl-t').map((e) => r1(words(e).left - from)),
+    ends: all('.shl-r .iac-card-b.bad span').map((e) => r1(words(e).right - to)),
+    wide: page.scrollWidth > page.clientWidth,
+  };
+})()`;
+
 const app = await openApp({ width: 1440, height: 900, hover: true, plugins: true, ...(dist ? { dist } : {}) });
 try {
   CHANNELS.forEach((c, n) => cmd(app.hub, "channel.add", { name: c.name, plugin: "dev.pill.sendblue", settings: { base_url: "http://127.0.0.1:9" }, secrets: [{ name: "api_key_id", value: `demo-key-id-${n}` }, { name: "api_secret", value: `demo-secret-key-${n}` }], assistant: false }));
@@ -118,10 +136,20 @@ try {
       const wrong = (what) => notes.push(`${where}, ${what}`);
       // A page with no state in its head says its name once: in the bar where it stands on its own, else in its heading.
       const named = async (what, name) => {
-        const got = await app.run(`(() => { const h = document.querySelector('.asx .adp .adh.lnh h2'); return { bar: document.querySelector('.asx .amh .amt').textContent.trim(), heading: h.textContent.trim(), seen: h.getBoundingClientRect().width > 2 }; })()`);
+        const got = await app.run(`(() => { const h = document.querySelector('.asx .adp .adh.lnh h2'); return { bar: document.querySelector('.asx .amh .amt').textContent.trim(), heading: h.textContent.trim(), seen: h.getBoundingClientRect().width > 2, line: parseFloat(getComputedStyle(h.closest('.adh').nextElementSibling).borderTopWidth) }; })()`);
         console.log(`NAMED ${where} ${what} ${J(got)}`);
         const own = d.name !== "desktop";
         if (got.heading !== name || got.seen === own || got.bar !== (own ? name : "Assistant")) wrong(`${what}: its name (${J(got)})`);
+        if (own && got.line) wrong(`${what}: a line right under the bar`);
+      };
+      // Shared links' own edges: its words against the switch's row over them, each read where it is drawn, not its box.
+      const edges = async (what, rows) => {
+        const got = await app.run(EDGES);
+        console.log(`EDGES ${where} ${what} ${J(got)}`);
+        if (got.rows !== rows) wrong(`${what}: ${got.rows} rows, not ${rows}`);
+        if (got.starts.length !== 1 + (rows || 1) || got.starts.some((n) => Math.abs(n) > 0.5)) wrong(`${what}: starts ${J(got.starts)}px from "Public pill.link shares"`);
+        if (got.ends.length !== rows || got.ends.some((n) => Math.abs(n) > 0.5)) wrong(`${what}: Revoke ends ${J(got.ends)}px from the switch`);
+        if (got.wide) wrong(`${what}: wider than its pane`);
       };
       try {
         await app.send("Page.navigate", { url: "about:blank" });
@@ -190,8 +218,23 @@ try {
         await app.until(`!!document.querySelector('.asx .adp .shl') && !!document.querySelector('.asx .adp .adh.lnh h2')`, 15_000);
         await settle();
         await named("Shared links", "Shared links");
+        await edges("Shared links", 0);
         await shot(`sharing-${where}`);
+        // And with links open: every public card of the stand-ins that is still live and of no project.
+        await app.run(`(__pill.inApp.cards(${J({ cards: cards() })}), true)`);
+        await app.until(`!!document.querySelector('.asx .adp .shl-r')`, 15_000);
+        await settle();
+        await edges("Shared links with links", OPEN);
+        await shot(`sharing-links-${where}`);
         await app.run(`(__pill.inApp.cards(null), true)`);
+        // The two ways to a new plugin: the same head again.
+        for (const [sel, name] of [["attach", "Attach a plugin"], ["create", "Create a plugin with an agent"]]) {
+          await app.run(`(__pill.go({ project: null, screen: { kind: 'assistant', tab: 'lines', sel: ${J(`plugins/${sel}`)} } }), true)`);
+          await app.until(`document.querySelector('.asx .adp .adh.lnh h2')?.textContent.trim() === ${J(name)}`, 15_000);
+          await settle();
+          await named(name, name);
+          await shot(`${sel}-${where}`);
+        }
       } catch (e) {
         wrong(String(e?.stack ?? e).slice(0, 1200));
         await shot(`error-${where}`).catch(() => {});

@@ -71,6 +71,10 @@ test("1b. every page with that head is named by the bar, which alone says it on 
   assert.ok(sharing > 0, "Shared links has its own name");
   assert.ok(sharing < shown.indexOf("linesTarget("), "before its address is read as a routine's");
   for (const kind of ["channel", "plugin", "attach", "create", "routine"]) assert.ok(shown.includes(`it.kind === "${kind}"`), kind);
+  // With no state in it that head has no height there: no line of the first section's under the bar, a phone's as a tablet's.
+  assert.match(rule(css(), ".asx.astk.adet .adp .adh.lnh:not(:has(>.lnhs))+.ads"), /^border-top:0$/);
+  // Shared links' list stands on the page's own edges, as the rows over it do: no inset of its own.
+  assert.doesNotMatch(source("design/cards.css"), /\.ln-shl\b/);
 });
 
 test("2. a kit control on the list's and the page's panel steps off the panel, and off the ground on a phone", () => {

@@ -999,9 +999,6 @@ html[data-mode="paper"]:not([data-ground="ink"]) .iac-frame iframe {
 .pj-shl {
   margin-top: 4px;
 }
-.ln-shl {
-  padding: 0 2px;
-}
 
 /* The ledger in a project's settings on the desktop (Option B, lineless): no rule between rows; the pointer's soft
    rounded fill under a row instead, as the page's own rows have (`settings-lineless.css`, `.pjr::before`). */

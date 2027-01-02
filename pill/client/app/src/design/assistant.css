@@ -517,8 +517,8 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.astk.adet .adp .adh.lnh h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .asx.astk.adet .adp .adh.lnh{padding:0;min-height:0}
 .asx.astk.adet .adp .adh.lnh .apic{display:none}
-/* With no state to show, such a head has no height: on a tablet what follows starts the panel, with no line over it. */
-.asx.astk:not(.aphn).adet .adp .adh.lnh:not(:has(>.lnhs))+.ads{border-top:0}
+/* With no state to show, such a head has no height: what follows starts the page, right under its bar, with no line over it. */
+.asx.astk.adet .adp .adh.lnh:not(:has(>.lnhs))+.ads{border-top:0}
 .amh .amt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ---------------------------------------------------------------- Channels and routines: the list's ways on */
