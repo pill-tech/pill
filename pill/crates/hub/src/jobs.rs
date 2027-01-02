@@ -1427,6 +1427,10 @@ struct Inner {
     /// in line ([`crate::placement::Scheduler::run_next`]). Let go with its
     /// stop.
     run_next: HashSet<JobId>,
+    /// Of `run_next`, those that have not said so yet
+    /// ([`Jobs::say_run_next`]): in neither line then, they say it as they
+    /// join one, from how they stand there. Let go with their stop.
+    run_next_unsaid: HashSet<JobId>,
     /// The scheduler's ticket each sandbox job waits under while it waits
     /// for a provider ([`Jobs::wait_for_provider`]).
     tickets: HashMap<JobId, u64>,
@@ -2063,12 +2067,27 @@ impl SpoolGate {
         }
     }
 
-    /// What keeps the job waiting as `seq` from a provider
+    /// What keeps the job waiting as `seq` from a provider: its thread's
+    /// share, its jobs that hold a turn here counted
+    /// ([`SpoolTier::ThreadFull`]), else what the scheduler says
     /// ([`crate::placement::Scheduler::held_up_by`]). None: it waits for its
     /// turn alone, or in no line that knows where it goes.
     fn held_up_by(&self, seq: u64) -> Option<String> {
-        let ask = self.line().waiting.iter().find(|w| w.seq == seq)?.place.as_ref()?.ask.clone();
-        self.scheduler.as_ref()?.held_up_by(&ask)
+        let scheduler = self.scheduler.as_ref()?;
+        let ask = {
+            let line = self.line();
+            let waiter = line.waiting.iter().find(|w| w.seq == seq)?;
+            let ask = waiter.place.as_ref()?.ask.clone();
+            let look = self.look(waiter, &line);
+            let uploading = Self::on_their_way(&line, waiter, &look);
+            // None on their way: the scheduler says it, all of them running.
+            if let Some(thread) = ask.thread.as_ref().filter(|_| uploading > 0 && Self::tier(&line, waiter, Some(&look), &HashSet::new()) == SpoolTier::ThreadFull) {
+                let n = scheduler.thread_running(thread) + uploading;
+                return Some(format!("this thread already has {n} job{} running or uploading", if n == 1 { "" } else { "s" }));
+            }
+            ask
+        };
+        scheduler.held_up_by(&ask)
     }
 
     /// How many wait ahead of the job waiting as `seq`
@@ -2174,13 +2193,17 @@ impl SpoolGate {
     /// one, for one that would wait. So a thread's waiting jobs never hold
     /// more turns than it may run.
     fn over_share(line: &SpoolLine, waiter: &SpoolWaiter, look: &SpoolLook) -> bool {
-        let Some(left) = look.thread_left else { return false };
+        look.thread_left.is_some_and(|left| Self::on_their_way(line, waiter, look) >= left)
+    }
+
+    /// The turns a waiting job's thread holds that count against it
+    /// ([`SpoolGate::over_share`]).
+    fn on_their_way(line: &SpoolLine, waiter: &SpoolWaiter, look: &SpoolLook) -> usize {
         let turns = waiter.place.as_ref().and_then(|p| line.by_thread.get(p.ask.thread.as_ref()?)).copied().unwrap_or_default();
-        let on_their_way = match look.probe {
+        match look.probe {
             Some(crate::placement::Probe::Now(_)) => turns.bound,
             _ => turns.bound + turns.waited,
-        };
-        on_their_way >= left
+        }
     }
 
     /// The providers with jobs after them that a job pinned there and
@@ -7412,27 +7435,35 @@ impl Jobs {
     }
 
     /// Whether a sandbox job runs with the high priority it asks for: one
-    /// the member started himself, or whose starter was on his word, or a
-    /// project's Hive's. Asked for by any other, it runs as normal and says
-    /// so, rather than fail.
+    /// the member started himself, or a thread did on his word, or a
+    /// project's Hive's. Asked for by any other (a routine, a caller from
+    /// outside, a Sidebar Page), whichever thread it is for, it runs as
+    /// normal and says so, rather than fail.
+    ///
+    /// On his word means a turn that may act on it unasked
+    /// (`reduce::direct::effective_direct_auth`, kept as
+    /// [`Job::directed_by`]): a thread that asks him first, or whose role
+    /// only reads, has no such word, though he wrote to it himself.
     async fn high_priority(&self, row: &Job, asked: &JobSandbox) -> bool {
         if asked.priority != pill_proto::sandbox_jobs::JobPriority::High {
             return false;
         }
         // The hub's local key alone is anyone's on its machine: no word of
-        // the member's.
-        if row.directed_by.is_some() || (matches!(row.by, Some(pill_proto::Actor::Member { .. })) && !row.local_key) {
-            return true;
-        }
-        let starter = match &row.by {
-            Some(pill_proto::Actor::Thread { thread }) => thread.clone(),
-            _ => row.thread.clone(),
+        // the member's, nor the Hive's own where it set off its turn.
+        let may = match &row.by {
+            _ if row.local_key => false,
+            Some(pill_proto::Actor::Member { .. }) => true,
+            Some(pill_proto::Actor::Thread { .. }) if row.directed_by.is_some() => true,
+            Some(pill_proto::Actor::Thread { thread }) => {
+                let starter = thread.clone();
+                self.record.read(move |store| store.find::<Thread>(starter.as_str())?.map_or(Ok(false), |thread| crate::board::is_hive_thread(store, &thread))).await.unwrap_or(false)
+            }
+            _ => false,
         };
-        let hive = self.record.read(move |store| store.find::<Thread>(starter.as_str())?.map_or(Ok(false), |thread| crate::board::is_hive_thread(store, &thread))).await.unwrap_or(false);
-        if !hive {
+        if !may {
             self.printed(&row.id, JobStream::Stderr, PRIORITY_LOWERED_LINE.into());
         }
-        hive
+        may
     }
 
     /// The record took a `queue.run_next` of a sandbox job not started
@@ -7441,32 +7472,59 @@ impl Jobs {
     /// sent, or asking again once its providers were full). False: no
     /// sandbox job of that id runs here.
     pub fn run_next(&self, job: &JobId) -> bool {
-        let (ticket, marked) = {
+        let ticket = {
             let mut inner = self.inner();
             if !inner.stops.contains_key(job) {
                 return false;
             }
-            let marked = inner.run_next.insert(job.clone());
-            (inner.tickets.get(job).copied(), marked)
+            if inner.run_next.insert(job.clone()) {
+                inner.run_next_unsaid.insert(job.clone());
+            }
+            inner.tickets.get(job).copied()
         };
-        let mut line = RUN_NEXT_LINE.to_owned();
         if let Some(setup) = self.sandboxes.get() {
             // Wherever it waits now: the uploads' line, or the scheduler's.
-            // Neither yet: it is put first as it joins one.
-            if let SpoolRunNext::Held(provider, sandbox) = setup.spool.run_next(job) {
-                let name = provider.and_then(|id| setup.scheduler.provider_name(&id));
-                line = run_next_held_line(name.as_deref(), sandbox.as_deref());
-            }
+            // Neither yet: it is put first, and says so, as it joins one.
+            let stands = setup.spool.run_next(job);
+            self.say_run_next_in_uploads(&setup.scheduler, job, stands);
             if let Some(ticket) = ticket {
                 setup.scheduler.run_next(ticket);
+                self.say_run_next_in_line(&setup.scheduler, job, ticket);
             }
         }
-        // Said once: said again (or while its folder is still packed), it
-        // is put first again, the latest said first, with no second line.
-        if marked {
+        true
+    }
+
+    /// Says, as `line`, that a job was said to run next, unless it did
+    /// already: said again, it is put first again (the latest said first)
+    /// with no second line.
+    fn say_run_next(&self, job: &JobId, line: String) {
+        if self.inner().run_next_unsaid.remove(job) {
             self.printed(job, JobStream::Stderr, line);
         }
-        true
+    }
+
+    /// [`Jobs::say_run_next`], by how it stands in the uploads' line. Not in
+    /// that line, it says nothing yet: it may be held once it joins one.
+    fn say_run_next_in_uploads(&self, scheduler: &crate::placement::Scheduler, job: &JobId, stands: SpoolRunNext) {
+        match stands {
+            SpoolRunNext::NotWaiting => {}
+            SpoolRunNext::Admitted | SpoolRunNext::Ranked => self.say_run_next(job, RUN_NEXT_LINE.into()),
+            SpoolRunNext::Held(provider, sandbox) => {
+                let name = provider.and_then(|id| scheduler.provider_name(&id));
+                self.say_run_next(job, run_next_held_line(name.as_deref(), sandbox.as_deref()));
+            }
+        }
+    }
+
+    /// [`Jobs::say_run_next`], by how it stands in the scheduler's line as
+    /// `ticket`, put first there: still waiting for the one provider it
+    /// names, it is held until that one has room.
+    fn say_run_next_in_line(&self, scheduler: &crate::placement::Scheduler, job: &JobId, ticket: u64) {
+        match scheduler.pinned_on(ticket) {
+            Some((provider, sandbox)) => self.say_run_next_in_uploads(scheduler, job, SpoolRunNext::Held(provider, sandbox)),
+            None => self.say_run_next(job, RUN_NEXT_LINE.into()),
+        }
     }
 
     /// The record took a stop of a job that runs: its node is told, or a
@@ -7829,6 +7887,7 @@ impl Jobs {
             let mut inner = self.inner();
             inner.stops.remove(&job);
             inner.run_next.remove(&job);
+            inner.run_next_unsaid.remove(&job);
         }
     }
 
@@ -9714,6 +9773,7 @@ impl Jobs {
         let mut changes = setup.scheduler.changes();
         let mut waiting = setup.scheduler.ask(ask);
         if let Some(grant) = waiting.try_take() {
+            self.say_run_next(&row.id, RUN_NEXT_LINE.into());
             return Ok(grant);
         }
         // Its ticket is known while it waits, so a `queue.run_next` of it
@@ -9728,6 +9788,7 @@ impl Jobs {
         let _ticket = TicketKept { jobs: self, job: &row.id };
         if said_first {
             setup.scheduler.run_next(waiting.ticket());
+            self.say_run_next_in_line(&setup.scheduler, &row.id, waiting.ticket());
         }
         let since = tokio::time::Instant::now();
         if !asking_again {
@@ -10167,7 +10228,10 @@ impl Jobs {
             return Ok(permit);
         }
         if honours_run_next && self.inner().run_next.contains(job) {
-            gate.run_next(job);
+            let stands = gate.run_next(job);
+            if let Some((scheduler, _)) = &placing {
+                self.say_run_next_in_uploads(scheduler, job, stands);
+            }
             if let Ok(permit) = wait.rx.try_recv() {
                 return Ok(permit);
             }
@@ -24400,6 +24464,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 let mut many: Vec<SpoolWait> = (0..6).map(|_| join(1).0).collect();
                 assert_eq!(gate.counts(), (3, 3, 3), "full: {full}");
                 assert_eq!((gate.ahead(many[3].seq), gate.ahead(many[5].seq)), (0, 2), "behind its own alone");
+                // Before any of the three asks for its provider.
+                assert_eq!(gate.held_up_by(many[3].seq).as_deref(), Some("this thread already has 3 jobs running or uploading"), "full: {full}");
                 let (mut other, ahead) = join(2);
                 assert_eq!(ahead, 0);
                 assert!(other.rx.try_recv().is_ok(), "another thread's, at once (full: {full})");
@@ -24411,12 +24477,19 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 assert!(gate.line().by_thread.is_empty(), "every turn let go");
                 // Three of its own run: no turn for a fourth, and why.
                 if !full {
-                    let running: Vec<crate::placement::Grant> = (0..3).map(|_| scheduler.ask(for_thread(1, ask(true, &[1]))).try_take().expect("A has room")).collect();
+                    let mut running: Vec<crate::placement::Grant> = (0..3).map(|_| scheduler.ask(for_thread(1, ask(true, &[1]))).try_take().expect("A has room")).collect();
                     let (mut next, _) = join(1);
                     assert!(next.rx.try_recv().is_err());
                     assert_eq!(gate.held_up_by(next.seq).as_deref(), Some("this thread already runs 3 jobs at once"));
                     assert!(gate.snapshot().held_on.is_empty(), "it waits on no provider");
-                    drop(running);
+                    // One ends, and the turn it leaves room for is taken: two
+                    // run, one uploads.
+                    drop(running.pop());
+                    gate.admit_if_new(None, None);
+                    let turn = next.rx.try_recv().expect("room for one of its own");
+                    let (mut next, _) = join(1);
+                    assert_eq!(gate.held_up_by(next.seq).as_deref(), Some("this thread already has 3 jobs running or uploading"));
+                    drop((turn, running));
                     gate.admit_if_new(None, None);
                     assert_eq!(next.rx.try_recv().ok().and_then(|turn| turn.bound.clone()), Some(id(1)));
                 }
@@ -24443,19 +24516,63 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let of_worker = Job { thread: worker.clone(), by: by(&worker), ..row.clone() };
         for (what, row) in [
             ("the member's own", row.clone()),
-            ("a worker's on his word", Job { directed_by: directed, ..of_worker.clone() }),
+            ("a worker's on his word", Job { directed_by: directed.clone(), ..of_worker.clone() }),
             ("the Hive's", Job { by: by(&hive), ..row.clone() }),
             ("the Hive's for a worker", Job { by: by(&hive), ..of_worker.clone() }),
+            ("the Hive's, on his word", Job { by: by(&hive), directed_by: directed.clone(), ..row.clone() }),
         ] {
             assert!(jobs.high_priority(&row, &asked).await, "{what}");
         }
         assert!(!all_text(&jobs, &job).contains("priority"), "{}", all_text(&jobs, &job));
-        for (what, row) in [("a worker's", of_worker.clone()), ("a worker's for the Hive", Job { by: by(&worker), ..row.clone() }), ("the local key's alone", Job { local_key: true, by: member, ..of_worker })] {
+        // `row` is for the Hive's own thread: whoever else starts one there
+        // is no Hive.
+        for (what, row) in [
+            ("a worker's", of_worker.clone()),
+            ("a worker's for the Hive", Job { by: by(&worker), ..row.clone() }),
+            ("the local key's alone", Job { local_key: true, by: member.clone(), ..of_worker.clone() }),
+            ("the local key's alone, for the Hive", Job { local_key: true, by: member, ..row.clone() }),
+            ("the Hive's, set off by the local key", Job { local_key: true, by: by(&hive), ..row.clone() }),
+            ("a worker's the local key had a part in", Job { local_key: true, directed_by: directed, ..of_worker }),
+            ("a routine's, for the Hive", Job { by: Some(pill_proto::Actor::Routine { routine: IdGen::new().id(9) }), ..row.clone() }),
+            ("an outside caller's, for the Hive", Job { by: Some(pill_proto::Actor::Outside { name: "CI".into() }), ..row.clone() }),
+            ("a page's, for the Hive", Job { by: Some(pill_proto::Actor::Page { page: IdGen::new().id(9), member: w.owner.clone() }), ..row.clone() }),
+            ("no one's, for the Hive", Job { by: None, ..row.clone() }),
+        ] {
             let said = all_text(&jobs, &job).matches(PRIORITY_LOWERED_LINE).count();
             assert!(!jobs.high_priority(&row, &asked).await, "{what}");
             assert_eq!(all_text(&jobs, &job).matches(PRIORITY_LOWERED_LINE).count(), said + 1, "{what}");
             assert!(!jobs.high_priority(&row, &JobSandbox::default()).await);
             assert_eq!(all_text(&jobs, &job).matches(PRIORITY_LOWERED_LINE).count(), said + 1, "{what}: a normal one says nothing");
+        }
+    }
+
+    /// A job a thread starts on the member's word goes with the high
+    /// priority it asks for whether or not its end wakes the thread; the
+    /// same thread's on its own word does not.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_directed_threads_job_that_wakes_nobody_keeps_its_high_priority() {
+        let mut w = World::new("sandbox-priority-directed").await;
+        let (jobs, _, _) = w.sandboxed().await;
+        let thread = w.thread_on_the_node().await;
+        for directed in [true, false] {
+            if directed {
+                let said: Command = serde_json::from_value(json!({ "name": "thread.send", "args": { "thread": thread, "text": "Run the tests now" } })).unwrap();
+                w.member(said).await;
+                let wanted = Command::HubTurnWanted(pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false });
+                w.record.hub("directed-turn", wanted).await.unwrap();
+            } else {
+                w.record.hub("directed-turn-ended", Command::HubTurnEnded(pill_proto::command::OnThread { thread: thread.clone() })).await.unwrap();
+            }
+            for notify in [true, false] {
+                let command = format!("echo {directed} {notify}");
+                let job = w.job_as(&thread, json!({ "thread": thread, "command": command, "sandbox": { "priority": "high" }, "notify_on_end": notify })).await;
+                let row = w.row(&job).await;
+                assert_eq!((row.by.clone(), row.notify_thread.is_some()), (Some(pill_proto::Actor::Thread { thread: thread.clone() }), notify), "the premise");
+                jobs.inner().jobs.entry(job.clone()).or_default();
+                assert_eq!(jobs.high_priority(&row, row.sandbox.as_ref().unwrap()).await, directed, "on his word: {directed}, wakes: {notify}");
+                assert_eq!(all_text(&jobs, &job).contains(PRIORITY_LOWERED_LINE), !directed);
+            }
         }
     }
 
@@ -24552,6 +24669,60 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         std::fs::remove_file(&gate).unwrap();
         w.answer_until(&jobs, &machine.folder, "the pinned job ended", || !jobs.inner().stops.contains_key(&pinned)).await;
         assert_eq!(w.ended(&pinned).await.state, JobState::Done, "{}", all_text(&jobs, &pinned));
+    }
+
+    /// Said to run next before it joined any line, a job pinned to a full
+    /// provider says nothing until it joins one, then once that it is held:
+    /// in the uploads' line, or the scheduler's when it sends no folder.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pinned_job_said_to_run_next_before_it_joins_says_what_holds_it() {
+        let mut w = World::new("run-next-held-early").await;
+        let (jobs, _, _, machine) = w.two_providers_paced(test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY)).await;
+        std::fs::write(machine.folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        let first = w.provider_id("Primary").await;
+        let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": first, "max_jobs": 1 } })).unwrap();
+        assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        let gate = w.dir.join("run-next-early-gate");
+        std::fs::write(&gate, "").unwrap();
+        let holder = w.sandbox_job(&held_while(&gate), json!({ "provider": first, "upload": false })).await;
+        jobs.start(holder.clone()).await;
+        until_state(&w, &holder, JobState::Running).await;
+        let setup = jobs.sandboxes.get().unwrap();
+        let thread = w.thread_on_the_node().await;
+        let held = "sandbox: marked to run next (held while Primary is full or cooling; first in line once a slot opens)\n";
+        for upload in [true, false] {
+            let job = w.sandbox_job_of(&thread, "true", json!({ "provider": first, "upload": upload })).await;
+            let row = w.row(&job).await;
+            // As it runs, before it joins a line.
+            let (stop, mut stopped) = watch::channel(false);
+            {
+                let mut inner = jobs.inner();
+                inner.jobs.entry(job.clone()).or_default();
+                inner.stops.insert(job.clone(), stop);
+            }
+            assert!(jobs.run_next(&job) && jobs.run_next(&job));
+            assert_eq!(all_text(&jobs, &job), "", "in no line yet, it says nothing (upload: {upload})");
+            let ask = crate::placement::Ask { group: "g".into(), thread: Some(thread.clone()), high_priority: false, run_next: true, candidates: vec![first.clone()], pinned: true, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+            if upload {
+                let place = SpoolPlace { ask, node: w.node.clone() };
+                let turn = jobs.spool_turn(setup, &row, "g", place, &mut stopped);
+                assert!(tokio::time::timeout(Duration::from_millis(200), turn).await.is_err(), "no turn while Primary is full");
+            } else {
+                let mut no_turn = None;
+                let waits = jobs.wait_for_provider(setup, &row, ask, &mut no_turn, &mut stopped);
+                assert!(tokio::time::timeout(Duration::from_millis(200), waits).await.is_err(), "Primary is full");
+            }
+            assert!(jobs.run_next(&job), "said again, it says no more");
+            let text = all_text(&jobs, &job);
+            assert!(text.starts_with(held) && text.matches(held).count() == 1, "upload: {upload}: {text}");
+            assert!(!text.contains(RUN_NEXT_LINE), "upload: {upload}: {text}");
+            let mut inner = jobs.inner();
+            inner.stops.remove(&job);
+            inner.run_next.remove(&job);
+        }
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&holder).await.state, JobState::Done);
     }
 
     /// Jobs sending a folder into a kept sandbox count toward that sandbox

@@ -1971,7 +1971,9 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
     let folder_in = a.sandbox.as_ref().filter(|_| asked_by.is_none()).and_then(|sandbox| folder_landed_in(&thread, sandbox)).map(str::to_owned);
     let folder_out = a.sandbox.as_ref().and_then(|sandbox| folder_sent(&thread, sandbox)).map(|folder| FolderOut { folder: folder.to_owned(), asker: asked_by });
     let notify_on_end = a.notify_on_end.unwrap_or(caller.is_some() || approved.is_some());
-    let notify_thread = notify_on_end.then(|| asker.or(caller).unwrap_or_else(|| thread.id.clone()));
+    // Who would be told of it: whoever started it or asked for it.
+    let starter = asker.or(caller).unwrap_or_else(|| thread.id.clone());
+    let notify_thread = notify_on_end.then(|| starter.clone());
     let place = kept_place(a, &thread);
     // The machine it runs on when that is not the thread's own.
     let node = remote.as_ref().map(|n| n.id.clone());
@@ -1993,20 +1995,25 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
     // The member's word the starting turn acts on, told back with the
     // job's end to the thread its end wakes alone (`notify_thread`: the
     // thread that started it, or asked for it), never one only watching
-    // it; never a routine's run's, nor a job whose end wakes nobody.
+    // it; never a routine's run's. A thread's job whose end wakes nobody
+    // keeps it too, told to none: it is what its high priority goes by
+    // (`hub::jobs`), whoever is woken. One that asks him first, or only
+    // reads, has none to keep ([`super::direct::effective_direct_auth`]).
     // A job a yes started carries what that yes said alone
     // ([`super::direct::of_approved_job`]): the member's word only when he
     // said it himself, never the word of the turn starting it (the Hive's,
     // on his message, or his assistant's yes finished as him).
-    let directed_by = match (&from_routine, &approved, &ctx.actor, &notify_thread) {
-        (Some(_), _, _, _) | (_, _, _, None) => None,
-        (None, Some(ask), _, Some(to)) => super::direct::of_approved_job(ctx, ask, a, to)?,
-        (None, None, Actor::Thread { thread: by }, _) => match ctx.get::<Thread>(by.as_str())? {
+    let directed_by = match (&from_routine, &approved, &ctx.actor) {
+        (Some(_), _, _) => None,
+        (None, Some(ask), _) => super::direct::of_approved_job(ctx, ask, a, &starter)?,
+        (None, None, Actor::Thread { thread: by }) => match ctx.get::<Thread>(by.as_str())? {
             Some(row) => super::direct::effective_direct_auth(ctx, &row)?,
             None => None,
         },
-        (None, None, Actor::Member { member }, _) => match directing {
+        (None, None, Actor::Member { member }) => match directing {
             Some((_, auth)) => Some(auth),
+            // His own (`by` says so), waking nobody: no word to tell back.
+            None if notify_thread.is_none() => None,
             None => super::direct::of_message(&thread, &Actor::Member { member: member.clone() }, ctx.local_key),
         },
         _ => None,

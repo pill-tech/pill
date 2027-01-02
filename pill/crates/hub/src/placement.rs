@@ -1353,6 +1353,20 @@ impl Scheduler {
         self.state().providers.len()
     }
 
+    /// How many jobs `thread` runs now that count toward its share
+    /// ([`Pace::per_thread_max_jobs`]).
+    pub fn thread_running(&self, thread: &ThreadId) -> usize {
+        Self::running_for(&self.state(), thread)
+    }
+
+    /// The provider the job waiting as `ticket` is pinned to, and the kept
+    /// sandbox there it names. None: it names neither, or waits no more.
+    pub fn pinned_on(&self, ticket: u64) -> Option<(Option<SandboxProviderId>, Option<String>)> {
+        let st = self.state();
+        let ask = &st.queue.iter().find(|e| e.ticket == ticket)?.ask;
+        ask.pinned.then(|| (ask.candidates.first().cloned(), ask.existing_sandbox.clone()))
+    }
+
     /// The name of a provider the scheduler knows now.
     pub fn provider_name(&self, id: &SandboxProviderId) -> Option<String> {
         self.state().providers.get(id).map(|known| known.name.clone())
@@ -1953,6 +1967,13 @@ impl Scheduler {
             let ticket = st.next;
             st.next += 1;
             let back = Self::back_for(&mut st, &ask);
+            // Said to run next before it asked: first in line from the first
+            // look on, never after a job that look would give its slot to.
+            if ask.run_next {
+                st.firsts += 1;
+                let said = st.firsts;
+                st.first.insert(ticket, said);
+            }
             st.queue.push(Entry { ticket, ask, tx });
             for provider in &back {
                 Self::note_capacity_freed(&mut st, provider);
@@ -3677,6 +3698,29 @@ mod tests {
         let _running: Vec<Grant> = (0..3).map(|_| s.ask(of(1, ask("p", &[1]))).try_take().unwrap()).collect();
         assert!(matches!(s.probe(&of(1, ask("p", &[9]))), Probe::Never(_)));
         assert!(s.ask(of(1, ask("p", &[9]))).refused().is_some());
+    }
+
+    /// A job said to run next before it asks is first in line from that
+    /// ask's own look on: ahead of one that could start then, came before
+    /// it, and whose group was served longer ago.
+    #[tokio::test]
+    async fn a_job_that_asks_said_to_run_next_goes_before_one_that_could_start_then() {
+        for run_next in [true, false] {
+            let (s, _) = scheduler_paced(&workspace(None, &[limits(1, OverflowPolicy::Never)]), steady());
+            // The marked one's group was served; the other's never was.
+            drop(s.ask(ask("served", &[1])).try_take().expect("room"));
+            // Ready by the next look, and not looked at until then.
+            let soon = Instant::now() + Duration::from_millis(20);
+            let mut normal = s.ask(Ask { not_before: Some(soon), ..ask("fresh", &[1]) });
+            assert!(normal.try_take().is_none(), "the premise: not yet");
+            while Instant::now() <= soon {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut marked = s.ask(Ask { run_next, ..ask("served", &[1]) });
+            assert_eq!((marked.try_take().is_some(), normal.try_take().is_some()), (run_next, !run_next), "said to run next: {run_next}");
+            drop((marked, normal));
+            assert!(s.state().first.is_empty(), "every mark let go with its ticket");
+        }
     }
 
     /// Where a grant went and why, by provider letter.

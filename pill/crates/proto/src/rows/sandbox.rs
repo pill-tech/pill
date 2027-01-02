@@ -429,7 +429,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<RoutineId>,
     /// The member's direct instruction the turn that started it carried:
-    /// told back, with its end, to that thread alone.
+    /// told back, with its end, to the thread that end wakes alone
+    /// ([`Job::notify_thread`]), so to none where it wakes nobody. Kept all
+    /// the same then: it is what lets the job go with high priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directed_by: Option<DirectAuth>,
     /// Its thread is woken once when it ends (`job.start`'s

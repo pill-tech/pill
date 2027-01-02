@@ -845,6 +845,75 @@ fn joined_job_ends_carry_his_word_only_when_each_does() {
     assert_eq!(row(&w, &worker).directed_by, None);
 }
 
+/// A job started on the member's word keeps it whether or not its end
+/// wakes anyone: what the hub gives it for that word (high priority) goes
+/// by who asked, not by who is told. Waking nobody, it hands it to nobody.
+/// A turn with no word of his to act on leaves none on its job either way:
+/// one that asks him first, whose role only reads, or the local key's.
+#[test]
+fn a_directed_threads_job_keeps_his_word_though_its_end_wakes_nobody() {
+    for wakes in [true, false] {
+        let quiet = |thread: &ThreadId| match sandbox_job(thread) {
+            Command::JobStart(job) => Command::JobStart(JobStart { notify_on_end: Some(wakes), ..job }),
+            other => panic!("{other:?}"),
+        };
+        let started = |w: &mut World, thread: &ThreadId| -> Job {
+            let id: JobId = made(&w.ok(World::agent(thread), quiet(thread)));
+            let job = w.store.find::<Job>(id.as_str()).unwrap().unwrap();
+            assert_eq!(job.notify_thread.as_ref(), wakes.then_some(thread), "the premise");
+            job
+        };
+        let mut w = World::new();
+        let (p, _, careful) = careful_worker(&mut w);
+        let worker = w.thread(Some(&p), "Web worker");
+        his_turn(&mut w, &worker, "Run the tests");
+        let job = started(&mut w, &worker);
+        assert_eq!(job.directed_by.as_ref().map(|his| his.depth), Some(0), "wakes: {wakes}");
+        ended(&mut w, &worker);
+        job_ends(&mut w, &job.id);
+        let told: Vec<bool> = row(&w, &worker).queued.iter().filter(|m| !m.job_ended.is_empty()).map(|m| m.directed_by.is_some()).collect();
+        assert_eq!(told, if wakes { vec![true] } else { vec![] }, "his word goes back with the end alone");
+
+        // Its next turn, on no one's word.
+        let other = w.thread(Some(&p), "Print quotes");
+        w.ok(World::agent(&other), send(&other, "And the docs"));
+        w.ok(Actor::Hub, wants(&other));
+        assert_eq!(started(&mut w, &other).directed_by, None, "its own word, wakes: {wakes}");
+
+        // One that asks first, however little: asked, so none is started on
+        // his word.
+        let wary = w.role("Wary", |r| {
+            r.scope = Scope::Project { project: p.clone() };
+            r.asks_first = Some(AsksFirst::Escalated);
+        });
+        let wary = w.thread_in(&p, &wary, "Wary");
+        for thread in [&careful, &wary] {
+            his_turn(&mut w, thread, "Run the tests");
+            assert!(asked(&w.ok(World::agent(thread), quiet(thread))), "wakes: {wakes}");
+            assert!(job_of(&w, thread).is_empty());
+        }
+
+        // One whose role only reads starts a throwaway one, as its own.
+        let reader = w.role("Reader", |r| {
+            r.scope = Scope::Project { project: p.clone() };
+            r.reads_only = true;
+        });
+        let reader = w.thread_in(&p, &reader, "Reader");
+        his_turn(&mut w, &reader, "Run the tests");
+        assert_eq!(started(&mut w, &reader).directed_by, None, "only reads, wakes: {wakes}");
+
+        // The local key's, while a device is paired.
+        let keyed = w.thread(Some(&p), "Keyed");
+        w.ok(w.member(), command("device.pair", serde_json::json!({ "name": "A phone", "public_key": format!("sha256:{}", "5d".repeat(32)) })));
+        let mut sent = w.envelope(w.member(), send(&keyed, "Run the tests"));
+        sent.shown = Shown::LocalKey;
+        w.store.apply(&sent, w.now).unwrap();
+        w.ok(Actor::Hub, wants(&keyed));
+        let job = started(&mut w, &keyed);
+        assert_eq!((job.local_key, job.directed_by), (true, None), "wakes: {wakes}");
+    }
+}
+
 /// A thread on the member's word starts no local job in a thread it does
 /// not answer for: refused as the thread, as on the ask path, never
 /// started as him.
