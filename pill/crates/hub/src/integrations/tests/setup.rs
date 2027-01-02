@@ -1488,20 +1488,40 @@ fn wiped_machine(hub: &crate::Hub, node: &NodeId) -> tokio::sync::mpsc::Receiver
     sent
 }
 
+/// The integration order `out` is, if it is one.
+fn order_in(out: crate::outbox::Out) -> Option<pill_proto::integrations_exec::IntegrationOrder> {
+    let crate::outbox::Out::Frame(text) = out else { return None };
+    match serde_json::from_str(&text) {
+        Ok(pill_proto::wire::HubFrame::Integration(order)) => Some(order),
+        _ => None,
+    }
+}
+
 /// The next integration order it is sent, within `wait`.
 async fn wiped_order(sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>, wait: Duration) -> Option<pill_proto::integrations_exec::IntegrationOrder> {
     tokio::time::timeout(wait, async {
         loop {
-            if let crate::outbox::Out::Frame(text) = sent.recv().await? {
-                if let Ok(pill_proto::wire::HubFrame::Integration(order)) = serde_json::from_str(&text) {
-                    return Some(order);
-                }
+            if let Some(order) = order_in(sent.recv().await?) {
+                return Some(order);
             }
         }
     })
     .await
     .ok()
     .flatten()
+}
+
+/// The next integration order it was sent by now, waiting for none. An order
+/// is queued before its call waits for the answer, so once whatever could send
+/// one is over ([`wipes_over`]), or waits for a wipe ([`waits_for_wipe`]), none
+/// here is none sent.
+fn order_sent(sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>) -> Option<pill_proto::integrations_exec::IntegrationOrder> {
+    std::iter::from_fn(|| sent.try_recv().ok()).find_map(order_in)
+}
+
+/// Until `least` wait for the wipe of `key` under way to be over.
+async fn waits_for_wipe(files: &crate::files::Files, key: &crate::files::ProfileOnNode, least: usize) {
+    tokio::time::timeout(KEEPS_WAIT, files.wipe_waited_for(key, least)).await.unwrap_or_else(|_| panic!("fewer than {least} wait for the wipe of {key:?}"));
 }
 
 fn wiped_answer(hub: &crate::Hub, node: &NodeId, id: String, result: IntegrationResult) {
@@ -1543,7 +1563,8 @@ async fn a_machine_slow_to_wipe_is_waited_for() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         wiped_answer(&hub, &node, order.id, WIPED);
         tokio::time::timeout(LONG, wiping).await.expect("its answer is taken").unwrap();
-        assert!(wiped_order(&mut sent, Duration::from_millis(300)).await.is_none(), "asked once (first use: {first_use})");
+        wipes_over(&hub).await;
+        assert_eq!(order_sent(&mut sent), None, "asked once (first use: {first_use})");
         assert!(!files.wipes_pending_of(&node, "github"), "first use: {first_use}");
     }
     assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
@@ -1557,7 +1578,6 @@ async fn a_machine_slow_to_wipe_is_waited_for() {
 /// another profile's does not wait, and a second wipe takes its turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
-    const SOON: Duration = Duration::from_millis(300);
     const LONG: Duration = Duration::from_secs(20);
     let (dir, hub, actor, node, row) = wiped_hub("wipe-order").await;
     let mut sent = wiped_machine(&hub, &node);
@@ -1591,10 +1611,11 @@ async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
         async move { files.integration_for_profile(&node, Some(&again.id), op, LONG).await }
     });
     let second = tokio::spawn({
-        let files = files.clone();
+        let (files, key) = (files.clone(), key.clone());
         async move { drop(files.wipe_turn(&key).await) }
     });
-    assert!(wiped_order(&mut sent, SOON).await.is_none(), "it waits for the wipe");
+    waits_for_wipe(&files, &key, 2).await;
+    assert_eq!(order_sent(&mut sent), None, "it waits for the wipe");
     assert!(!signing_in.is_finished() && !second.is_finished());
     // Another profile's, there or elsewhere, goes at once.
     send_wiped(&hub, &actor, "add-home", json!({ "name": "integration.profile_add", "args": { "integration_id": "github", "name": "Home", "slug": "home", "capability_tier": "standard" } })).await;
@@ -1611,7 +1632,9 @@ async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
     go.notify_one();
     let order = wiped_order(&mut sent, LONG).await.expect("the wipe");
     assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() });
-    assert!(wiped_order(&mut sent, SOON).await.is_none(), "sent, and not answered yet");
+    waits_for_wipe(&files, &key, 2).await;
+    assert_eq!(order_sent(&mut sent), None, "sent, and not answered yet");
+    assert!(!signing_in.is_finished() && !second.is_finished());
     wiped_answer(&hub, &node, order.id, WIPED);
     let order = wiped_order(&mut sent, LONG).await.expect("the new one's");
     assert_eq!(order.op, set("work"));
@@ -1619,7 +1642,8 @@ async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
     assert_eq!(signing_in.await.unwrap(), Ok(saved));
     wiping.await.unwrap();
     second.await.unwrap();
-    assert!(wiped_order(&mut sent, SOON).await.is_none(), "nothing is wiped after it");
+    wipes_over(&hub).await;
+    assert_eq!(order_sent(&mut sent), None, "nothing is wiped after it");
     assert!(!files.wipes_pending_of(&node, "github"), "each is let go of");
     assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
     hub.stop().await;
@@ -1633,7 +1657,6 @@ async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
 /// nor one whose other profile goes as the first is being wiped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_is_held_to_the_profile_it_reads_and_the_one_it_writes() {
-    const SOON: Duration = Duration::from_millis(300);
     const LONG: Duration = Duration::from_secs(20);
     const SAVED: &str = "GH_COPY";
     for gone in ["work", "home"] {
@@ -1674,11 +1697,16 @@ async fn a_copy_is_held_to_the_profile_it_reads_and_the_one_it_writes() {
         let late = copy(&work, &home);
         let (from, to) = if gone == "work" { (&again, &home) } else { (&work, &again) };
         let fresh = copy(from, to);
-        assert!(wiped_order(&mut sent, SOON).await.is_none() && !late.is_finished() && !fresh.is_finished(), "{gone}: never beside the wipe's turn");
+        waits_for_wipe(&files, &key, 2).await;
+        assert_eq!(order_sent(&mut sent), None, "{gone}: never beside the wipe's turn");
+        assert!(!late.is_finished() && !fresh.is_finished(), "{gone}: each waits for it");
         drop(turn);
         let order = wiped_order(&mut sent, LONG).await.expect("the wipe");
         assert_eq!(order.op, wipe(gone), "{gone}: first");
-        assert!(wiped_order(&mut sent, SOON).await.is_none(), "{gone}: never ahead of it");
+        // Begun by one of the two: the other waits for that one.
+        waits_for_wipe(&files, &key, 1).await;
+        assert_eq!(order_sent(&mut sent), None, "{gone}: never ahead of it");
+        assert!(!late.is_finished() && !fresh.is_finished(), "{gone}: each waits for its answer");
         wiped_answer(&hub, &node, order.id, WIPED);
         let order = wiped_order(&mut sent, LONG).await.expect("the new one's copy");
         assert_eq!(order.op, op);
@@ -1689,7 +1717,8 @@ async fn a_copy_is_held_to_the_profile_it_reads_and_the_one_it_writes() {
         // Nor once nothing is pending there.
         assert!(!files.wipes_pending_of(&node, "github"));
         assert!(copy(&work, &home).await.unwrap().is_err_and(|why| why.contains("was removed")), "{gone}");
-        assert!(wiped_order(&mut sent, SOON).await.is_none(), "{gone}: neither was sent");
+        wipes_over(&hub).await;
+        assert_eq!(order_sent(&mut sent), None, "{gone}: neither was sent");
 
         // The other one removed as this one's slug is being wiped.
         drop({
@@ -1704,7 +1733,8 @@ async fn a_copy_is_held_to_the_profile_it_reads_and_the_one_it_writes() {
         send_wiped(&hub, &actor, "remove-other", json!({ "name": "integration.profile_remove", "args": { "profile": other.id } })).await;
         wiped_answer(&hub, &node, order.id, WIPED);
         assert!(waiting.await.unwrap().is_err_and(|why| why.contains("was removed")), "{gone}");
-        assert!(wiped_order(&mut sent, SOON).await.is_none(), "{gone}: not sent");
+        wipes_over(&hub).await;
+        assert_eq!(order_sent(&mut sent), None, "{gone}: not sent");
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2065,9 +2095,10 @@ async fn an_agents_run_and_a_views_say_the_connection_they_were_let_in_under() {
     assert!(view().await.unwrap().is_ok(), "the premise");
     assert_eq!(machine.seen().len(), 2);
 
-    let turn = files.wipe_turn(&(node.clone(), "github".into(), DEFAULT_PROFILE.into())).await;
+    let key: crate::files::ProfileOnNode = (node.clone(), "github".into(), DEFAULT_PROFILE.into());
+    let turn = files.wipe_turn(&key).await;
     let (ran, viewed) = (exec(), view());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    waits_for_wipe(&files, &key, 2).await;
     assert!(!ran.is_finished() && !viewed.is_finished(), "each is let in, and waits");
     send_wiped(&hub, &actor, "disconnect", serde_json::to_value(disconnecting(&hub).await).unwrap()).await;
     drop(turn);
@@ -3820,7 +3851,7 @@ async fn a_git_account_only_health_checked_on_its_machine_is_wiped_without_an_al
 /// its owner told of nothing as that fails. An MCP server started there may have
 /// signed in, whichever came first, and so may what ran on a hub from before the
 /// list: that is told of.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_git_account_only_polled_on_its_machine_is_wiped_without_an_alert() {
     use crate::files::{StartedThere, Starts};
     use pill_proto::TriggerRunKind::{McpPoll, Poll, Stream};
@@ -3835,8 +3866,10 @@ async fn a_git_account_only_polled_on_its_machine_is_wiped_without_an_alert() {
         (false, &[POLLED, StartedThere::Trigger(Stream)], true),
         (true, &[POLLED, POLLED], true),
     ];
-    for (tested, started, left) in cases {
-        let (dir, hub, actor, node) = connected_hub("git-account-polled").await;
+    // All at once, each on a hub and in a task of its own: most of the time is
+    // the hubs' starting. None waits long between its wipes.
+    let cases = cases.into_iter().enumerate().map(|(case, (tested, started, left))| tokio::spawn(async move {
+        let (dir, hub, actor, node) = connected_hub(&format!("git-account-polled-{case}")).await;
         let machine = Machine::connect(&hub, &node, 1);
         machine.wipes(Wiping::Refuses);
         let (account, row) = token_account(&hub, &actor, "octo").await;
@@ -3844,6 +3877,7 @@ async fn a_git_account_only_polled_on_its_machine_is_wiped_without_an_alert() {
             found_signed_out(&hub, "before", &row).await;
         }
         let files = hub.way.files().unwrap().clone();
+        files.wipe_backoff.set([Duration::from_millis(10); 2]).unwrap();
         let place = (node.clone(), "github".to_owned(), row.slug.clone());
         let used = super::used_places::Used::of(&place, row.id.as_str());
         for what in started {
@@ -3859,6 +3893,9 @@ async fn a_git_account_only_polled_on_its_machine_is_wiped_without_an_alert() {
         drop(files);
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }));
+    for case in futures_util::future::join_all(cases).await {
+        case.unwrap();
     }
 }
 
@@ -4401,9 +4438,7 @@ async fn a_threads_step_never_follows_its_profile_to_a_machine_not_weighed() {
         let refused = sent_on(&hub, &actor, &thread, tool, &args).await.unwrap_err().to_string();
         assert!(refused.contains("that profile is kept on another machine"), "{tool} {args}: {refused}");
     }
-    for (machine, sent) in [("the attic", &mut there), ("the studio", &mut studio)] {
-        assert!(wiped_order(sent, Duration::from_millis(300)).await.is_none(), "{machine} is asked nothing");
-    }
+    nothing_asked(&hub, "moved", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -4437,7 +4472,7 @@ async fn a_threads_step_naming_no_profile_stays_on_the_machine_weighed() {
         let (IntegrationOp::OwnerStep { run, .. } | IntegrationOp::Probe { run, .. } | IntegrationOp::OwnerStepStart { run, .. }) = &order.op else { panic!("{:?}", order.op) };
         assert_eq!(run.profile, DEFAULT_PROFILE, "{tool} {args}");
     }
-    assert!(wiped_order(&mut there, Duration::from_millis(300)).await.is_none(), "the machine never weighed is asked nothing");
+    nothing_asked(&hub, "the machine weighed asked once a step, the other never", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -4501,11 +4536,12 @@ fn thread_set(hub: &crate::Hub, thread: &ThreadId, field: &str, value: &Value) {
     crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_thread SET body = json_set(body, '$.{field}', json('{value}')) WHERE id = '{thread}'"));
 }
 
-/// Nothing is asked of any of `machines`.
-async fn nothing_asked(case: &str, machines: [&mut tokio::sync::mpsc::Receiver<crate::outbox::Out>; 2]) {
+/// Nothing was asked of any of `machines`, by calls that are over and what
+/// wipes they began.
+async fn nothing_asked(hub: &crate::Hub, case: &str, machines: [&mut tokio::sync::mpsc::Receiver<crate::outbox::Out>; 2]) {
+    wipes_over(hub).await;
     for sent in machines {
-        let order = wiped_order(sent, Duration::from_millis(300)).await;
-        assert!(order.is_none(), "{case}: {order:?}");
+        assert_eq!(order_sent(sent), None, "{case}");
     }
 }
 
@@ -4565,7 +4601,7 @@ async fn a_threads_pair_step_naming_no_profile_is_weighed_as_the_only_ones() {
         let refused = refused_at_once(&args.to_string(), call(&args)).await;
         assert!(refused.contains("is no machine this thread may set an integration up on"), "{args}: {refused}");
     }
-    nothing_asked("a sealed machine", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "a sealed machine", [&mut studio, &mut there]).await;
 
     // On the connection's own machine, but one the thread does not see.
     updated(&hub, &actor, &row, json!({ "node": node })).await;
@@ -4582,7 +4618,7 @@ async fn a_threads_pair_step_naming_no_profile_is_weighed_as_the_only_ones() {
             assert!(refused.contains(&format!("your-browser has no profile {named:?}")), "{args}: {refused}");
         }
     }
-    nothing_asked("a profile not seen", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "a profile not seen", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -4631,7 +4667,7 @@ async fn a_threads_pair_step_is_refused_once_what_was_weighed_changed() {
             assert!(refused.contains("changed since this step was checked"), "{case} {args}: {refused}");
             assert!(!refused.contains(attic.as_str()) && !refused.contains("Attic") && !refused.contains("chrome"), "{case} {args}: {refused}");
         }
-        nothing_asked(case, [&mut studio, &mut there]).await;
+        nothing_asked(&hub, case, [&mut studio, &mut there]).await;
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4701,7 +4737,7 @@ async fn a_threads_pair_test_reads_no_pairing_where_its_profile_moved_to() {
         let ran = tokio::time::timeout(KEEPS_WAIT, async { tokio::join!(answers, pair_run(&hub, &actor, &pinned, &args)) }).await;
         let ((), said) = ran.unwrap_or_else(|_| panic!("moved {moves}: a machine never weighed was asked"));
         assert!(said.is_ok(), "moved {moves}: {said:?}");
-        nothing_asked("after its test", [&mut studio, &mut there]).await;
+        nothing_asked(&hub, "after its test", [&mut studio, &mut there]).await;
     }
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
@@ -4733,7 +4769,7 @@ async fn a_threads_pair_step_is_refused_once_its_machine_is_not_one_for_it() {
             assert!(refused.contains("changed since this step was checked"), "{case} {args}: {refused}");
             assert!(!refused.contains(attic.as_str()) && !refused.contains("Attic"), "{case} {args}: {refused}");
         }
-        nothing_asked(case, [&mut studio, &mut there]).await;
+        nothing_asked(&hub, case, [&mut studio, &mut there]).await;
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4764,7 +4800,7 @@ async fn a_threads_pair_test_reads_no_pairing_once_its_machine_is_not_one_for_it
         let ran = tokio::time::timeout(KEEPS_WAIT, async { tokio::join!(answers, setup_tool(&hub.way, &thread, EXTENSION_PAIR_TOOL, &args)) }).await;
         let ((), said) = ran.unwrap_or_else(|_| panic!("{case}: its pairings were read"));
         assert!(said.is_ok(), "{case}: {said:?}");
-        nothing_asked(case, [&mut studio, &mut there]).await;
+        nothing_asked(&hub, case, [&mut studio, &mut there]).await;
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4835,7 +4871,7 @@ async fn a_threads_secrets_status_never_follows_its_profile_to_a_machine_not_wei
     updated(&hub, &actor, &row, json!({ "node": attic })).await;
     let refused = refused_at_once("moved", client_secrets_status_by(&hub.way, &actor, Some(&thread), &args)).await;
     assert!(refused.contains("that profile is kept on another machine"), "{refused}");
-    nothing_asked("moved", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "moved", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5054,7 +5090,7 @@ async fn a_threads_setup_ask_is_pinned_to_what_was_weighed_and_done_there() {
         let refused = yes_refused(&hub, &actor, &both).await;
         assert!(refused.contains("never both"), "{refused}");
     }
-    nothing_asked("done there alone", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "done there alone", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5130,7 +5166,7 @@ async fn a_yes_never_follows_a_slug_to_another_profile() {
         assert!(refused.contains("has no profile \"nobody\""), "{step:?}: {refused}");
     }
     assert!(hub_keeps_key(&hub, &other_keyed), "the other's key as it was");
-    nothing_asked("its slug another's", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "its slug another's", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5178,7 +5214,7 @@ async fn a_yes_never_follows_a_profile_off_the_machine_weighed() {
     for step in &secrets {
         yes_answered(&hub, &actor, &node, &mut studio, step).await;
     }
-    nothing_asked("moved", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "moved", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5243,7 +5279,7 @@ async fn a_yes_never_crosses_between_the_hub_and_a_machine() {
         let refused = yes_refused(&hub, &actor, step).await;
         assert!(refused.contains(NOT_HUB_KEYED_NOW), "{step:?}: {refused}");
     }
-    nothing_asked("the hub's, a machine's now", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "the hub's, a machine's now", [&mut studio, &mut there]).await;
     // The premise: not pinned, it reaches the machine never weighed.
     for step in &at_the_hub {
         yes_answered(&hub, &actor, &attic, &mut there, &pinned_as(step.clone(), None, false)).await;
@@ -5262,7 +5298,7 @@ async fn a_yes_never_crosses_between_the_hub_and_a_machine() {
     assert!(hub_keeps_key(&hub, &row));
     let refused = yes_refused(&hub, &actor, clear).await;
     assert!(refused.contains(OFF_ITS_MACHINE_NOW) && hub_keeps_key(&hub, &row), "never let go of at the hub: {refused}");
-    nothing_asked("a machine's, the hub's now", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "a machine's, the hub's now", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5387,7 +5423,7 @@ async fn a_yes_does_nothing_to_a_profile_hidden_from_its_thread_since() {
     send_wiped(&hub, &actor, "narrowed-reach", json!({ "name": "reach.set", "args": { "target": { "kind": "git_account", "git_account": account }, "reach": reach } })).await;
     yes_spent(&hub, &actor, &thread, &ask, ASKER_SEES_NO_PROFILE).await;
 
-    nothing_asked("hidden since", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "hidden since", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5442,7 +5478,7 @@ async fn a_yes_does_nothing_for_a_thread_that_may_set_nothing_up_since() {
             assert!(hub.way.custom_plugins.get(ASKDESK).is_some(), "{id}: the plugin is there still");
         }
     }
-    nothing_asked("its thread kept off setup since", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "its thread kept off setup since", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5486,7 +5522,7 @@ async fn a_yes_does_nothing_for_a_plugin_back_in_test_since() {
         plugins.remove(ASKDESK).unwrap().expect("it was there");
         plugins.add(approved()).unwrap();
     }
-    nothing_asked("in test since", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "in test since", [&mut studio, &mut there]).await;
 
     // The premise: the step itself reaches one in test.
     plugins.update(ASKDESK, |kept| (kept.state, kept.approved_at) = (CustomPluginState::Test, None)).unwrap().expect("kept");
@@ -5692,7 +5728,7 @@ async fn a_yes_does_nothing_on_a_machine_hidden_from_its_thread_since() {
     answers(&hub, &actor, &ask, false, json!({ "kind": "yes" })).await.unwrap();
     assert!(plugins.kept_as(ASKDESK).is_none(), "removed");
 
-    nothing_asked("its machine hidden since", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "its machine hidden since", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5764,7 +5800,7 @@ async fn a_threads_privacy_pane_is_never_opened_for_a_profile_hidden_since() {
     hidden_in(&hub, &row, &sealed);
     let refused = refused_at_once("hidden", async { open_privacy_pane_by(&hub.way, &actor, Some(&thread), &args).await.map_err(|why| why.to_string()) }).await;
     assert!(refused.contains(&format!("has no profile {:?}", row.id.as_str())), "{refused}");
-    nothing_asked("a pane", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "a pane", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5788,7 +5824,7 @@ async fn a_threads_step_never_takes_up_a_default_profile_it_does_not_see() {
         let refused = refused_at_once(&format!("{tool} {args}"), async { sent_on(&hub, &actor, &thread, tool, &args).await.map_err(|why| why.to_string()) }).await;
         assert!(refused.contains("has no profile \"default\""), "{tool} {args}: {refused}");
     }
-    nothing_asked("a default unseen", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "a default unseen", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5810,7 +5846,7 @@ async fn a_threads_sign_in_is_never_one_that_takes_the_owners_code() {
         let refused = refused_at_once(tool, async { sent_on(&hub, &actor, &thread, tool, &args).await.map_err(|why| why.to_string()) }).await;
         assert!(refused.contains(PASTED_CODE_IS_THE_OWNERS), "{tool}: {refused}");
     }
-    nothing_asked("a pasted code", [&mut studio, &mut there]).await;
+    nothing_asked(&hub, "a pasted code", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }

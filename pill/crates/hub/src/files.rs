@@ -373,6 +373,14 @@ pub struct Files {
     /// ([`Files::spawn_wipes`]).
     #[cfg(test)]
     wipe_tasks: tokio::sync::watch::Sender<()>,
+    /// Tests only: every wait begun for a wipe's turn to be over, by that turn's
+    /// own channel ([`Files::wiped`]).
+    #[cfg(test)]
+    wipe_waits: tokio::sync::watch::Sender<Vec<tokio::sync::watch::Receiver<()>>>,
+    /// Tests only: how long is waited before each time a wipe is tried again,
+    /// where a test sets it (`WIPE_BACKOFF` otherwise).
+    #[cfg(test)]
+    pub(crate) wipe_backoff: std::sync::OnceLock<[Duration; 2]>,
     /// Each removed profile whose folder and secrets its node has not said are
     /// gone, by which removal it was: a node addresses both by the slug, so a
     /// profile added since under it is kept from them until they are
@@ -744,6 +752,10 @@ impl Files {
             wipe_turns: AtomicU64::new(0),
             #[cfg(test)]
             wipe_tasks: tokio::sync::watch::Sender::new(()),
+            #[cfg(test)]
+            wipe_waits: tokio::sync::watch::Sender::new(Vec::new()),
+            #[cfg(test)]
+            wipe_backoff: std::sync::OnceLock::new(),
             unwiped: Mutex::new(HashMap::new()),
             used: UsedPlaces::default(),
             signed_in: Mutex::new(HashMap::new()),
@@ -5233,6 +5245,15 @@ impl Files {
         self.wipe_tasks.closed().await;
     }
 
+    /// Tests only: once `least` wait for the wipe of `key` under way to be over
+    /// ([`Files::wiped`]): none of them sends anything before it is.
+    #[cfg(test)]
+    pub(crate) async fn wipe_waited_for(&self, key: &ProfileOnNode, least: usize) {
+        let mut waits = self.wipe_waits.subscribe();
+        let waited = waits.wait_for(|waits| self.wiping().get(key).is_some_and(|turn| waits.iter().filter(|wait| wait.same_channel(turn)).count() >= least));
+        assert!(waited.await.is_ok(), "its sender is kept here");
+    }
+
     /// Waits until no wipe of `key` is under way, and is the next.
     async fn wipe_slot(&self, key: &ProfileOnNode) -> tokio::sync::watch::Sender<()> {
         loop {
@@ -5253,6 +5274,8 @@ impl Files {
     async fn wiped(&self, key: &ProfileOnNode) {
         loop {
             let Some(mut until) = self.wiping().get(key).cloned() else { return };
+            #[cfg(test)]
+            self.wipe_waits.send_modify(|waits| waits.push(until.clone()));
             // Nothing is ever sent on it: it ends with its turn.
             while until.changed().await.is_ok() {}
         }
@@ -5517,10 +5540,11 @@ impl Files {
     ///
     /// One noted already for as much, where no other is, is told from the list
     /// alone: the record is read for the rest. An error, for all of `of`
-    /// together, where the list does not answer, or a row the rest are told by does not read:
-    /// those of the integrations they name, never another's. So who asks for
-    /// several integrations asks for each apart, or one's row would keep the
-    /// others from starting ([`crate::mcp_proxy::McpHub::push_catalogs`]).
+    /// together, where the list does not answer, or a row the rest are told by
+    /// does not read: those of the integrations they name, never another's. So
+    /// who asks for several integrations asks for each apart, or one's row would
+    /// keep the others from starting
+    /// ([`crate::mcp_proxy::McpHub::push_catalogs`]).
     pub(crate) async fn starts(&self, of: &[Starting], what: StartedThere) -> Result<Vec<Starts>, String> {
         let looks = what.looks();
         let way = self.way.get().and_then(std::sync::Weak::upgrade);

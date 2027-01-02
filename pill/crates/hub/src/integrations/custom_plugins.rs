@@ -1900,11 +1900,14 @@ pub(super) async fn wipe_profiles(files: std::sync::Arc<crate::files::Files>, re
     for wipe in wipes {
         places.entry((wipe.0.target.integration_id.clone(), wipe.0.target.node.clone())).or_default().push(wipe);
     }
-    let (files, record) = (&files, &record);
+    let backoff = WIPE_BACKOFF;
+    #[cfg(test)]
+    let backoff = files.wipe_backoff.get().copied().unwrap_or(backoff);
+    let (files, record, backoff) = (&files, &record, &backoff);
     let places = places.into_values().map(|wipes| async move {
         let wipes = wipes.into_iter().map(|(wipe, removal)| async move {
             let node = &wipe.target.node;
-            let ended = wipe_one(files, record, &wipe, removal, &WIPE_BACKOFF, move |op| async move { files.integration(node, op, WIPE_WAIT).await }).await;
+            let ended = wipe_one(files, record, &wipe, removal, backoff, move |op| async move { files.integration(node, op, WIPE_WAIT).await }).await;
             ended.err().map(|why| (wipe, why))
         });
         let failed: Vec<(Wipe, NotWiped)> = futures_util::future::join_all(wipes).await.into_iter().flatten().collect();
