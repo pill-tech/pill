@@ -101,13 +101,10 @@ export interface TagAt {
   end: number;
 }
 
-/** The bodies the hub's own pass for the settings block (`customize_tags`) passes over: it reads any other as markup. */
-const HUB_BODY: ReadonlySet<string> = new Set(["script", "style", ...TEXT_BODY]);
-
 /**
  * The page's start tags in order, as the lint's own pass meets them: one in a comment, in a script, a style or other raw
- * text, or in another tag's value is none. `asHub`: as the hub meets them where it looks for the settings block, which
- * takes for a tag some that a browser does not (one inside an `<xmp>`, or in an end tag).
+ * text, or in another tag's value is none. `asHub`: as the hub meets them where it looks for the settings block
+ * (`customize_tags`), which takes for a tag some that a browser does not (one in an end tag).
  */
 export function* startTags(html: string, asHub = false): Generator<TagAt> {
   const lower = asciiLower(html);
@@ -134,7 +131,7 @@ export function* startTags(html: string, asHub = false): Generator<TagAt> {
     const nameEnd = lt + 1 + written.length;
     const tag = { name: asciiLower(written), at: lt, nameEnd, end: tagEnd(html, nameEnd) };
     yield tag;
-    i = asHub && !HUB_BODY.has(tag.name) ? tag.end : bodyEnd(lower, tag.name, tag.end);
+    i = bodyEnd(lower, tag.name, tag.end);
   }
 }
 
@@ -149,6 +146,8 @@ export interface Attr {
   at: number;
   /** Where `raw` starts; just past the name of one with no value. */
   from: number;
+  /** Where it ends, its value's quotes too: past the tag's own end for a value left open, and just past its name for one with none written (`a`, `a=`). */
+  end: number;
 }
 
 /** The named references read, those of the hub's `references`. */
@@ -210,6 +209,7 @@ export function attrsOf(html: string, from: number, end: number): Attr[] {
     while (j < end && isSpace(html[j])) j++;
     let raw = "";
     let valueAt = i;
+    let written = i;
     if (html[j] === "=") {
       j++;
       while (j < end && isSpace(html[j])) j++;
@@ -219,15 +219,16 @@ export function attrsOf(html: string, from: number, end: number): Attr[] {
         const stop = close < 0 || close >= end ? end : close;
         valueAt = j + 1;
         raw = html.slice(valueAt, stop);
-        i = stop + 1;
+        i = written = stop + 1;
       } else {
         valueAt = j;
         while (j < end && !isSpace(html[j]) && html[j] !== ">") j++;
         raw = html.slice(valueAt, j);
         i = j;
+        if (raw) written = j;
       }
     }
-    out.push({ name, raw, value: decode(raw), at: s, from: valueAt });
+    out.push({ name, raw, value: decode(raw), at: s, from: valueAt, end: written });
   }
   return out;
 }

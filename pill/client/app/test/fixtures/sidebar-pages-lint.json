@@ -2473,6 +2473,37 @@
       "kit": 3,
       "sure": false,
       "html": "<main class=\"u-page\"></main><script>a = 'b\u2028/*'; pill.menu({ items, /* a */ anchor: b });</script>"
+    },
+    {
+      "name": "a menu in a script in an `xmp`, whose body is words, a `<!--` line before the anchor",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><xmp><script>pill.menu({ items, <!-- x\nanchor: b });</script></xmp>"
+    },
+    {
+      "name": "a menu in a script in an `iframe`, whose body is words, a `<!--` line before the anchor",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><iframe><script>pill.menu({ items, <!-- x\nanchor: b });</script></iframe>"
+    },
+    {
+      "name": "a menu in a script in a `noembed`, whose body is words, a `<!--` line before the anchor",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><noembed><script>pill.menu({ items, <!-- x\nanchor: b });</script></noembed>"
+    },
+    {
+      "name": "a menu in a script in a `noframes`, whose body is words, a `<!--` line before the anchor",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><noframes><script>pill.menu({ items, <!-- x\nanchor: b });</script></noframes>"
+    },
+    {
+      "name": "a menu in a script in a `noscript`, whose body is words, a `<!--` line before the anchor",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><noscript><script>pill.menu({ items, <!-- x\nanchor: b });</script></noscript>"
+    },
+    {
+      "name": "a menu under its button, a `<!--` line before the anchor, past a script in an `xmp`",
+      "kit": 3,
+      "sure": false,
+      "html": "<xmp><script></xmp><script>pill.menu({ items, <!-- x\nanchor: b });</script>"
     }
   ],
   "urls": [
@@ -3640,6 +3671,102 @@
       "lines": [
         1
       ]
+    },
+    {
+      "name": "set past a line's comment and a line break",
+      "html": "<script>el.style.position = // on top\n'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set over lines, past comments of each kind",
+      "html": "<script>run();\nel.style.position\n  = /* on\n  top */\n  // of all\n  'fixed';</script>",
+      "lines": [
+        2
+      ]
+    },
+    {
+      "name": "set past a comment longer than the code round it",
+      "html": "<script>el.style.position = /* on top of it all on top of it all on top of it all on top of it all on top of it all on top of it all on top of it all on top of it all */ 'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set as one side of a choice, over lines",
+      "html": "<script>el.style.position = open // on top\n  ? 'fixed'\n  : 'absolute';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set as the other side of a choice",
+      "html": "<script>el.style.position = open === 1 ? 'absolute' : 'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set when nothing else is",
+      "html": "<script>el.style.position = was || 'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set by name",
+      "html": "<script>el.style.setProperty('position', // on top\n  'fixed');</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set by a quoted key",
+      "html": "<script>Object.assign(el.style, { \"position\":\n  \"fixed\" });</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set by a key in brackets",
+      "html": "<script>el.style['position'] = 'fixed';</script>",
+      "lines": [
+        1
+      ]
+    },
+    {
+      "name": "set twice, a line apart",
+      "html": "<script>a.style.position = 'fixed';\nb.style.position =\n'fixed';</script>",
+      "lines": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "only compared",
+      "html": "<script>if (el.style.position === 'fixed') run();</script>",
+      "lines": []
+    },
+    {
+      "name": "only compared, loosely and with `!`",
+      "html": "<script>if (a.position == 'fixed' || b.position !== 'fixed') run();</script>",
+      "lines": []
+    },
+    {
+      "name": "set to a word that `fixed` starts",
+      "html": "<script>el.dataset.position = 'fixed-top';</script>",
+      "lines": []
+    },
+    {
+      "name": "set to something else before a `fixed` of its own",
+      "html": "<script>el.style.position = 'absolute'; kind = 'fixed';</script>",
+      "lines": []
+    },
+    {
+      "name": "set to something else beside a `fixed`",
+      "html": "<script>show({ position: 'absolute', kind: 'fixed' });</script>",
+      "lines": []
     }
   ],
   "fonts": [
@@ -4725,6 +4852,164 @@
       "stamped": "<script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
       "eval": false,
       "block": false
+    },
+    {
+      "name": "an attribute named `=type`, which is no type",
+      "html": "<script =type=module>eval(\"1\")</script>",
+      "stamped": "<script =type=module nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute named `=src`, which is no src",
+      "html": "<script =src=x.js>eval(\"1\")</script>",
+      "stamped": "<script =src=x.js nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute named `=type` after a slash",
+      "html": "<script/=type=module>eval(\"1\")</script>",
+      "stamped": "<script =type=module nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute named `=src` right after one with no value",
+      "html": "<script\ta/=src=x.js>eval(\"1\")</script>",
+      "stamped": "<script a/=src=x.js nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute named `=src` after one with no value and a nonce",
+      "html": "<script a nonce=x/ =src=y>eval(\"1\")</script>",
+      "stamped": "<script a/=src=y nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute named `=src` after a nonce with no value",
+      "html": "<script nonce/=src=y>eval(\"1\")</script>",
+      "stamped": "<script =src=y nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute named `=nonce`, which is no nonce",
+      "html": "<script =nonce=x>eval(\"1\")</script>",
+      "stamped": "<script =nonce=x nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a value that starts with `=`",
+      "html": "<script a==src=y>eval(\"1\")</script>",
+      "stamped": "<script a==src=y nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a value with a quote in it",
+      "html": "<script a=x\"src=y>eval(\"1\")</script>",
+      "stamped": "<script a=x\"src=y nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a value with a `<` and a grave accent in it",
+      "html": "<script a=<`src=y>eval(\"1\")</script>",
+      "stamped": "<script a=<`src=y nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an `=` with no value after it",
+      "html": "<script a=>eval(\"1\")</script>",
+      "stamped": "<script a nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a src with spaces round its `=`",
+      "html": "<script src = \"x.js\">eval(\"1\")</script>",
+      "stamped": "<script src = \"x.js\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a src that takes the `=` of the name after it",
+      "html": "<script src =type=module>eval(\"1\")</script>",
+      "stamped": "<script src =type=module>eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute with a quote in its name",
+      "html": "<script type\"=module>eval(\"1\")</script>",
+      "stamped": "<script type\"=module nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "an attribute whose name is a quote",
+      "html": "<script \" src=x.js>eval(\"1\")</script>",
+      "stamped": "<script \" src=x.js>eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a value that ends with a slash",
+      "html": "<script a=/>eval(\"1\")</script>",
+      "stamped": "<script a=/ nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "a script's tag with a value not ended",
+      "html": "<script a=\"x>eval(1)</script>",
+      "stamped": "<script a=\"x>eval(1)</script>",
+      "eval": false
+    },
+    {
+      "name": "a script's tag not ended",
+      "html": "<script a",
+      "stamped": "<script a",
+      "eval": false
+    },
+    {
+      "name": "a script in an `xmp`, whose body is words",
+      "html": "<xmp><script>eval(\"1\")</script></xmp><p>x</p>",
+      "stamped": "<xmp><script>eval(\"1\")</script></xmp><p>x</p>",
+      "eval": false
+    },
+    {
+      "name": "a script in an `iframe`, whose body is words",
+      "html": "<iframe><script>eval(\"1\")</script></iframe><p>x</p>",
+      "stamped": "<iframe><script>eval(\"1\")</script></iframe><p>x</p>",
+      "eval": false
+    },
+    {
+      "name": "a script in a `noembed`, whose body is words",
+      "html": "<noembed><script>eval(\"1\")</script></noembed><p>x</p>",
+      "stamped": "<noembed><script>eval(\"1\")</script></noembed><p>x</p>",
+      "eval": false
+    },
+    {
+      "name": "a script in a `noframes`, whose body is words",
+      "html": "<noframes><script>eval(\"1\")</script></noframes><p>x</p>",
+      "stamped": "<noframes><script>eval(\"1\")</script></noframes><p>x</p>",
+      "eval": false
+    },
+    {
+      "name": "a script in a `noscript`, whose body is words",
+      "html": "<noscript><script>eval(\"1\")</script></noscript><p>x</p>",
+      "stamped": "<noscript><script>eval(\"1\")</script></noscript><p>x</p>",
+      "eval": false
+    },
+    {
+      "name": "a comment not ended in an `xmp`, and a script after it",
+      "html": "<xmp></xmpx><!-- <script>eval(\"1\")</script></xmp><script>eval(\"1\")</script>",
+      "stamped": "<xmp></xmpx><!-- <script>eval(\"1\")</script></xmp><script nonce=\"{n}\">eval(\"1\")</script>",
+      "eval": true
+    },
+    {
+      "name": "the settings block after a decoy in an `xmp`",
+      "html": "<xmp><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script></xmp><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<xmp><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script></xmp><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": true
+    },
+    {
+      "name": "the settings block after a decoy in a `noscript`",
+      "html": "<noscript><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script></noscript><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>",
+      "stamped": "<noscript><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script></noscript><script type=\"application/json\" id=\"pill-customize\" nonce=\"{n}\">{\"v\":1,\"controls\":[]}</script>",
+      "eval": false,
+      "block": true
     }
   ]
 }

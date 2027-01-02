@@ -41,7 +41,7 @@ import { activeLocale } from "../i18n/store";
 import { t } from "../i18n/t";
 import { blockOf, textWith } from "./customize";
 import type { Block, Kept } from "./customize";
-import { asciiLower, bodyEnd, commentEnd, tagEnd, tagName } from "./tags";
+import { asciiLower, attrsOf, bodyEnd, commentEnd, tagEnd, tagName } from "./tags";
 import { safeValue, tokensCss, tokensFor } from "./tokens";
 import { KIT_LEAST, KIT_VERSION, LS_BYTES_MOST, LS_KEYS_MOST, LS_PREFIX, LS_VALUE_MOST } from "./types";
 import type { Fault, HostApi, LsOp, PageError, Picked, ThemeState } from "./types";
@@ -118,19 +118,27 @@ export function stampScripts(html: string, nonce: string): string {
   return out;
 }
 
-const ATTR = /([^ \t\n\r\f"'>\/=]+)(?:[ \t\n\r\f]*=[ \t\n\r\f]*(?:"[^"]*"|'[^']*'|[^ \t\n\r\f"'=<>`]+))?/g;
-
+/**
+ * One `<script …>` tag stamped: its attributes as the lint reads them (`attrsOf`: a `=` where a name starts is part of it, so
+ * `=src` is no `src`), each as written, and written so that the parser reads them the same again. A tag the page never ends
+ * is left as it is: the parser drops it.
+ */
 function stampTag(open: string, nonce: string): string {
-  const inner = open.replace(/^<script/i, "").replace(/\/?>$/, "");
-  const attrs: string[] = [];
+  const attrs = attrsOf(open, "<script".length, open.length);
+  if (!open.endsWith(">") || (attrs.at(-1)?.end ?? 0) > open.length) return open;
+  let out = "<script";
+  // Whether the last one written has no value: a `=` after it, spaces or none between, would give it one.
+  let bare = false;
   let src = false;
-  for (const m of inner.matchAll(ATTR)) {
-    const name = m[1]!.toLowerCase();
-    if (name === "nonce") continue;
-    if (name === "src") src = true;
-    attrs.push(m[0]);
+  for (const a of attrs) {
+    if (a.name === "nonce") continue;
+    if (a.name === "src") src = true;
+    out += bare && open[a.at] === "=" ? "/" : " ";
+    bare = a.end <= a.from;
+    // An `a=` with no value is written `a`, or it would take the nonce for one.
+    out += open.slice(a.at, a.end);
   }
-  return `<script${attrs.length ? ` ${attrs.join(" ")}` : ""}${src ? "" : ` nonce="${nonce}"`}>`;
+  return `${out}${src ? "" : ` nonce="${nonce}"`}>`;
 }
 
 /** Nothing kept: every setting at its default. */

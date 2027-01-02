@@ -109,6 +109,39 @@ test("where a name, a comment and a body end is one reading: the lint's, the sta
   assert.equal(blockOf(`<xmp>${open}{"v":1,"controls":[]}</script></xmp>`), null);
 });
 
+// A page that passes the lint runs as the lint read it: the tag written has the attributes of the page's own, each with its
+// value, in order, and ours for its `nonce`. The hub's `a_stamped_tag_reads_as_it_did` holds its stamp to the same pieces.
+test("a stamped tag reads as it did, its nonce ours, whatever its attributes are written with", async () => {
+  const { attrsOf, tagEnd } = await load("sidebar-pages/tags");
+  const PIECES = ["=", "/", " ", "a", "src", "nonce", "type=module", '"', "'", "<", "\u00e9"];
+  const at = "<script".length;
+  const read = (html) => {
+    const end = tagEnd(html, at);
+    return { rest: html.slice(end), attrs: attrsOf(html, at, end).map((a) => [a.name, a.raw]) };
+  };
+  let tags = [""];
+  let seen = 0;
+  for (let long = 0; long < 5; long++) {
+    for (const tag of tags) {
+      const html = `<script ${tag}>go()</script>`;
+      const out = stampScripts(html, N);
+      const was = read(html);
+      seen++;
+      // A value left open takes the page's end with it: the parser drops the tag.
+      if (!was.rest) {
+        assert.equal(out, html, html);
+        continue;
+      }
+      const now = read(out);
+      const kept = was.attrs.filter(([name]) => name !== "nonce");
+      const ours = kept.some(([name]) => name === "src") ? [] : [["nonce", N]];
+      assert.deepEqual(now, { rest: was.rest, attrs: [...kept, ...ours] }, `${html} was written ${out}`);
+    }
+    tags = tags.flatMap((tag) => PIECES.map((piece) => tag + piece));
+  }
+  assert.equal(seen, 1 + 11 + 11 ** 2 + 11 ** 3 + 11 ** 4);
+});
+
 // ------------------------------------------------------------------ a View's settings (`pill-customize`)
 
 const OPEN = '<script type="application/json" id="pill-customize">';

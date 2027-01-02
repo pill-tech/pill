@@ -187,6 +187,23 @@ export interface LintOpts {
   kit?: number;
 }
 
+/**
+ * A script that sets `position` to `fixed`, its comments blanked: in the CSS it writes, by a style's `position`, or by
+ * `setProperty`; at once or as one side of a `?`, `||` or `??` within 40 characters, spaces not counted, over however many
+ * lines. One that only compares (`position === 'fixed'`) sets nothing, nor does a word `fixed` starts (`'fixed-top'`). Each
+ * run of spaces, and of `=`, is matched one way alone, so a page is read in linear time. The hub's `SETS_FIXED`, kept the same.
+ */
+const SETS_FIXED = (() => {
+  const space = "[\\s\\uFEFF]*";
+  const not = "\\s\\uFEFF;,{}=";
+  const quote = "[\"'`]";
+  const whole = `${quote}${space}fixed${space}${quote}`;
+  const side = `(?:[^>${not}]|\\$\\{)(?:${space}(?:[^${not}]|\\$\\{|===?(?!=)|[<>]=(?!=))){0,40}${space}[?:|&]${space}${whole}`;
+  const plain = `(?:${quote}${space})?fixed(?:[^0-9A-Za-z_-]|$)`;
+  const set = `${quote}?${space}(?:\\]${space})?[:=]${space}(?:${side}|${plain})`;
+  return new RegExp(`position(?:${set}|${quote}${space},${space}${whole})`, "gi");
+})();
+
 /** `navigator.clipboard`'s own methods, reached through the global `navigator` (`window.navigator` too, `?.` or not). */
 export const CLIPBOARD_API = /(?<![\w$])navigator\s*\??\.\s*clipboard\s*\??\.\s*(?:writeText|readText|write|read)(?![\w$])/g;
 
@@ -1758,7 +1775,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     };
     scan("eval", /\beval\s*\(|\bnew\s+Function\s*\(|(?<![\w$.])Function\s*\(\s*["'`]|\bset(?:Timeout|Interval)\s*\(\s*["'`]/g);
     // One only said in a comment fixes nothing. The other rules read the script as written, as the hub's `script` does.
-    scan("position-fixed", /position\s*[:=]\s*["'`]?fixed\b/g, code);
+    scan("position-fixed", SETS_FIXED, code);
     scan("viewport-height", /\b100[dsl]?vh\b/g);
     scan("shadow", /(?:boxShadow|textShadow)\s*=|(?:box|text)-shadow\s*:/g);
     scan("gradient", /(?:linear|radial|conic)-gradient\s*\(|create(?:Linear|Radial|Conic)Gradient\s*\(/g);

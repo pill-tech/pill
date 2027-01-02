@@ -295,7 +295,7 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -
         for region in regions {
             let text = &html[region.start..region.end];
             match region.kind {
-                Kind::Comment => {}
+                Kind::Comment | Kind::Raw => {}
                 Kind::Markup => {
                     markup(&mut found, text, region.start);
                     kit2.markup(&mut found, text, region.start);
@@ -402,6 +402,9 @@ pub(crate) enum Kind {
     /// What a `<title>` or a `<textarea>` holds: words, whatever they look
     /// like.
     Text,
+    /// What any other element whose body is no markup holds (`<xmp>`,
+    /// `<noscript>`): passed over.
+    Raw,
 }
 
 pub(crate) struct Region {
@@ -531,8 +534,25 @@ fn is_module(tag: &str) -> bool {
     kind.is_some_and(|kind| html_unescape(kind).trim_matches(|c: char| c.is_ascii_whitespace()).eq_ignore_ascii_case("module"))
 }
 
+/// The elements whose body is no markup, each by its end tag and what its
+/// body is. The app's `RAW_BODY` and `TEXT_BODY`, and what the smoke check's
+/// stamp passes over.
+const BODIES: [(&str, Kind); 10] = [
+    ("</script", Kind::Script),
+    ("</style", Kind::Style),
+    ("</title", Kind::Text),
+    ("</textarea", Kind::Text),
+    ("</xmp", Kind::Raw),
+    ("</iframe", Kind::Raw),
+    ("</noembed", Kind::Raw),
+    ("</noframes", Kind::Raw),
+    ("</noscript", Kind::Raw),
+    ("</plaintext", Kind::Raw),
+];
+
 /// The page split into markup, comments, the inside of its `<style>` and
-/// `<script>` elements, and that of its `<title>`s and `<textarea>`s. A tag
+/// `<script>` elements, that of its `<title>`s and `<textarea>`s, and that of
+/// the other elements whose body is no markup (`<xmp>`, `<noscript>`). A tag
 /// is passed over whole: a `<script>` in an attribute's value opens nothing.
 pub(crate) fn regions(html: &str) -> Vec<Region> {
     let mut out = Vec::new();
@@ -564,8 +584,9 @@ pub(crate) fn regions(html: &str) -> Vec<Region> {
         // By its whole name: a `<script-box>` is no script.
         let name = &bytes[i + 1..tag_name_end(bytes, i)];
         let open_end = tag_end(html, i);
-        let element = [("</script", Kind::Script), ("</style", Kind::Style), ("</title", Kind::Text), ("</textarea", Kind::Text)]
-            .into_iter()
+        let element = BODIES
+            .iter()
+            .copied()
             .find(|(close, _)| name.eq_ignore_ascii_case(&close.as_bytes()[2..]))
             // An SVG's `<title/>` holds nothing, and what follows is markup.
             .filter(|(_, kind)| *kind != Kind::Text || !html[..open_end].ends_with("/>"));
@@ -595,7 +616,7 @@ const FRAME_TAGS: &[&str] = &["html", "head", "body", "meta", "title"];
 fn has_content(region: &Region, html: &str) -> bool {
     let text = &html[region.start..region.end];
     match region.kind {
-        Kind::Comment | Kind::Text => false,
+        Kind::Comment | Kind::Text | Kind::Raw => false,
         Kind::Style | Kind::Script => true,
         Kind::Markup => {
             let bytes = text.as_bytes();
@@ -2695,6 +2716,24 @@ fn joined_lines(text: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+/// A script that sets `position` to `fixed`, its comments blanked: in the CSS
+/// it writes, by a style's `position`, or by `setProperty`; at once or as one
+/// side of a `?`, `||` or `??` within 40 characters, spaces not counted, over
+/// however many lines. One that only compares (`position === 'fixed'`) sets
+/// nothing, nor does a word `fixed` starts (`'fixed-top'`). Each run of spaces
+/// is matched one way alone, so a page is read in linear time. The app's
+/// `SETS_FIXED`, kept the same.
+static SETS_FIXED: LazyLock<Regex> = LazyLock::new(|| {
+    const SPACE: &str = r"[\s\u{FEFF}]*";
+    const NOT: &str = r"\s\u{FEFF};,{}=";
+    let (quote, fixed) = (r#"["'`]"#, "(?-u:fixed)");
+    let whole = format!("{quote}{SPACE}{fixed}{SPACE}{quote}");
+    let side = format!(r"(?:[^>{NOT}]|\$\{{)(?:{SPACE}(?:[^{NOT}]|\$\{{|===?|[<>]=)){{0,40}}{SPACE}[?:|&]{SPACE}{whole}");
+    let plain = format!(r"(?:{quote}{SPACE})?{fixed}(?:[^0-9A-Za-z_-]|$)");
+    let set = format!(r"{quote}?{SPACE}(?:\]{SPACE})?[:=]{SPACE}(?:{side}|{plain})");
+    Regex::new(&format!("(?i)(?-u:position)(?:{set}|{quote}{SPACE},{SPACE}{whole})")).expect("the fixed position pattern")
+});
+
 /// The text just before an offset on its line, lowercase, at most `most`
 /// bytes back.
 fn before(text: &str, at: usize, most: usize) -> String {
@@ -3192,6 +3231,10 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool, module: bool) {
     // The styles it writes use the kit's tokens too.
     let code = blank_js(text, true, module);
     kit_tokens(found, &code, |at| base + at);
+    // One only said in a comment fixes nothing.
+    for set in SETS_FIXED.find_iter(&code) {
+        found.at("position-fixed", base + set.start(), set.as_str());
+    }
     for (at, _) in lower.match_indices("createelement(") {
         let rest = lower[at + "createelement(".len()..].trim_start().trim_start_matches(['"', '\'', '`']);
         if rest.starts_with("h1") && !rest[2..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
@@ -3215,13 +3258,6 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool, module: bool) {
         }
         let value = literal.trim();
         let lower_value = value.to_ascii_lowercase();
-        // CSS the script writes, as a page's own.
-        if lower_value.contains("position") && lower_value.contains("fixed") && (lower_value.contains("position:fixed") || lower_value.contains("position: fixed")) {
-            found.at("position-fixed", base + at, value);
-        }
-        if lower_value == "fixed" && before(&code, at, 30).contains("position") {
-            found.at("position-fixed", base + at, "position = 'fixed'");
-        }
         if lower_value.starts_with("<h1") {
             found.at("h1", base + at, "<h1>");
         }
@@ -5272,6 +5308,33 @@ mod tests {
             ("classes with no body", format!("<script>{}</script>", "class a extends ".repeat((most - 48) / 16))),
             ("arrows that give arrows", format!("<script>{}</script>", "async a=>".repeat((most - 48) / 9))),
         ]);
+    }
+
+    /// What [`SETS_FIXED`] looks past, and elements whose body is words, each
+    /// 2 MiB or near it, as the test above holds the rest.
+    #[test]
+    fn a_two_mebibyte_page_of_positions_or_words_is_linted_in_linear_time() {
+        let most = pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 64;
+        let script = |unit: &str| format!("<script>{}</script>", unit.repeat((most - 32) / unit.len()));
+        let cases: Vec<(&str, String)> = vec![
+            ("positions", script("position=")),
+            ("positions of choices", script("position:a?b:")),
+            ("positions before spaces", script(&format!("position:a{}", " ".repeat(1000)))),
+            ("a position before spaces", format!("<script>position:{}</script>", " ".repeat(most - 32))),
+            ("a position before equals signs", format!("<script>position=a{}</script>", "=".repeat(most - 32))),
+            ("positions before comments", script("position=//\n")),
+            ("positions by name", script("'position', ")),
+            ("words in elements", "<xmp><script></xmp><noscript><style></noscript>".repeat(most / 47)),
+            ("words with no end", "<xmp><script></xmpx>".repeat(most / 20)),
+        ];
+        for (what, html) in &cases {
+            assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
+            let began = cpu_time();
+            let _ = (check(html), kit_needed(html, 3));
+            let took = cpu_time() - began;
+            eprintln!("{what}: {} bytes, {took:?} of CPU", html.len());
+            assert!(took < std::time::Duration::from_secs(10), "{what} took {took:?}");
+        }
     }
 
     #[test]

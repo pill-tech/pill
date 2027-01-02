@@ -65,7 +65,7 @@ use crate::keys::Keys;
 use crate::record::Record;
 use crate::sandboxes::{Ledger, Leased, Sandboxes, ThreadSandbox};
 use crate::sidebar_page_actions::{BoxFut, SmokeCheck, SmokeView};
-use crate::sidebar_page_lint::{comment_end, end_tag, tag_end, tag_name_end};
+use crate::sidebar_page_lint::{attributes, comment_end, end_tag, tag_end, tag_name_end};
 
 /// How long a bundle has at each width to call `pill.ready()`.
 pub const PER_WIDTH: Duration = Duration::from_secs(5);
@@ -225,65 +225,48 @@ pub fn stamp_scripts(html: &str, nonce: &str) -> String {
     out
 }
 
-/// A character no attribute name holds (S3's `[^ \t\n\r\f"'>\/=]`).
-fn not_in_name(c: char) -> bool {
-    c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '>' | '/' | '=')
-}
-
-/// The attributes of a start tag's inside, each as written (S3's `ATTR`).
-fn attributes(inner: &str) -> Vec<(String, &str)> {
-    let mut found = Vec::new();
-    let mut i = 0;
-    while i < inner.len() {
-        let c = inner[i..].chars().next().unwrap_or(' ');
-        if not_in_name(c) {
-            i += c.len_utf8();
-            continue;
-        }
-        let start = i;
-        let name_end = inner[i..].find(not_in_name).map_or(inner.len(), |at| i + at);
-        let name = inner[start..name_end].to_ascii_lowercase();
-        let mut end = name_end;
-        // `=` and a value, whitespace round it, or nothing past the name.
-        let rest = &inner[name_end..];
-        let eq = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
-        if let Some(after_eq) = eq.strip_prefix('=') {
-            let value = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
-            let value_at = inner.len() - value.len();
-            let value_len = match value.chars().next() {
-                Some(q @ ('"' | '\'')) => value[1..].find(q).map(|close| close + 2),
-                Some(c) if !(c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')) => {
-                    Some(value.find(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')).unwrap_or(value.len()))
-                }
-                _ => None,
-            };
-            if let Some(len) = value_len {
-                end = value_at + len;
+/// One `<script …>` tag stamped: its attributes as the lint reads them
+/// ([`attributes`]: a `=` where a name starts is part of it, so `=src` is no
+/// `src`), each as written, and written so that the parser reads them the
+/// same again. A tag the page never ends is left as it is: the parser drops
+/// it. S3's `stampTag`.
+fn stamp_tag(open: &str, nonce: &str) -> String {
+    let Some(inner) = open.strip_suffix('>').and_then(|open| open.get("<script".len()..)) else {
+        return open.to_owned();
+    };
+    let mut out = String::from("<script");
+    // Whether the last one written has no value: a `=` after it, spaces or
+    // none between, would give it one.
+    let mut bare = false;
+    let mut src = false;
+    for (name, value, at) in attributes(inner, 0) {
+        // Where it ends, its value's quotes too. An `a=` with no value is
+        // written `a`, or it would take the nonce for one.
+        let mut end = at + name.len();
+        let mut valued = false;
+        if let Some(value) = value {
+            let from = value.as_ptr() as usize - inner.as_ptr() as usize;
+            let quoted = matches!(inner.as_bytes()[from - 1], b'"' | b'\'');
+            if quoted && from + value.len() == inner.len() {
+                return open.to_owned();
+            }
+            if quoted || !value.is_empty() {
+                (end, valued) = (from + value.len() + usize::from(quoted), true);
             }
         }
-        found.push((name, &inner[start..end]));
-        i = end;
-    }
-    found
-}
-
-fn stamp_tag(open: &str, nonce: &str) -> String {
-    let inner = &open[7.min(open.len())..];
-    let inner = inner.strip_suffix('>').map(|s| s.strip_suffix('/').unwrap_or(s)).unwrap_or(inner);
-    let mut kept: Vec<&str> = Vec::new();
-    let mut src = false;
-    for (name, written) in attributes(inner) {
-        if name == "nonce" {
+        if name.eq_ignore_ascii_case("nonce") {
             continue;
         }
-        if name == "src" {
-            src = true;
-        }
-        kept.push(written);
+        src |= name.eq_ignore_ascii_case("src");
+        out.push(if bare && name.starts_with('=') { '/' } else { ' ' });
+        out.push_str(&inner[at..end]);
+        bare = !valued;
     }
-    let attrs = if kept.is_empty() { String::new() } else { format!(" {}", kept.join(" ")) };
-    let stamp = if src { String::new() } else { format!(" nonce=\"{nonce}\"") };
-    format!("<script{attrs}{stamp}>")
+    if !src {
+        out.push_str(&format!(" nonce=\"{nonce}\""));
+    }
+    out.push('>');
+    out
 }
 
 /// S3's `/^\uFEFF?\s*<!doctype[^>]*>/i`, the BOM always dropped: the page
@@ -1907,6 +1890,45 @@ mod tests {
                 assert_eq!(at, there.then(|| html.rfind(OPEN).unwrap() + OPEN.len()), "{name}: the settings block");
             }
         }
+    }
+
+    /// A page that passes the lint runs as the lint read it: the tag written
+    /// has the attributes of the page's own, each with its value, in order,
+    /// and ours for its `nonce`. S3's stamp is held to the same pieces
+    /// (sidebar-pages-sandbox.test.mjs, "a stamped tag reads as it did").
+    #[test]
+    fn a_stamped_tag_reads_as_it_did() {
+        const PIECES: [&str; 11] = ["=", "/", " ", "a", "src", "nonce", "type=module", "\"", "'", "<", "\u{e9}"];
+        /// Each attribute, a value not written read as the empty one it is,
+        /// and the page after the tag.
+        fn read(html: &str) -> (Vec<(&str, &str)>, &str) {
+            let end = tag_end(html, 0);
+            let inner = html[..end].strip_suffix('>').unwrap_or(&html[..end]);
+            (attributes(&inner["<script".len()..], 0).into_iter().map(|(name, value, _)| (name, value.unwrap_or(""))).collect(), &html[end..])
+        }
+        let mut tags = vec![String::new()];
+        let mut seen = 0;
+        for _ in 0..5 {
+            for tag in &tags {
+                let html = format!("<script {tag}>go()</script>");
+                let out = stamp_scripts(&html, NONCE);
+                let (mut kept, rest) = read(&html);
+                seen += 1;
+                // A value left open takes the page's end with it: the parser
+                // drops the tag.
+                if rest.is_empty() {
+                    assert_eq!(out, html);
+                    continue;
+                }
+                kept.retain(|(name, _)| *name != "nonce");
+                if !kept.iter().any(|(name, _)| *name == "src") {
+                    kept.push(("nonce", NONCE));
+                }
+                assert_eq!(read(&out), (kept, rest), "{html} was written {out}");
+            }
+            tags = tags.iter().flat_map(|tag| PIECES.map(|piece| format!("{tag}{piece}"))).collect();
+        }
+        assert_eq!(seen, 1 + 11 + 11usize.pow(2) + 11usize.pow(3) + 11usize.pow(4));
     }
 
     /// Our part of the frame's document: everything before the page.

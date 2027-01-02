@@ -181,11 +181,12 @@ test("lint: an address is refused where a Page loads or calls it, and passed whe
   for (const f of FIX.system_colors) assert.equal(has(`<style>.a { color: ${f.value}; }</style>`, "raw-color"), f.refused, f.value);
 });
 
-// The hub's linter reads the same cases (`fonts_and_emoji_are_refused_as_the_app_refuses_them`).
+// The hub's linter reads the same cases (`a_position_fixed_in_a_script_is_found_where_the_app_finds_it`).
 test("lint: position: fixed is found where a script sets it, at its line, and never in a comment", () => {
   for (const f of FIX.position) assert.deepEqual(lintPage(f.html).filter((x) => x.rule === "position-fixed").map((x) => x.line), f.lines, f.name);
 });
 
+// The hub's linter reads the same cases (`fonts_and_emoji_are_refused_as_the_app_refuses_them`).
 test("lint: a family beside or behind a var() is held to the kit's, and a symbol drawn as text is no emoji", () => {
   const has = (html, rule) => lintPage(html).some((x) => x.rule === rule);
   for (const f of FIX.fonts) assert.equal(has(`<style>.a { ${f.css}; }</style>`, "font"), f.refused, f.css);
@@ -287,6 +288,17 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "declarations without ends": "<style>" + fill("a:b c:d url(//x var(--x, "),
     "whitespace in scripts": "<script>" + fill("          \n") + "location",
     "long names": "<" + fill("a") + " x>",
+    // `position` set to nothing, to a choice that goes on, and before spaces, `=`s and comments that do.
+    "positions": "<script>" + fill("position=") + "</script>",
+    "positions of choices": "<script>" + fill("position:a?b:") + "</script>",
+    "positions before spaces": "<script>" + fill("position:a" + " ".repeat(1000)) + "</script>",
+    "a position before spaces": "<script>position:" + fill(" ") + "</script>",
+    "a position before equals signs": "<script>position=a" + fill("=") + "</script>",
+    "positions before comments": "<script>" + fill("position=//\n") + "</script>",
+    "positions by name": "<script>" + fill("'position', ") + "</script>",
+    // Elements whose body is words: many, and one that holds the rest of the page.
+    "words in elements": fill("<xmp><script></xmp><noscript><style></noscript>"),
+    "words with no end": fill("<xmp><script></xmpx>"),
     "mixed rows": fill('<h1>a</h1><svg><rect fill=#fff/><linearGradient></linearGradient></svg><a href="javascript:x">y</a><script>location.reload()</script>\n'),
     // Kit 2's (Review 1 m4): controls left open, icon buttons, the SDK reached through itself, drags and dots.
     "unclosed icon buttons": fill("<button><svg>"),
