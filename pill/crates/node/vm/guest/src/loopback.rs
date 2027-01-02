@@ -534,9 +534,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_tunnel_to_port_0_or_to_nothing_or_ill_asked_says_why_and_ends() {
-        // Bound and never listening: it refuses, and no other test is given it.
+        // The port a held connection was made from: nothing ever listened
+        // there, so one more is refused. One only bound refuses on Linux, but
+        // macOS says nothing to a dial there. Both ends are held until the
+        // last dial is done, so no other test is given the port. Bound by
+        // hand: the system may give a port it picks by itself to another
+        // connection too.
+        let (peer, peer_port) = listener().await;
         let held = tokio::net::TcpSocket::new_v4().unwrap();
         held.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let held = soon("the held connection", held.connect((Ipv4Addr::LOCALHOST, peer_port).into())).await.unwrap();
         let closed = held.local_addr().unwrap().port();
         for (ask, why) in [
             (r#"{"port":0}"#.to_owned(), "port 0"),
@@ -553,6 +560,7 @@ mod tests {
             assert_eq!(soon("the end", read_frame(&mut ours)).await.unwrap(), None);
             soon("the agent lets go", served).await.unwrap().unwrap();
         }
+        drop((held, peer));
     }
 
     #[tokio::test]

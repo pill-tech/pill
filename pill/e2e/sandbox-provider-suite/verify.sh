@@ -80,8 +80,7 @@ step() {
     build)
       rust
       cargo --version
-      # Debug builds: the suite drives them, it does not time them. The hub's also builds
-      # in about half the time; the node's, below, does not.
+      # Debug builds: the suite drives them, it does not time them.
       cargo build -p pill-hub
       # The hub puts at most 256 MiB of pill-node into a thread's sandbox (sandbox_bin.rs MAX_BIN_BYTES). An
       # unoptimised one is past that even stripped (~287 MiB), so the node alone is built at opt-level 1, without
