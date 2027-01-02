@@ -637,14 +637,28 @@ export function repoOfUrl(url) {
 }
 
 /**
- * The repository `labels.repo` names when it is not `repo` (the checkout's,
- * repoOfUrl), or null: one of them names none, or they agree. Such a root is
+ * The repository a root's `repo` label names, however it is spelled: a remote's URL, `github.com/owner/name`, a `.git`
+ * at its end, all as `owner/name`; a bare `name` as it is. Null for anything else.
+ */
+function labelRepo(value) {
+  const url = repoOfUrl(value);
+  if (url) return url;
+  const name = String(value ?? "").trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+  const path = name.replace(/^[a-z\d-]+(?:\.[a-z\d-]+)+\/(?=[^/]+\/)/, "");
+  return repoName(path) ?? (/^[\w.-]+$/.test(path) ? path : null);
+}
+
+/**
+ * The repository `labels.repo` names (labelRepo) when it is not `repo` (the
+ * checkout's, repoOfUrl), or null: one of them names none, or they agree. A
+ * bare name is held against the checkout's own name alone. Such a root is
  * left ready, not ejected: a train run in its own repository takes it, and a
  * train run in the wrong checkout ejects nobody.
  */
 export function otherRepo(labels, repo) {
-  const named = repoName(labels?.repo);
-  return repo && named && named !== repo ? named : null;
+  const named = labelRepo(labels?.repo);
+  if (!repo || !named) return null;
+  return named === (named.includes("/") ? repo : repo.split("/").at(-1)) ? null : named;
 }
 
 /** `priority` (or the older `prio`) p0..p2 first, unlabelled next, p3 and below last. */
@@ -2869,12 +2883,14 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
   ]],
   ["offstage-contract", ["pill/client/app/src/deliverables/library/nativeStage.ts", "pill/client/app/src/platform/native.ts", "pill/desktop/src/offstage.rs"]],
   // It also walks the web app's and client/sync's sources, through the guard it tests: MOBILE_OTA_COMPAT's own step runs
-  // that on a change to any of them. These it reads by name.
+  // that on a change to any of them. These it reads by name, or loads with that guard (client/app/tools).
   ["ota-compat-guard", [
     ".github/workflows/ci.yml",
     ".github/workflows/release.yml",
     "pill/client/app/src/files/relayStream.ts",
     "pill/client/app/src/platform/native.ts",
+    "pill/client/app/tools/list-unit-tests.mjs",
+    "pill/client/app/tools/run-directly.mjs",
     "pill/scripts/check-mobile-ota-compat.mjs",
     "pill/scripts/pill-merge-train.mjs",
     "pill/scripts/pill-redpill-release",
@@ -2919,6 +2935,8 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
     "pill/client/app/src/settings/licenses/catalog.ts",
     "pill/client/app/src/settings/licenses/notices.ts",
     "pill/crates/release/keys/",
+    // Run as a program. What that loads from client/app/tools is not listed: ota-compat-guard has it, and this takes
+    // three minutes.
     "pill/scripts/check-mobile-ota-compat.mjs",
   ]],
   ["sync-web", ["pill/client/app/index.html", "pill/crates/release/keys/redpill-root.json", "pill/crates/release/keys/root.json"]],
@@ -5036,7 +5054,7 @@ export function runBatch(opts, deps) {
     ready = queued.filter((c) => !otherRepo(c.labels, repo));
     const elsewhere = queued
       .filter((c) => otherRepo(c.labels, repo))
-      .map((c) => ({ seq: c.seq, branch: c.labels.branch || null, reason: `repo=${c.labels.repo} is another repository than this checkout's ${repo}` }));
+      .map((c) => ({ seq: c.seq, branch: c.labels.branch || null, reason: `repo=${otherRepo(c.labels, repo)} is another repository than this checkout's ${repo}` }));
     if (adopt) {
       const b = baseNow();
       if (b) {
@@ -5600,9 +5618,9 @@ export function verifyAndBisect({ git, base, live, stack: given = null, build, v
   return { live: [], stack: emptyStack(base), ejected, deferred };
 }
 
-/** The repository every merged candidate's `repo` label names (`owner/name`); none when one names none, or another. */
+/** The repository every merged candidate's `repo` label names (labelRepo, as `owner/name`); none when one names none, a bare name or another. */
 export function mergedRepo(merged) {
-  const repos = new Set(merged.map((m) => repoName(m.cand.labels.repo)));
+  const repos = new Set(merged.map((m) => repoName(labelRepo(m.cand.labels.repo))));
   const [repo] = repos;
   return repos.size === 1 && repo ? repo : undefined;
 }

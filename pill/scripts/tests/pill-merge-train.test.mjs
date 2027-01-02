@@ -15,6 +15,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
+import { importSpecifiers, lex } from "../../client/app/tools/list-unit-tests.mjs";
 import * as train from "../pill-merge-train.mjs";
 import {
   worktreeHolding,
@@ -1246,28 +1247,68 @@ test("mobile reads drift guard: every file outside pill/mobile its static checks
   for (const f of found.get("sprite-glyph")) assert.ok(touchesBrandIcons([f], tree), f);
 });
 
+test("mobileOutsideReads: a read is found whatever its line's comments hold, one in a comment is none, and a tool's own imports count", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pill-merge-train-reads-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (file, text) => (mkdirSync(dirname(join(root, file)), { recursive: true }), writeFileSync(join(root, file), text));
+  for (const f of ["desktop/Cargo.toml", "desktop/src/main.rs", "client/app/index.html"]) write(`pill/${f}`, "");
+  write("pill/client/app/tools/deep.mjs", "");
+  write("pill/client/app/tools/helper.mjs", 'import "./deep.mjs";\n');
+  write("pill/scripts/tool.mjs", 'import {\n  help,\n} from "../client/app/tools/helper.mjs";\nread("../desktop/Cargo.toml");\n');
+  const check = `${MOBILE_PKG}/scripts/x.test.mjs`;
+  const reads = (text) => (write(check, text), [...mobileOutsideReads(check, root)].sort());
+  const cargo = ["pill/desktop/Cargo.toml"];
+  for (const line of [
+    `/* the desktop's */ read("../desktop/Cargo.toml"); // it's`,
+    `/* the desktop's */ read('../desktop/Cargo.toml'); // it's`,
+    "/* the `desktop */ read(`../desktop/Cargo.toml`); // `",
+    `/* 5" */ read("../desktop/Cargo.toml"); // 6"`,
+    `assert.match(s, /it's/); read("../desktop/Cargo.toml"); // it's`,
+    `const s = "// it's"; read("../desktop/Cargo.toml");`,
+  ]) assert.deepEqual(reads(`${line}\n`), cargo, line);
+  assert.deepEqual(reads('// read("../desktop/Cargo.toml")\n/* read("../client/app/index.html") */\n'), [], "commented out");
+  // A template's start, up to its first `${`, is a folder; what follows a `${…}` is no path of its own.
+  assert.deepEqual(reads('const at = `../desktop/${dir}/x`; read("src/main.rs");\n'), ["pill/desktop/src/main.rs"]);
+  assert.deepEqual(reads("const at = `${dir}../desktop/Cargo.toml`;\n"), []);
+  // What it imports from outside, and that in turn, but not what those read.
+  assert.deepEqual(reads('const { x } = await import("../../client/app/tools/helper.mjs");\n'), ["pill/client/app/tools/deep.mjs", "pill/client/app/tools/helper.mjs"]);
+  assert.deepEqual(reads('import { x } from "../../scripts/tool.mjs";\n'), ["pill/client/app/tools/deep.mjs", "pill/client/app/tools/helper.mjs", "pill/scripts/tool.mjs"]);
+});
+
 // The files outside pill/mobile that a mobile check names, with the modules of pill/mobile's it imports: every string
-// that is, from the package or its scripts/, a `../` path to a file; or, under a folder such a path names (and any folder
-// named under that), a file. A template counts up to its first `${`, as a folder. Not a file pill/mobile has too, nor what
-// is built (dist, node_modules). A path worked out, or read by a program the check runs, is not seen.
+// in their code (no comment's) that is, from the package or its scripts/, a `../` path to a file; or, under a folder such
+// a path names (and any folder named under that), a file. A template counts up to its first `${`, as a folder. Not a file pill/mobile has too, nor what
+// is built (dist, node_modules). And what a module it imports from outside imports in turn, though not what that reads.
+// A path worked out, or read by a program the check runs, is not seen.
 function mobileOutsideReads(test, root) {
   const at = (p) => lstatSync(join(root, p), { throwIfNoEntry: false });
   const inside = (p) => p === MOBILE_PKG || p.startsWith(`${MOBILE_PKG}/`);
   const skipped = (p) => inside(p) || /(^|\/)(node_modules|dist)(\/|$)/.test(p);
+  // Its strings, a template's up to its first `${` (what follows one is none), and the modules it imports.
+  const scan = (file) => {
+    const { code, literals } = lex(readFileSync(join(root, file), "utf8"));
+    const strings = [...code.matchAll(/(`?)"@L(\d+)@"(\$\{)?/g)].flatMap(([, tick, n, cut]) => {
+      const { kind, value } = literals[n];
+      if (kind === "template" && !tick) return [];
+      return kind === "template" && cut ? [value.replace(/[^/]*$/, "")] : [value];
+    });
+    const imports = importSpecifiers(code, literals).filter((from) => /^\.\.?\//.test(from)).map((from) => normPath(`${dirname(file)}/${from}`));
+    return { file, strings, imports };
+  };
   const modules = [];
+  const out = new Set();
+  const loaded = new Set();
   const enter = (file) => {
-    if (modules.some((m) => m.file === file)) return;
-    const text = readFileSync(join(root, file), "utf8");
-    modules.push({ file, text });
-    for (const [, from] of text.matchAll(/^import [^;]*? from "(\.\/[^"]+)";$/gm)) enter(normPath(`${dirname(file)}/${from}`));
+    if (loaded.has(file) || !at(file)?.isFile()) return;
+    loaded.add(file);
+    const module = scan(file);
+    if (inside(file)) modules.push(module);
+    else if (!skipped(file)) out.add(file);
+    for (const from of module.imports) enter(from);
   };
   enter(test);
-  const out = new Set();
-  for (const { file, text } of modules) {
-    const said = new Set([...text.matchAll(/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)]
-      .map((m) => m[1] ?? m[2] ?? m[3])
-      .map((s) => (s.includes("${") ? s.slice(0, s.indexOf("${")).replace(/[^/]*$/, "") : s))
-      .filter((s) => /^[\w./@-]+$/.test(s) && !s.startsWith("/")));
+  for (const { file, strings } of modules) {
+    const said = new Set(strings.filter((s) => /^[\w./@-]+$/.test(s) && !s.startsWith("/")));
     const folders = new Set();
     const take = (path) => {
       if (skipped(path) || folders.has(path) || out.has(path)) return;
@@ -1501,7 +1542,9 @@ test("locks: compare-and-set acquire, contention, holder-checked release", () =>
 test("the repository of a batch is the one every candidate names, or none", () => {
   const of = (...repos) => mergedRepo(repos.map((repo) => ({ cand: { labels: { repo } } })));
   assert.equal(of("pill-tech/pill", "Pill-Tech/Pill "), "pill-tech/pill");
-  for (const none of [of(), of(undefined), of("pill-tech/pill", undefined), of("pill-tech/pill", "acme/web"), of("pill"), of("https://KEY@github.com/acme/web")]) assert.equal(none, undefined);
+  for (const none of [of(), of(undefined), of("pill-tech/pill", undefined), of("pill-tech/pill", "acme/web"), of("pill"), of("pill-tech/pill", "pill")]) assert.equal(none, undefined);
+  assert.equal(of("pill-tech/pill", "pill-tech/pill.git", "github.com/pill-tech/pill"), "pill-tech/pill", "one repository, however it is spelled");
+  assert.equal(of("https://KEY@github.com/acme/web"), "acme/web", "never the key in its address");
 });
 
 test("happy path: stacks clean branches, pushes main fast-forward, labels merged, closes items, frees locks", (t) => {
@@ -7958,12 +8001,29 @@ test("CliBoard's branch tools over mcp: their names, arguments and timeout, and 
   assert.deepEqual(refusal("not a fast-forward: main moved"), [false, false]);
   // The hub's own words (git_handoff.rs): a worker, a Hive a routine capped, a thread that may push nothing.
   const read = new Set();
-  const source = (file) => (read.add(`pill/crates/${file}`), readFileSync(resolve(dirname(SCRIPT), "../crates", file), "utf8"));
+  // Its code alone: a comment that still says the words would hide that the hub no longer does.
+  const source = (file) => (read.add(`pill/crates/${file}`), readFileSync(resolve(dirname(SCRIPT), "../crates", file), "utf8").replace(/^\s*\/\/.*$/gm, ""));
   const src = source("hub/src/git_handoff.rs");
   for (const words of ["this thread pushes wip/<slug> and other unprotected branches alone", "this Hive thread is capped to wip/<slug>", "this thread may push no branch"]) {
     assert.ok(src.includes(words), `the hub no longer says: ${words}`);
     assert.deepEqual(refusal(`\`main\` is a protected branch: ${words}`), [false, true]);
   }
+  // Whose branch it is (hive_alone, and the two refusals beside it), as it reads to a worker and to a capped Hive's seat.
+  for (const [words, why] of [
+    ['"only the Hive {does}"', "`native-v1` is on origin already, and no push of your line of work through Pill made it: only the Hive moves it"],
+    ["it was moved or made again outside it, so only the Hive replaces or deletes it", "fix/a is not built on your line of work's last push of it: it was moved or made again outside it, so only the Hive replaces or deletes it"],
+    ['"this Hive thread is capped as a worker is ({cap}), so only an uncapped Hive {does}"', "this Hive thread is capped as a worker is (routine provenance), so only an uncapped Hive moves it"],
+    ["another line of work: this Hive thread is capped as a worker is ({cap})", "fix/a was pushed by thr_2, another line of work: this Hive thread is capped as a worker is (routine provenance)"],
+  ]) {
+    assert.ok(src.includes(words), `the hub no longer says: ${words}`);
+    assert.deepEqual(refusal(why), [false, true], why);
+  }
+  // A thread in an isolated VM is refused before that, as it publishes.
+  const vm = "a thread in an isolated VM publishes and fetches no branch through its machine";
+  assert.ok(src.includes(vm), `the hub no longer says: ${vm}`);
+  refuses(`${vm}: git would run outside the VM`);
+  const unpublished = push();
+  assert.deepEqual([unpublished.ok, unpublished.final, /^branch_publish: /.test(unpublished.error)], [false, true, true]);
   const stillSays = (file, all) => {
     const text = source(file);
     for (const words of all) assert.ok(text.includes(words), `${file} no longer says: ${words}`);
@@ -8017,7 +8077,18 @@ test("repoOfUrl / otherRepo: the checkout's repository from its remote, and a ro
   for (const url of ["/srv/git/pill-tech/pill.git", "../pill.git", "file:///srv/git/pill.git", "https://github.com/", "", null, undefined]) assert.equal(repoOfUrl(url), null, String(url));
   assert.equal(otherRepo({ repo: " Pill-Tech/Pill-Link " }, "pill-tech/pill"), "pill-tech/pill-link");
   for (const labels of [{ repo: "Pill-Tech/Pill" }, { repo: "pill" }, { repo: "" }, {}, undefined]) assert.equal(otherRepo(labels, "pill-tech/pill"), null);
-  assert.equal(otherRepo({ repo: "pill-tech/pill-link" }, null), null, "a checkout that names none holds nobody back");
+  // However the label spells it: with a host or a whole address, with .git, or the bare name.
+  for (const [named, ...spellings] of [
+    [null, "github.com/pill-tech/pill", "GitHub.com/Pill-Tech/Pill.git", "pill-tech/pill.git", "pill-tech/pill/", "pill.git", "Pill", "https://github.com/pill-tech/pill.git", "https://KEY@github.com/pill-tech/pill", "git@github.com:pill-tech/pill.git"],
+    ["pill-tech/pill-link", "github.com/pill-tech/pill-link", "pill-tech/pill-link.git", "https://KEY@github.com/pill-tech/pill-link.git", "git@github.com:pill-tech/pill-link"],
+    ["pill-link", "pill-link", " Pill-Link.git "],
+    ["pill-router", "pill-router"],
+    ["acme/pill", "acme/pill", "github.com/acme/pill"],
+    ["group.x/sub/pill", "https://git.example.com/group.x/sub/pill"],
+    [null, "the pill repository", "/srv/git/pill-tech/pill-link.git", "https://github.com/"],
+  ]) for (const repo of spellings) assert.equal(otherRepo({ repo }, "pill-tech/pill"), named, repo);
+  assert.equal(otherRepo({ repo: "pill" }, "pill-tech/pill-link"), "pill", "a bare name is the checkout's own, or another");
+  for (const repo of ["pill-tech/pill-link", "pill-link"]) assert.equal(otherRepo({ repo }, null), null, "a checkout that names none holds nobody back");
 });
 
 test("a root whose repo label names another repository stays ready: never fetched, no slot of the batch, and what stacks on it waits", (t) => {
