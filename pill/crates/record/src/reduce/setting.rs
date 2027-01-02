@@ -5442,7 +5442,7 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         }
         (Command::DiscussionCreate(a), _) => (format!("Open a discussion on {machine}"), String::new(), [a.title.trim(), a.first_message.trim()].join("\n")),
         (_, Some(moved)) => {
-            let named = on_one_line(&moved.title);
+            let named = on_one_line(&super::assistant::title_for(ctx.conn, &Actor::Hub, moved)?);
             let named = if named.is_empty() { "this thread" } else { named.as_str() };
             match (&onto, under.as_slice()) {
                 (Some(onto), []) => (format!("Move {named}{to}"), runs_text(ctx, moved)?, then_text(ctx, onto, true)?),
@@ -5566,7 +5566,7 @@ fn runs_text(ctx: &Ctx, moved: &Thread) -> R<String> {
 /// A thread under a moved one, in the words of the ask: by its title only
 /// where the asking thread sees it.
 fn helper_text(ctx: &Ctx, helper: &Thread) -> R<String> {
-    let title = on_one_line(&helper.title);
+    let title = on_one_line(&super::assistant::title_for(ctx.conn, &Actor::Hub, helper)?);
     Ok(if title.is_empty() || !super::run::actor_sees_thread(ctx, helper)? { "a thread under it".to_owned() } else { title })
 }
 
@@ -6606,7 +6606,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 // A job the record would refuse is refused now, never asked of
                 // the member first.
                 let (thread, remote) = super::job::checked(ctx, a)?;
-                let name = Some(thread.title.trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| "this thread".into());
+                let name = Some(super::assistant::title_for(ctx.conn, &Actor::Hub, &thread)?.trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| "this thread".into());
                 // The secrets it is given, by name, under the command.
                 let given = super::job::secrets_words(&a.secrets);
                 // The folder it runs in, when one is named.

@@ -1150,3 +1150,48 @@ async fn a_name_kept_from_before_is_told_safe_by_every_read_of_its_conversation(
     }
     w.hub.stop().await;
 }
+
+/// The rows a thread reads with no transcripts laid over them, what the hub
+/// itself noted of a contact's conversation, and how its routine's runs are
+/// summed up, all kept from before by an address of theirs: told without it.
+/// The member reads each as it is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_notices_and_runs_kept_under_an_address_are_told_without_it() {
+    let w = world("thread-search-legacy-rows").await;
+    let (thread, me) = (w.t("maya"), w.me());
+    let assistant = Actor::Thread { thread: w.t("owners") };
+    let maya = maya_kept_under(&w, MAYA_PHONE).await;
+    let noted = NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text: format!("\"{MAYA_PHONE}\" stopped.\nAsk {MAYA_PHONE} again."), key: Some("legacy-note".into()), project: None, thread: Some(thread.clone()), supersedes: Vec::new() };
+    let notice: NoticeId = made(&apply(&w.hub, "note", Actor::Hub, Command::NoticePost(noted)).await);
+    let upsert = serde_json::from_value(json!({ "name": "assistant.routine.upsert", "args": { "name": "Plan", "owner": maya, "line": "imessage", "when": { "kind": "manual" }, "text": "Her plan", "on": true, "to": { "kind": "thread", "thread": thread } } })).unwrap();
+    let routine: RoutineId = made(&apply(&w.hub, "routine-hers", me.clone(), upsert).await);
+    apply(&w.hub, "run-hers", Actor::Hub, Command::HubRunStarted(RunStart { id: None, routine: routine.clone(), asked: true, cause: None })).await;
+    {
+        let db = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let sql = "UPDATE r_run SET body = json_set(body, '$.summary', ?2) WHERE json_extract(body, '$.routine') = ?1";
+        assert_eq!(db.execute(sql, [routine.as_str(), &format!("Sent to {MAYA_PHONE}")]).unwrap(), 1);
+    }
+    let read = |actor: Actor, name: &'static str, args: Value| {
+        let record = &w.hub.record;
+        async move {
+            let with = ReadWith { now: T0 + 3_600_000, transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+            Box::pin(pill_hub::board::read(record, &with, &actor, name, args)).await.unwrap_or_else(|why| panic!("{name}: {why}"))
+        }
+    };
+    for (name, args, one, field, kept, told) in [
+        ("record.rows", json!({ "collection": "threads", "limit": 50 }), thread.to_string(), "title", MAYA_PHONE.to_owned(), SOMEONE),
+        ("record.rows", json!({ "collection": "notices", "limit": 50 }), notice.to_string(), "text", format!("Ask {MAYA_PHONE} again."), "Ask someone again."),
+        ("record.rows", json!({ "collection": "runs", "limit": 50 }), routine.to_string(), "summary", format!("Sent to {MAYA_PHONE}"), "Sent to someone"),
+    ] {
+        for (reader, want) in [(&assistant, told), (&me, kept.as_str())] {
+            let answer = read(reader.clone(), name, args.clone()).await;
+            let row = answer["rows"].as_array().unwrap().iter().find(|row| row["id"] == *one || row["routine"] == *one).unwrap_or_else(|| panic!("{args} to {reader:?}: {answer}"));
+            let said = row[field].as_str().unwrap();
+            assert!(said.contains(want) && (reader == &me || !said.contains(MAYA_PHONE)), "{args} to {reader:?}: {said:?}");
+        }
+    }
+    let resolved = read(assistant, "entities.resolve", json!({ "ids": [notice] })).await.to_string();
+    assert!(resolved.contains(SOMEONE) && !resolved.contains(MAYA_PHONE), "{resolved}");
+    w.hub.stop().await;
+}

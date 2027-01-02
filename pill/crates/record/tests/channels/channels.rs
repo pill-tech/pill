@@ -3808,7 +3808,7 @@ fn a_line_message_before_the_hub_says_what_the_turn_takes_never_overtakes_the_he
 fn a_contacts_answer_steers_the_owners_running_assistant_and_leaves_his_reply() {
     let mut w = with_custom_chat();
     let member_line = at("user_id", "me");
-    let ana = contact(&mut w, "Ana", vec![address("Chat", Some("user_id"), "ana")]);
+    let ana = contact(&mut w, "Ana", vec![address("Chat", Some("user_id"), "u-ana")]);
     let assistant = workspace(&w).assistant_thread.unwrap();
     w.hub(Command::HubChannelReceived(came("Chat", member_line.clone(), "Ask Ana about Friday", "c-1"))).unwrap();
     // The assistant asks her, by name, with the member's yes.
@@ -3829,7 +3829,7 @@ fn a_contacts_answer_steers_the_owners_running_assistant_and_leaves_his_reply() 
     running(&mut w, &assistant);
 
     // A reaction first: steered, and she is still waited for.
-    let mut liked = came("Chat", at("user_id", "ana"), "👍", "evt-1");
+    let mut liked = came("Chat", at("user_id", "u-ana"), "👍", "evt-1");
     liked.event = InboundEvent::Reaction;
     let applied = w.hub(Command::HubChannelReceived(liked)).unwrap();
     assert_eq!(landed(&applied), assistant);
@@ -3837,7 +3837,7 @@ fn a_contacts_answer_steers_the_owners_running_assistant_and_leaves_his_reply() 
     assert_eq!(detail["via_event"], "reaction");
     assert!(thread(&w, &assistant).wrote_to.iter().any(|wrote| wrote.contact == ana && wrote.awaiting.is_some()), "a reaction is no answer");
 
-    let applied = w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "ana"), "Yes, after 7", "a-1"))).unwrap();
+    let applied = w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "u-ana"), "Yes, after 7", "a-1"))).unwrap();
     assert_eq!(landed(&applied), assistant);
     let detail = the_steer(&applied);
     assert_eq!(detail["by"], serde_json::json!(Actor::Outside { name: "Ana".into() }));
@@ -4275,7 +4275,7 @@ fn a_joined_burst_with_files_that_waited_is_steered_in_whole() {
 fn a_contacts_answer_that_waited_on_the_owners_assistant_is_steered_in_and_leaves_his_reply() {
     let mut w = with_custom_chat();
     let member_line = at("user_id", "me");
-    let ana = contact(&mut w, "Ana", vec![address("Chat", Some("user_id"), "ana")]);
+    let ana = contact(&mut w, "Ana", vec![address("Chat", Some("user_id"), "u-ana")]);
     let assistant = workspace(&w).assistant_thread.unwrap();
     w.hub(Command::HubChannelReceived(came("Chat", member_line.clone(), "Ask Ana about Friday", "c-1"))).unwrap();
     let ask = send(Some("Chat"), Some("Ana"), &["Free Friday?"]);
@@ -4290,7 +4290,7 @@ fn a_contacts_answer_that_waited_on_the_owners_assistant_is_steered_in_and_leave
     }
     // He writes in the app; her answer comes before that turn runs.
     w.ok(w.member(), Command::ThreadSend(ThreadText { thread: assistant.clone(), text: "Any news?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
-    w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "ana"), "Yes, after 7", "a-1"))).unwrap();
+    w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "u-ana"), "Yes, after 7", "a-1"))).unwrap();
     let row = thread(&w, &assistant);
     let app = row.queued.iter().find(|m| m.text == "Any news?").unwrap().id.clone();
     assert!(row.queued.iter().any(|m| m.text == "Yes, after 7" && m.by == Actor::Outside { name: "Ana".into() }), "the premise: hers waits: {:?}", row.queued);

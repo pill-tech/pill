@@ -1138,6 +1138,97 @@ fn names_kept_from_before_are_told_safe_by_every_read_of_past_work() {
     assert_eq!(row_of(&s.w, &danas).title, "Dana Lee");
 }
 
+/// A change kept of a contact says them by the name they had then, and in
+/// its rows by every address they had: a thread is told none of either,
+/// theirs still or not, with the contact there or removed. A name that is
+/// one is still said.
+#[test]
+fn a_change_kept_under_an_address_is_told_a_thread_without_it() {
+    const WAS: &str = "+15550112";
+    const SINCE: &str = "+15550114";
+    let mut s = setup();
+    let assistant = World::agent(&owners_assistant(&mut s));
+    let dana = contact(&mut s, "Dana", WAS, Tier::Trusted);
+    rename(&mut s, &dana, WAS);
+    let tier = |tier: Tier| Command::AssistantContactSetTier(ContactSetTier { contact: dana.clone(), access: AccessChoice::preset(tier) });
+    s.w.ok(s.w.member(), tier(Tier::ReadOnly));
+    let moved = latest_audit(&s.w, |e| e.summary.contains(" moved to ")).expect("audited");
+    assert_eq!(moved.subject.name, WAS, "the premise: kept by the address");
+    routine_of(&mut s, Some(dana.clone()), "Morning plan", false);
+    // Called Dana again, and reached at another number since.
+    let at_phone = |phone: &str| Address { channel: "imessage".into(), address: phone.into(), kind: Some("phone".into()) };
+    let update = ContactAssistantUpdate { contact: dana.clone(), name: Some("Dana".into()), runs_at: None, agent: None, add_addresses: vec![at_phone(SINCE)], remove_addresses: vec![at_phone(WAS)], sms: None, member_names: Vec::new() };
+    s.w.ok(s.w.member(), Command::AssistantContactUpdate(update));
+    s.w.ok(s.w.member(), tier(Tier::Trusted));
+
+    let safe = |s: &Setup, when: &str| {
+        let all = s.w.store.all::<AuditEntry>().unwrap();
+        let mut named = 0;
+        for entry in all.iter().filter(|e| ["contact", "request", "routine"].contains(&e.subject.kind.as_str())) {
+            let said = s.w.store.audit_told(entry).unwrap();
+            for text in [&said.summary, &said.subject.name] {
+                assert!(!text.is_empty() && !text.contains(WAS) && !text.contains(SINCE), "{when}: {text:?} of {:?}", entry.summary);
+            }
+            named += usize::from(said.summary.contains("Dana"));
+        }
+        assert!(named > 0, "{when}: her own name is still said");
+        let said = s.w.store.audit_told(&moved).unwrap();
+        assert!(said.summary.contains(" moved to "), "{when}: what was done is still said: {}", said.summary);
+    };
+    safe(&s, "there");
+    let undo = Command::AssistantAuditUndo(AuditUndo { entry: moved.id.clone() });
+    let refused = s.w.refused(assistant.clone(), undo.clone()).to_string();
+    assert!(refused.contains(" changed again since") && !refused.contains(WAS), "{refused}");
+    s.w.ok(s.w.member(), Command::ContactRemove(OnContact { contact: dana.clone() }));
+    safe(&s, "removed");
+    let refused = s.w.refused(assistant, undo).to_string();
+    assert!(!refused.contains(WAS) && !refused.contains(SINCE), "{refused}");
+}
+
+/// A conversation still titled and registered under an address its contact
+/// gave up, and is no longer called by, is told without it.
+#[test]
+fn a_conversation_kept_under_an_address_given_up_is_told_without_it() {
+    const WAS: &str = "+15550112";
+    let (mut s, path) = setup_on_disk("legacy-given-up");
+    let dana = contact(&mut s, "Dana", WAS, Tier::Trusted);
+    let danas = conversation(&s.w, &dana).id;
+    kept_under(&path, &dana, &danas, WAS);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for (field, kept) in [("name", r#""Dana""#), ("addresses", "[]")] {
+        let sql = format!("UPDATE r_contact SET body = json_set(body, '$.{field}', json(?2)) WHERE id = ?1");
+        assert_eq!(conn.execute(&sql, [dana.as_str(), kept]).unwrap(), 1, "{field}");
+    }
+    let assistant = World::agent(&owners_assistant(&mut s));
+    let all = ThreadsIndexArgs { all_projects: true, include_history: true, ..ThreadsIndexArgs::default() };
+    let index = s.w.store.threads_index(&assistant, &all, s.w.now).unwrap();
+    let entry = index.threads.iter().find(|e| e.thread == danas).expect("listed");
+    assert_eq!((entry.current.title.as_str(), entry.current.short_desc.as_str()), ("Dana", "Talks with Dana about dinner"));
+    for text in told(&index).iter().chain(&told(&s.w.store.work_history(&assistant, &danas).unwrap())) {
+        assert!(!text.contains(WAS), "{text:?}");
+    }
+}
+
+/// A routine that says its words in a contact's conversation sums its runs
+/// up by that title: never an address it is kept under, nor in what was
+/// written of a run before.
+#[test]
+fn a_run_into_a_conversation_kept_under_an_address_is_summed_up_without_it() {
+    const ALI: &str = "+15550113";
+    let (mut s, path) = setup_on_disk("legacy-runs");
+    let ali = contact(&mut s, "Ali", ALI, Tier::Trusted);
+    let alis = conversation(&s.w, &ali).id;
+    let routine = routine_with(&mut s, Some(ali.clone()), "Morning plan", true, RoutineWhen::Manual, Some(RoutineTarget::Thread { thread: alis.clone() }));
+    kept_under(&path, &ali, &alis, ALI);
+    run_now(&mut s, &routine);
+    let run = s.w.store.all::<Run>().unwrap().into_iter().find(|run| run.routine == routine).expect("it ran");
+    assert!(!run.summary.contains(ALI), "{run:?}");
+    let words = s.w.store.run_words(&routine).unwrap().expect("a contact's conversation");
+    assert_eq!(words.said(&format!("Sent to {ALI}")), "Sent to someone");
+    let plain = you_routine(&mut s, "Bills");
+    assert!(s.w.store.run_words(&plain).unwrap().is_none_or(|words| words.said("Sent to Inbox watch") == "Sent to Inbox watch"));
+}
+
 /// Someone in a group the line showed no name for is kept by their address
 /// in what was stored of it: one of the others to a thread, never that.
 #[test]

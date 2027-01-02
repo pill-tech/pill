@@ -833,7 +833,7 @@ fn thread_named_for(ctx: &Ctx, sight: &Sight, thread: &ThreadId) -> R<String> {
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
         return Ok("a thread".to_owned());
     };
-    Ok(if sight.sees_thread_row(ctx, &row)? { thread_title(&row) } else { "a thread".to_owned() })
+    Ok(if sight.sees_thread_row(ctx, &row)? { thread_title(ctx, &row)? } else { "a thread".to_owned() })
 }
 
 /// A connection's name as the asker may read it ([`named_for`]).
@@ -6283,8 +6283,10 @@ fn gist(text: &str) -> String {
     }
 }
 
-fn thread_title(row: &Thread) -> String {
-    if row.title.trim().is_empty() { "a new thread".to_owned() } else { row.title.clone() }
+/// A thread's title in what a run or an ask says, which threads read: a
+/// contact's conversation as they are told it.
+fn thread_title(ctx: &Ctx, row: &Thread) -> R<String> {
+    if row.title.trim().is_empty() { Ok("a new thread".to_owned()) } else { super::assistant::title_for(ctx.conn, &Actor::Hub, row) }
 }
 
 /// The context a `same_thread` routine's thread (`prior`) may reach before
@@ -6323,12 +6325,12 @@ const HANDOFF_MOST_BYTES: usize = 4_000;
 
 /// What a test run says of a thread at its ceiling: it would be cleared in
 /// place, and what the run would say there.
-fn would_clear(thread: &Thread, used: u64, threshold: u64, text: &str) -> Dispatched {
-    Dispatched::said(format!(
+fn would_clear(ctx: &Ctx, thread: &Thread, used: u64, threshold: u64, text: &str) -> R<Dispatched> {
+    Ok(Dispatched::said(format!(
         "A test run: {} is at {used}/{threshold} context tokens, so it would clear context in place on the same thread and say: {}",
-        thread_title(thread),
+        thread_title(ctx, thread)?,
         gist(text)
-    ))
+    )))
 }
 
 /// What a routine's thread is told first once its context reached its
@@ -6362,6 +6364,31 @@ fn rotation_handoff(ctx: &Ctx, row: &Routine, used: u64, threshold: u64) -> R<St
     Ok(out)
 }
 
+/// How the words kept of a routine's runs are told to a thread, where its
+/// turns go to a contact's conversation: `Sent to ...` says its title as it
+/// was kept then.
+pub(crate) fn run_words(conn: &rusqlite::Connection, routine: &RoutineId) -> R<Option<RunWords>> {
+    let Some(row) = ctx::get::<Routine>(conn, routine.as_str())? else { return Ok(None) };
+    let to = match row.does.target() {
+        Some(RoutineTarget::Thread { thread }) => Some(thread),
+        _ => row.last_thread.clone(),
+    };
+    let Some(thread) = to.map(|thread| super::registry::any_thread(conn, thread.as_str())).transpose()?.flatten() else { return Ok(None) };
+    Ok(super::assistant::Owners::of(conn)?.words(&Actor::Hub, &thread)?.map(|words| RunWords { words, title: thread.title }))
+}
+
+/// See [`run_words`].
+pub struct RunWords {
+    words: ContactWords,
+    title: String,
+}
+
+impl RunWords {
+    pub fn said(&self, text: &str) -> String {
+        self.words.lines(text, &self.title)
+    }
+}
+
 /// A routine's last [`HANDOFF_RUNS`] finished runs, newest first, one line
 /// each (`ok: Sent to Inbox watch`), those that said nothing left out: each
 /// line at most [`HANDOFF_RUN_LINE_MAX`] bytes, all at most
@@ -6374,9 +6401,11 @@ fn recent_runs(ctx: &Ctx, routine: &RoutineId) -> R<String> {
     );
     let mut runs = ctx.list::<Run>(&recent, &[Sql::Text(routine.to_string())])?;
     runs.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.as_str().cmp(a.id.as_str())));
+    let words = run_words(ctx.conn, routine)?;
     let mut out = String::new();
     for run in runs {
-        let summary = run.summary.split_whitespace().collect::<Vec<_>>().join(" ");
+        let summary = words.as_ref().map_or_else(|| run.summary.clone(), |words| words.said(&run.summary));
+        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
         if summary.is_empty() {
             continue;
         }
@@ -6451,13 +6480,13 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
         RoutineTarget::Thread { thread } => {
             let named: Thread = ctx.need(thread.as_str())?;
             if named.state == ThreadState::Archived {
-                return conflict(format!("{} is archived", thread_title(&named)));
+                return conflict(format!("{} is archived", thread_title(ctx, &named)?));
             }
             if let Some(threshold) = row.settings.max_context_tokens {
                 let used = named.context.as_ref().map_or(0, |c| c.used);
                 if used >= threshold {
                     if test {
-                        return Ok(would_clear(&named, used, threshold, text));
+                        return would_clear(ctx, &named, used, threshold, text);
                     }
                     clearing = Some((named.id.clone(), used, threshold));
                 }
@@ -6487,7 +6516,7 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
                     let used = prior.context.as_ref().map_or(0, |c| c.used);
                     if let Some(threshold) = threshold.filter(|threshold| used >= *threshold) {
                         if test {
-                            return Ok(would_clear(&prior, used, threshold, text));
+                            return would_clear(ctx, &prior, used, threshold, text);
                         }
                         clearing = Some((prior.id.clone(), used, threshold));
                     }
@@ -6565,7 +6594,7 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
     let send = ThreadText { thread: thread.clone(), text: message, mentions: Vec::new(), execution_target: None, draft: None };
     if !matches!(super::run(ctx, &Command::ThreadSend(send))?, Output::MessageQueued { .. }) {
         let named: Thread = ctx.need(thread.as_str())?;
-        return Ok(Dispatched::said(format!("A test run: it would have said in {}: {}", thread_title(&named), gist(text))));
+        return Ok(Dispatched::said(format!("A test run: it would have said in {}: {}", thread_title(ctx, &named)?, gist(text))));
     }
     // The turn that takes it is this run's: how it ends is the run's
     // ([`on_turn_ended`]).
@@ -6580,7 +6609,7 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
     let mut fresh: Routine = ctx.need(row.id.as_str())?;
     fresh.last_thread = Some(thread.clone());
     ctx.put(&mut fresh)?;
-    let title = thread_title(&sent_to);
+    let title = thread_title(ctx, &sent_to)?;
     if let Some((_, used, threshold)) = clearing {
         return Ok(Dispatched::said(format!("Clearing context in place on {title} ({used}/{threshold} tokens)")));
     }

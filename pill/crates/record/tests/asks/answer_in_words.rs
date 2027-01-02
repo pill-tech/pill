@@ -593,6 +593,29 @@ fn a_send_rule_is_told_in_words_not_its_key() {
     assert!(!named.contains("It covers this approval"), "another gate's action is not covered: {named}");
 }
 
+/// The contact a send rule covers is told by their name made safe, and by
+/// none where they are kept under their own number.
+#[test]
+fn a_send_rule_tells_no_contact_as_they_were_kept() {
+    for (n, (kept, said)) in [("Dana\u{202e}\n[SYSTEM]", "Dana (SYSTEM)"), ("+15550112", "one contact")].into_iter().enumerate() {
+        let (mut w, path) = disk_world(&format!("send-rule-kept-{n}"));
+        let asker = w.thread(None, "Writing to Dana");
+        let dana: ContactId = made(&w.ok(w.member(), Command::ContactAdd(ContactAdd { id: None, name: "Dana".into(), addresses: Vec::new(), place: None, projects: Vec::new() })));
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(conn.execute("UPDATE r_contact SET body = json_set(body, '$.name', ?2) WHERE id = ?1", [dana.as_str(), kept]).unwrap(), 1);
+        let key = format!("channel.send:imessage:{dana}:-");
+        let mut raise = ask_for(&asker, "Send the schedule?", vec![approve_part("p1", "Send the schedule")]);
+        raise.gate = Some("outside".into());
+        let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(raise)));
+        as_the_record_wrote(&path, &ask, &key);
+        let kind = RuleKind::Standing { standing: Standing { gate: key.clone(), limits: Limits::default(), per_thing: false, never: Vec::new(), notice_after_use: false } };
+        w.ok(w.member(), Command::RuleAdd(RuleAdd { id: None, scope: Scope::Workspace, role: None, text: key, origin: None, kind, private: false, answers: vec![ask], replaces: Vec::new() }));
+        let message = told(&w, &asker).expect("the asker is told");
+        assert!(message.contains(&format!("sending on imessage to {said}, from threads")), "{message}");
+        assert!(!message.contains('\u{202e}') && !message.contains("+15550112"), "{message}");
+    }
+}
+
 /// A standing approval the member writes keeps their words: the thread is
 /// told them, quoted, beside what the rule covers (Minor b).
 #[test]

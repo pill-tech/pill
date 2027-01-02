@@ -1782,7 +1782,7 @@ fn deliver_as(ctx: &mut Ctx, channel: &Channel, thread: &ThreadId, a: &ChannelRe
         );
         return Ok(Output::Done);
     }
-    let name = if agent { format!("{}'s agent", contact.name_shown()) } else { contact.name_shown() };
+    let name = if agent { format!("{}'s agent", contact.name_sent()) } else { contact.name_sent() };
     deliver(ctx, channel, thread, a, Actor::Outside { name }, Some(&contact.id), queued_id)
 }
 

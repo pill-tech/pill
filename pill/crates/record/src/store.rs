@@ -1988,8 +1988,8 @@ impl SqliteStore {
                 .position(|e| e.who == entry.who)
                 .map_or(0, |at| at + 1);
             out.push(QueuedHelper {
+                title: self.title_for(&Actor::Thread { thread: parent.clone() }, &helper)?,
                 thread: helper.id,
-                title: helper.title,
                 waits_for: entry.waits_for.clone(),
                 why: entry.why.clone().filter(|why| !why.trim().is_empty()),
                 position,
@@ -2798,6 +2798,24 @@ impl SqliteStore {
         crate::reduce::assistant::title_for(&self.conn, actor, thread).map_err(|stop| StoreError::Refused(Box::new(stop.into_rejected())))
     }
 
+    /// A notice's words as a thread reads them: one of the hub's own about a
+    /// contact's conversation says its title as a thread is told it, with
+    /// none of their addresses ([`Self::contact_words`]); any other's are as
+    /// they were written.
+    pub fn notice_text_for(&self, notice: &pill_proto::Notice) -> Result<String, StoreError> {
+        let about = notice.thread.as_ref().filter(|_| notice.from.is_hub());
+        let Some(row) = about.map(|thread| self.find::<Thread>(thread.as_str())).transpose()?.flatten() else { return Ok(notice.text.clone()) };
+        let words = self.contact_words(&Actor::Hub, [&row]).map_err(|why| StoreError::Refused(Box::new(why)))?;
+        Ok(words.get(&row.id).map_or_else(|| notice.text.clone(), |words| words.lines(&notice.text, &row.title)))
+    }
+
+    /// How a thread is told the words kept of a routine's runs, where they go
+    /// to a contact's conversation ([`Self::contact_words`]); none for any
+    /// other routine's, which are told as they were written.
+    pub fn run_words(&self, routine: &RoutineId) -> Result<Option<crate::reduce::routine::RunWords>, StoreError> {
+        Ok(crate::reduce::routine::run_words(&self.conn, routine)?)
+    }
+
     /// Whether a thread passes Memory's contact, context and line filter,
     /// held to the caller's own contact where the caller is one's assistant.
     /// A project named holds it too (`project`, `exclude_projects`); a
@@ -3499,6 +3517,12 @@ impl SqliteStore {
     /// lets it name.
     pub fn assistant_audit_list(&self, caller: Option<&ThreadId>) -> Result<Vec<AuditEntry>, StoreError> {
         self.assistant_list(caller, reduce::assistant::open_audit_entry_on)
+    }
+
+    /// An audited change as a thread is told it: nobody's address in it, and
+    /// every name made safe.
+    pub fn audit_told(&self, entry: &AuditEntry) -> Result<AuditEntry, StoreError> {
+        Ok(reduce::assistant::audit_told(&self.conn, entry)?)
     }
 
     /// Whether an audited change can be undone, as `assistant.audit.undo`
@@ -8190,7 +8214,7 @@ mod pulse {
     /// then ` \u{2014} <summary>` when there is one ([`summary_of`]), so a
     /// peer may reference or read it by its id.
     fn discussion_line(store: &SqliteStore, row: &Thread, remembered: Option<Millis>) -> Result<String, StoreError> {
-        let title = one_line(&row.title);
+        let title = one_line(&store.title_for(&Actor::Hub, row)?);
         let mut line = format!("- {} ({}, {})", title, row.id, row.state.as_str());
         let summary = summary_of(store, row, &title, remembered)?;
         if !summary.is_empty() {
@@ -8219,7 +8243,8 @@ mod pulse {
         }
         if let Some(reg) = crate::reduce::registry::load(&store.conn, row.id.as_str())? {
             if reg.updated_at.max(reg.registered_at) >= since {
-                let desc = one_line(&reg.current_desc);
+                let words = store.contact_words(&Actor::Hub, [row]).map_err(|why| StoreError::Refused(Box::new(why)))?;
+                let desc = words.get(&row.id).map_or_else(|| one_line(&reg.current_desc), |words| words.text(&reg.current_desc, usize::MAX));
                 if !desc.is_empty() && desc != title && !is_progress_noise(&reg.current_desc) {
                     return Ok(desc);
                 }

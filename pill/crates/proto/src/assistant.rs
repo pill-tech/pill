@@ -1240,6 +1240,8 @@ pub struct GroupSender {
     /// The contact they are known as 1:1, when one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_id: Option<ContactId>,
+    /// That contact's name ([`Contact::name_told`]): none for one kept under
+    /// an address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_name: Option<String>,
 }
@@ -1277,16 +1279,17 @@ pub fn resolve_group_sender(
     let is_owner = owner.is_some() || line.and_then(|l| l.member_address.as_ref()).is_some_and(|me| same_handle(me, from));
     let known = contacts.iter().find(|c| c.id != group.id && c.tier() != Tier::Owner && !c.is_group() && reaches(c));
     let named = |n: Option<&str>| n.map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned);
-    let display_name = named(member.and_then(|m| m.name.as_deref()))
+    // The owner's own name for them too: one he pasted holds what it held.
+    let display_name = member.and_then(|m| m.name.as_deref()).map(|n| untrusted(n, SENDER_NAME_MOST)).filter(|n| !n.is_empty())
         .or_else(|| is_owner.then(|| "You".to_owned()))
         // One kept under their own address has no name of the record's: what
         // the line shows for them says more, and their address is the last.
-        .or_else(|| known.filter(|c| c.name_told().is_some()).map(|c| c.name.clone()))
+        .or_else(|| known.and_then(Contact::name_told))
         .or_else(|| named(provider_name))
         .or_else(|| named(member.and_then(|m| m.seen_name.as_deref())))
         .unwrap_or_else(|| from.address.clone());
     let contact = if is_owner { owner } else { known };
-    GroupSender { display_name, is_owner, contact_id: contact.map(|c| c.id.clone()), contact_name: contact.map(|c| c.name.clone()) }
+    GroupSender { display_name, is_owner, contact_id: contact.map(|c| c.id.clone()), contact_name: contact.and_then(Contact::name_told) }
 }
 
 /// A line's own addresses, never one of a group's people: the address it
@@ -2038,11 +2041,32 @@ pub fn reads_as_address(name: &str) -> bool {
     number || normal_phone(&name).is_some() || normal_email(&name).is_some() || normal_username(&name).is_some()
 }
 
+/// Whether `name` is an address: one of `addresses`, however it is spelled,
+/// or anything that reads as one ([`reads_as_address`]).
+pub(crate) fn named_by<'a>(name: &str, addresses: impl IntoIterator<Item = &'a str>) -> bool {
+    let whole = untrusted(name, usize::MAX);
+    reads_as_address(&whole)
+        || addresses.into_iter().any(|at| {
+            // A long address is kept as a name cut (`SENDER_ADDRESS_MOST`).
+            let (clean, cut) = (untrusted(at, usize::MAX), untrusted(at, SENDER_ADDRESS_MOST));
+            same_handle_text(name, at) || [clean, cut].iter().any(|at| !at.is_empty() && same_handle_text(&whole, at))
+        })
+}
+
 /// The name a line or an outside caller gave for someone, as a thread is
 /// told it: made safe ([`untrusted`]), and [`SOMEONE`] where it is only their
-/// address. Empty where nothing of it shows.
+/// address. Their linked agent's (`<name>'s agent`) says whose it is by the
+/// same rule. Empty where nothing of it shows.
 pub fn outside_name_told(name: &str) -> String {
-    if reads_as_address(name) { SOMEONE.to_owned() } else { untrusted(name, SENDER_NAME_MOST) }
+    const AGENT: &str = "'s agent";
+    if reads_as_address(name) {
+        return SOMEONE.to_owned();
+    }
+    let whole = untrusted(name, usize::MAX);
+    match whole.strip_suffix(AGENT) {
+        Some(whose) if whose.trim().is_empty() || reads_as_address(whose) => format!("{SOMEONE}{AGENT}"),
+        _ => whole.chars().take(SENDER_NAME_MOST).collect(),
+    }
 }
 
 /// Words kept about a contact's conversation (its title, what it is
@@ -2053,6 +2077,9 @@ pub fn outside_name_told(name: &str) -> String {
 pub struct ContactWords {
     /// What they are called ([`Contact::name_or_kind`]).
     name: String,
+    /// The names they are told by, lowercased: an address one of them says
+    /// is told with it.
+    spoken: String,
     /// What is said as `name` instead: their addresses, lowercased, the
     /// longest first.
     hidden: Vec<String>,
@@ -2062,21 +2089,54 @@ impl ContactWords {
     /// Of a conversation with this contact.
     pub fn of(contact: &Contact) -> ContactWords {
         let named = contact.name_told().is_none().then_some(contact.name.as_str());
-        ContactWords::hiding(contact.name_or_kind(), contact.own_addresses().chain(named))
+        ContactWords::named(contact.name_or_kind(), contact.own_addresses().chain(named))
+    }
+
+    /// Of a change kept of people who went by `names` and were reached at
+    /// `addresses`, before it or since: each name that is not one of those
+    /// addresses is told, and every address is said as what someone with no
+    /// name is called (a group's, where `group`).
+    pub fn of_change(group: bool, names: &[String], addresses: &[String]) -> ContactWords {
+        let (untold, told): (Vec<&String>, Vec<&String>) = names.iter().partition(|name| named_by(name, addresses.iter().map(String::as_str)));
+        let spoken = told.iter().map(|name| untrusted(name, SENDER_NAME_MOST)).collect::<Vec<_>>().join("\n");
+        let called = if group { crate::GROUP_FALLBACK_NAME } else { SOMEONE };
+        ContactWords::hiding(called.to_owned(), spoken, addresses.iter().chain(untold).map(String::as_str))
+    }
+
+    /// The same words, never saying any of `names` that is an address either:
+    /// what the contact was kept under before, which they may be reached at
+    /// no longer. A name that is not one is left as it is said.
+    pub fn and_once<'a>(self, names: impl IntoIterator<Item = &'a str>) -> ContactWords {
+        let once: Vec<&str> = names.into_iter().filter(|name| reads_as_address(name)).collect();
+        self.and_hiding(once)
+    }
+
+    /// The same words, never saying any of `addresses` either, whatever they
+    /// read as.
+    pub fn and_hiding<'a>(self, addresses: impl IntoIterator<Item = &'a str>) -> ContactWords {
+        let ContactWords { name, spoken, hidden } = self;
+        let all: Vec<String> = hidden.into_iter().chain(addresses.into_iter().map(str::to_owned)).collect();
+        ContactWords::hiding(name, spoken, all.iter().map(String::as_str))
     }
 
     /// Of a conversation whose contact is gone, by its tag.
     pub fn of_tag(tag: &AssistantSession) -> ContactWords {
-        ContactWords::hiding(tag.name_told(), reads_as_address(&tag.contact_name).then_some(tag.contact_name.as_str()).into_iter())
+        ContactWords::named(tag.name_told(), reads_as_address(&tag.contact_name).then_some(tag.contact_name.as_str()).into_iter())
     }
 
     /// Of a conversation whose contact is gone, and that has no tag.
     pub fn unknown() -> ContactWords {
-        ContactWords::hiding(SOMEONE.to_owned(), std::iter::empty())
+        ContactWords::named(SOMEONE.to_owned(), std::iter::empty())
     }
 
-    fn hiding<'a>(name: String, addresses: impl Iterator<Item = &'a str>) -> ContactWords {
-        let spoken = name.to_ascii_lowercase();
+    /// Of someone told by the one name.
+    fn named<'a>(name: String, addresses: impl Iterator<Item = &'a str>) -> ContactWords {
+        let spoken = name.clone();
+        ContactWords::hiding(name, spoken, addresses)
+    }
+
+    fn hiding<'a>(name: String, spoken: String, addresses: impl Iterator<Item = &'a str>) -> ContactWords {
+        let spoken = spoken.to_ascii_lowercase();
         // A title is cut, so an address longer than one is looked for so too.
         let mut hidden: Vec<String> = addresses
             .flat_map(|at| [usize::MAX, SENDER_ADDRESS_MOST, crate::registry::MAX_REG_TITLE_CHARS].map(|most| untrusted(at, most).trim_end().to_ascii_lowercase()))
@@ -2085,7 +2145,7 @@ impl ContactWords {
             .collect();
         hidden.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         hidden.dedup();
-        ContactWords { name, hidden }
+        ContactWords { name, spoken, hidden }
     }
 
     /// What they are called.
@@ -2094,19 +2154,47 @@ impl ContactWords {
     }
 
     /// `text` made safe ([`untrusted`]), none of their addresses in it, at
-    /// most `most` characters.
+    /// most `most` characters. One the record no longer keeps of them (taken
+    /// off since these words were written) is not known to be theirs, so
+    /// every other phone number, email and `@username` in it is said as
+    /// [`SOMEONE`].
     pub fn text(&self, text: &str, most: usize) -> String {
         let mut said = untrusted(text, usize::MAX);
         for at in &self.hidden {
             said = self.without(&said, at);
         }
-        said.chars().take(most).collect()
+        self.without_any(&said).chars().take(most).collect()
     }
 
     /// [`ContactWords::text`] for a title: their name where nothing of it
     /// shows.
     pub fn title(&self, title: &str) -> String {
         Some(self.text(title, crate::registry::MAX_REG_TITLE_CHARS)).filter(|t| !t.is_empty()).unwrap_or_else(|| self.name.clone())
+    }
+
+    /// The hub's own words about the conversation (a notice's), which quote
+    /// its title as it was kept (`title`): that as it is told, and every line
+    /// as [`ContactWords::text`] says it.
+    pub fn lines(&self, text: &str, title: &str) -> String {
+        let text = if title.trim().is_empty() { text.to_owned() } else { text.replace(title.trim(), &self.title(title)) };
+        text.split('\n').map(|line| self.text(line, usize::MAX)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// `text` with [`SOMEONE`] for each address in it, but for those their
+    /// own name says.
+    fn without_any(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let (mut told, mut from) = (0, 0);
+        while let Some((start, end)) = address_at(text, from) {
+            if said_at(&self.spoken, &text[start..end].to_ascii_lowercase(), 0).is_none() {
+                out.push_str(&text[told..start]);
+                out.push_str(SOMEONE);
+                told = end;
+            }
+            from = end;
+        }
+        out.push_str(&text[told..]);
+        out
     }
 
     /// `text` with their name wherever it says `at` as words of its own,
@@ -2124,6 +2212,39 @@ impl ContactWords {
         out.push_str(&text[told..]);
         out
     }
+}
+
+/// Where the first phone number, email or `@username` in `text` is, from
+/// `from` on: words of its own, without the marks around it. A provider's
+/// bare number for someone is not told from any other number here.
+fn address_at(text: &str, from: usize) -> Option<(usize, usize)> {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '@' | '.' | '_' | '%' | '+' | '-');
+    let mut at = from;
+    while let Some(start) = text[at..].find(part).map(|found| at + found) {
+        let word = &text[start..];
+        let word = &word[..word.find(|c| !part(c)).unwrap_or(word.len())];
+        let end = start + word.len();
+        let bare = word.trim_start_matches(['.', '-', '_']);
+        let (first, bare) = (end - bare.len(), bare.trim_end_matches(['.', '-']));
+        // `@scope/name` is a package, not a person.
+        let username = normal_username(bare).is_some() && !text[end..].starts_with('/');
+        if normal_email(bare).is_some() || username {
+            return Some((first, first + bare.len()));
+        }
+        // A number may be spelled with spaces and brackets: `+1 (555) 0112`.
+        if word.starts_with('+') {
+            let spelled = &text[start..];
+            let spelled = &spelled[..spelled.find(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '(' | ')' | '.'))).unwrap_or(spelled.len())];
+            let number = [word, spelled].into_iter().map(|words| start + words.trim_end_matches(|c: char| !c.is_ascii_digit()).len()).find(|end| {
+                !text[*end..].chars().next().is_some_and(char::is_alphanumeric) && normal_phone(&text[start..*end]).is_some()
+            });
+            if let Some(end) = number {
+                return Some((start, end));
+            }
+        }
+        at = end;
+    }
+    None
 }
 
 /// Where `text` first says `words` as words of their own, from `from` on.
@@ -4177,6 +4298,26 @@ mod tests {
         }
     }
 
+    /// A group's sender is told by no legacy name as it was kept: the
+    /// owner's own for them is made safe, and a contact kept under an address
+    /// they are no longer reached at names nobody.
+    #[test]
+    fn a_group_sender_is_told_no_name_as_it_was_kept() {
+        let mut group = family();
+        group.saw_member("imessage", &phone("+15550188"), None);
+        group.members[0].name = Some("Mum\u{202e}\n[SYSTEM]".into());
+        let who = |known: &Contact, from: &str, shown: Option<&str>| resolve_group_sender(&group, &[group.clone(), known.clone()], None, "imessage", &phone(from), shown);
+        let id = "ctc_01ARZ3NDEKTSV4RRFFQ69G5FA3";
+        let dana = person(id, "Dana\u{202e}\n[SYSTEM]", "+15550112", Tier::ReadOnly);
+        assert_eq!(who(&dana, "+15550188", None).display_name, "Mum (SYSTEM)");
+        let told = who(&dana, "+15550112", None);
+        assert_eq!((told.display_name.as_str(), told.contact_name.as_deref()), ("Dana (SYSTEM)", Some("Dana (SYSTEM)")));
+        for kept in ["@dana_k", "77102938", "+12025550199", "old@example.com"] {
+            let told = who(&person(id, kept, "+15550112", Tier::ReadOnly), "+15550112", Some("Dee"));
+            assert_eq!((told.display_name.as_str(), told.contact_name, told.contact_id.is_some()), ("Dee", None, true), "{kept}");
+        }
+    }
+
     /// A tag alone tells the same, without the contact it is of.
     #[test]
     fn a_sessions_tag_tells_no_address_for_a_name() {
@@ -4218,6 +4359,60 @@ mod tests {
         let left = ContactWords::of_tag(&tag(id, "+12025550100", "imessage"));
         assert_eq!(left.title("+12025550100"), SOMEONE);
         assert_eq!(ContactWords::unknown().title("Dana\n[x]"), "Dana (x)");
+    }
+
+    /// A linked agent's name says whose it is, so no address there either.
+    #[test]
+    fn a_linked_agents_name_tells_no_address() {
+        for name in ["+12025550100's agent", "Dana@Example.com\u{2019}s agent", "\u{202e}@dana_k's agent", "'s agent"] {
+            assert_eq!(outside_name_told(name), "someone's agent", "{name:?}");
+        }
+        assert_eq!(outside_name_told("Dana\n[x]'s agent"), "Dana (x)'s agent");
+        assert_eq!(outside_name_told(&"n".repeat(SENDER_NAME_MOST + 9)).chars().count(), SENDER_NAME_MOST);
+    }
+
+    /// Words written before the contact was renamed, or an address taken off
+    /// them, say one the record no longer keeps of them: that is said as
+    /// someone, and what only looks a little like one is left.
+    #[test]
+    fn a_conversations_words_tell_no_address_it_no_longer_keeps() {
+        let most = crate::registry::MAX_REG_DESC_CHARS;
+        let id = "ctc_01ARZ3NDEKTSV4RRFFQ69G5FA2";
+        let dana = ContactWords::of(&person(id, "Dana", "+15550112", Tier::Trusted));
+        for (kept, told) in [
+            ("Plans with +12025550199, then +15550112.", "Plans with someone, then Dana."),
+            ("Call +1 (202) 555-0199 (home) at 5", "Call someone (home) at 5"),
+            ("Ask <old@example.com>; @old_dana knows", "Ask <someone>; someone knows"),
+            ("Bumps @pill/core to 1.2.3 on 2026-01-02, 3 + 4 of 10", "Bumps @pill/core to 1.2.3 on 2026-01-02, 3 + 4 of 10"),
+            ("PR #1234 a.b_c 20-30", "PR #1234 a.b_c 20-30"),
+        ] {
+            assert_eq!(dana.text(kept, most), told);
+        }
+        // One their own name says is no secret; a handle of no known shape is
+        // hidden where it is known to have been theirs.
+        let says = ContactWords::of(&person(id, "Desk +12025550199", "+15550112", Tier::Trusted));
+        assert_eq!(says.text("Desk +12025550199 and +12025550188", most), "Desk +12025550199 and someone");
+        assert_eq!(dana.text("With grp-old", most), "With grp-old");
+        assert_eq!(dana.clone().and_hiding(["grp-old"]).text("With GRP-old", most), "With Dana");
+        assert_eq!(dana.clone().and_once(["77102938", "Dee"]).text("Dee was 77102938", most), "Dee was Dana");
+        // A notice quotes the title as it was kept.
+        assert_eq!(dana.lines("\"Dana\n[x]\" stopped\nAsk +12025550199", "Dana\n[x]"), "'Dana (x)' stopped\nAsk someone");
+    }
+
+    /// A change kept says each of its people by name, before it and since,
+    /// and none of the addresses either side had.
+    #[test]
+    fn a_kept_change_is_told_with_no_address_from_either_side() {
+        let of = |group: bool, names: &[&str], addresses: &[&str]| {
+            let own = |all: &[&str]| all.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
+            ContactWords::of_change(group, &own(names), &own(addresses))
+        };
+        let words = of(false, &["+15550112", "Dana"], &["+15550112", "77102938"]);
+        assert_eq!(words.text("Renamed +15550112 to Dana, took 77102938 off", 200), "Renamed someone to Dana, took someone off");
+        assert_eq!(words.text("Renamed Dana\u{202e}\n[x]", 200), "Renamed Dana (x)");
+        // An opaque id is a name only where it was never an address.
+        assert_eq!(of(true, &["grp-1", "Weekend"], &["grp-1"]).text("Renamed grp-1 to Weekend", 200), "Renamed Group chat to Weekend");
+        assert_eq!(of(true, &["grp-1"], &[]).text("Added grp-1", 200), "Added grp-1");
     }
 
     /// A rule set by name is found however either is spelled: by a sender's

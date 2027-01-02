@@ -529,11 +529,11 @@ pub async fn brief_for(record: &Record, transcripts: &Transcripts, row: &Thread)
             let parent = row.id.clone();
             record
                 .read(move |store| {
-                    Ok(store
+                    store
                         .live_helpers(&parent, CLEAR_HELPERS_MOST)?
                         .into_iter()
-                        .map(|helper| LiveHelper { thread: helper.id, title: helper.title })
-                        .collect::<Vec<_>>())
+                        .map(|helper| Ok(LiveHelper { title: store.title_for(&Actor::Hub, &helper)?, thread: helper.id }))
+                        .collect::<Result<Vec<_>, pill_record::StoreError>>()
                 })
                 .await
                 .unwrap_or_default()

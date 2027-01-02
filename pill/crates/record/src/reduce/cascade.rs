@@ -28,8 +28,8 @@ fn stopping(id: impl ToString, name: impl Into<String>) -> Stopping {
     Stopping { id: id.to_string(), name: name.into() }
 }
 
-fn title_of(thread: &Thread) -> String {
-    if thread.title.trim().is_empty() { "Untitled thread".to_owned() } else { thread.title.clone() }
+fn title_of(conn: &Connection, by: &Actor, thread: &Thread) -> R<String> {
+    if thread.title.trim().is_empty() { Ok("Untitled thread".to_owned()) } else { super::assistant::title_for(conn, by, thread) }
 }
 
 fn live(routine: &Routine) -> bool {
@@ -207,7 +207,7 @@ pub(crate) fn what_stops(
             let busy = |t: &Thread| matches!(t.state, ThreadState::Running | ThreadState::Warm | ThreadState::Queued);
             for t in threads.iter().filter(|t| sees_thread(&t.id)) {
                 if asked.action == A::Archive || busy(t) {
-                    out.threads.push(stopping(&t.id, title_of(t)));
+                    out.threads.push(stopping(&t.id, title_of(conn, by, t)?));
                 }
             }
             for r in ctx::list::<Routine>(conn, "1", &[])? {
@@ -247,7 +247,7 @@ pub(crate) fn what_stops(
         }
         (LifecycleTarget::Thread { thread }, A::Remove) => {
             let row: Thread = ctx::need(conn, thread.as_str())?;
-            out.threads.push(stopping(&row.id, title_of(&row)));
+            out.threads.push(stopping(&row.id, title_of(conn, by, &row)?));
             for r in stopped_by_thread(conn, &row.id)?.into_iter().filter(live).filter(|r| sees(r)) {
                 out.routines.push(stopping(&r.id, r.name.clone()));
             }
@@ -533,6 +533,8 @@ mod tests {
             "origin": { "kind": "hub", "why": "a test" }, "rev": 0, "created_rev": 0,
         }))
         .unwrap();
+        let mut store = crate::store::SqliteStore::in_memory().unwrap();
+        let mut title_of = |row: &Thread| store.with_ctx(Actor::Hub, 1, |ctx| super::title_of(ctx.conn, &Actor::Hub, row)).unwrap_or_else(|_| panic!("read"));
         assert_eq!(title_of(&row), "The desk");
         row.title = "   ".into();
         assert_eq!(title_of(&row), "Untitled thread");

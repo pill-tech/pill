@@ -565,6 +565,16 @@ impl Block {
     }
 }
 
+/// What a conversation is registered as doing, as the owner's side is told
+/// it: on one line, and by its contact's name, never their address (one the
+/// row still holds from before it was made safe as it was written).
+fn doing_told(store: &SqliteStore, row: &Thread, desc: &str) -> Result<String, StoreError> {
+    let desc = pill_record::redact::secrets(desc);
+    let words = store.contact_words(&Actor::Hub, [row]).map_err(|why| StoreError::Refused(Box::new(why)))?;
+    let told = words.get(&row.id).map_or_else(|| untrusted(&desc, 160), |words| words.text(&desc, 160));
+    Ok(clip_bytes(&told, 80))
+}
+
 /// Which conversations run now, in a line each; to the owner's side with
 /// what each says it is doing. `told` gains those said.
 fn active_lines(store: &SqliteStore, view: &HiveView, siblings: &[&HiveSibling], told: &mut BTreeSet<ThreadId>, block: &mut Block) -> Result<(), StoreError> {
@@ -573,7 +583,10 @@ fn active_lines(store: &SqliteStore, view: &HiveView, siblings: &[&HiveSibling],
         // Another contact is told only that it runs: what it is doing may
         // name someone out of their view.
         let doing = match view.owners {
-            true => store.registration(&sibling.row.id)?.map(|reg| clip_bytes(&untrusted(&pill_record::redact::secrets(&reg.current_desc), 160), 80)).filter(|desc| !desc.is_empty()),
+            true => match store.registration(&sibling.row.id)? {
+                Some(reg) => Some(doing_told(store, &sibling.row, &reg.current_desc)?).filter(|desc| !desc.is_empty()),
+                None => None,
+            },
             false => None,
         };
         let line = format!("- {}: replying now{}", heading(view, sibling), doing.map(|desc| format!(" (about \"{desc}\")")).unwrap_or_default());

@@ -349,7 +349,7 @@ fn thread_targets_left_out(ctx: &mut Ctx, on: &ReachTarget, reach: &Reach, befor
         for (thread, _) in &left {
             // Eight by name at most; whether any is unseen is read of all.
             if named.names.len() < 8 || !named.sight.sees_thread_row(ctx, thread)? {
-                named.thread(ctx, thread, format!("{} ({})", thread.title, thread.id))?;
+                named.thread(ctx, thread, format!("{} ({})", super::assistant::title_for(ctx.conn, &ctx.actor, thread)?, thread.id))?;
             }
         }
         let forced = match left.iter().filter(|(_, keep)| *keep).count() {
@@ -584,11 +584,12 @@ struct Strand {
 }
 
 impl Strand {
-    fn words(&self) -> String {
+    /// What is bound, as who asked for the change is told it.
+    fn words(&self, ctx: &Ctx) -> R<String> {
         let title = if self.thread.title.is_empty() {
             self.thread.id.to_string()
         } else {
-            format!("{} ({})", self.thread.title, self.thread.id)
+            format!("{} ({})", super::assistant::title_for(ctx.conn, &ctx.actor, &self.thread)?, self.thread.id)
         };
         let mut on = Vec::new();
         if self.account {
@@ -606,7 +607,7 @@ impl Strand {
         if !self.choices.is_empty() {
             on.push("its integration");
         }
-        format!("the thread {title} through {}", on.join(" and "))
+        Ok(format!("the thread {title} through {}", on.join(" and ")))
     }
 
     /// Running at a place, or on an account, out of reach: it cannot be
@@ -943,13 +944,11 @@ fn runner_reaching(ctx: &Ctx, runner: &Runner) -> R<Option<(String, Thread, Reac
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
         return Ok(None);
     };
-    let words = words.unwrap_or_else(|| {
-        if row.title.is_empty() {
-            format!("the thread {}", row.id)
-        } else {
-            format!("the thread {} ({})", row.title, row.id)
-        }
-    });
+    let words = match words {
+        Some(words) => words,
+        None if row.title.is_empty() => format!("the thread {}", row.id),
+        None => format!("the thread {} ({})", super::assistant::title_for(ctx.conn, &ctx.actor, &row)?, row.id),
+    };
     let reaching = reaching(ctx, &row)?;
     Ok(Some((words, row, reaching)))
 }
@@ -1055,7 +1054,7 @@ fn settle_strands_but(ctx: &mut Ctx, which: Among, check_no_place: bool, refuse:
     let is_stopped = |s: &Strand| stopped == Some(&s.thread.id);
     let mut fixed = InTheWay::new(ctx)?;
     for strand in found.iter().filter(|s| s.fixed() && !is_stopped(s)) {
-        fixed.thread(ctx, &strand.thread, strand.words())?;
+        fixed.thread(ctx, &strand.thread, strand.words(ctx)?)?;
     }
     let fixed = fixed.words();
     if !fixed.is_empty() {
@@ -1071,7 +1070,7 @@ fn settle_strands_but(ctx: &mut Ctx, which: Among, check_no_place: bool, refuse:
             if named.sight.sees_thread_row(ctx, &strand.thread)? {
                 threads.push(strand.thread.id.clone());
             }
-            named.thread(ctx, &strand.thread, strand.words())?;
+            named.thread(ctx, &strand.thread, strand.words(ctx)?)?;
         }
         return ctx::no(Rejected::Stranded {
             reason: format!("{what} would leave out {}: move them first, or force it to unbind them", named.words().join(", ")),

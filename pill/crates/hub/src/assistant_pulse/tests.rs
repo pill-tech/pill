@@ -730,10 +730,19 @@ async fn a_groups_people_are_named_and_a_running_chat_is_said_once() {
         w.apply(&Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: rae.clone(), person_waiting: true, move_up_only_if_queued: false }));
     }
     assert_eq!(w.row(&rae).state, ThreadState::Running, "the premise");
+    // Registered from before by what he was reached at, now or then.
+    let raw = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+    raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let doing = format!("Talks with {} and +12025550199 about boats", number("Rae"));
+    assert_eq!(raw.execute("UPDATE thread_registry SET current_desc = ?2 WHERE thread_id = ?1", [rae.as_str(), &doing]).unwrap(), 1);
     let told = tara.turn(&w).unwrap();
     has(&told, &["Active now:\n- Rae · iMessage: replying now"]);
     lacks(&told, &["about \"", "tent"]);
     assert_eq!(tara.turn(&w), None, "said once while it runs");
+    // The owner's side is told what it is about, and no number of anyone's.
+    let told = w.told("Owner");
+    has(&told, &["replying now (about \"Talks with Rae and someone about boats\")"]);
+    lacks(&told, &["+1555", "+1202"]);
 }
 
 /// An SMS in a group that nothing proves is no one's, whoever's number it

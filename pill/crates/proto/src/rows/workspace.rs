@@ -1217,24 +1217,27 @@ impl Contact {
         }
     }
 
+    /// Their name as a message they send keeps it, for the owner to read:
+    /// [`Contact::name_shown`], but an address only where whoever is told the
+    /// message later can see it is one by the words alone
+    /// ([`crate::assistant::outside_name_told`]). A provider's id of any other
+    /// shape says nothing to the owner either.
+    pub fn name_sent(&self) -> String {
+        let shown = self.name_shown();
+        if self.name_told().is_none() && !crate::assistant::reads_as_address(&shown) { self.name_or_kind() } else { shown }
+    }
+
     /// Whether the name they are kept under is an address: one of their own
     /// (their agent's and a group's people's too), however it is spelled, or
-    /// any phone number or email.
+    /// anything that reads as one ([`crate::assistant::reads_as_address`]),
+    /// theirs now or not.
     fn named_by_address(&self) -> bool {
-        let whole = crate::assistant::untrusted(&self.name, usize::MAX);
-        crate::assistant::normal_phone(&whole).is_some()
-            || crate::assistant::normal_email(&whole).is_some()
-            || self.own_addresses().any(|at| {
-                let clean = crate::assistant::untrusted(at, usize::MAX);
-                // A long address is kept as a name cut (`SENDER_ADDRESS_MOST`).
-                let cut = crate::assistant::untrusted(at, crate::assistant::SENDER_ADDRESS_MOST);
-                crate::assistant::same_handle_text(&self.name, at) || [clean, cut].iter().any(|at| !at.is_empty() && crate::assistant::same_handle_text(&whole, at))
-            })
+        crate::assistant::named_by(&self.name, self.own_addresses())
     }
 
     /// Every address kept of them: their own, their linked agent's and, of a
     /// group, its people's.
-    pub(crate) fn own_addresses(&self) -> impl Iterator<Item = &str> {
+    pub fn own_addresses(&self) -> impl Iterator<Item = &str> {
         let agents = self.access.iter().filter_map(|a| a.agent.as_ref()).flat_map(|agent| agent.addresses.iter());
         self.addresses.iter().chain(agents).map(|at| at.address.as_str()).chain(self.members.iter().map(|m| m.address.as_str()))
     }

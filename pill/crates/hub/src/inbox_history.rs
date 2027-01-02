@@ -183,6 +183,9 @@ fn gather(store: &SqliteStore, sight: &Sight, asked: &InboxHistoryArgs, terms: &
         if sight.thread.is_some() {
             let seen = seen_ids(store, sight, RowCollection::Notices, &notices)?;
             notices.retain(|n| seen.contains(&n.id.to_string()));
+            for notice in &mut notices {
+                notice.text = store.notice_text_for(notice)?;
+            }
         }
         for notice in &notices {
             let one = notice_entry(&mut names, sight, notice)?;

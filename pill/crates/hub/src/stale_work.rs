@@ -5005,10 +5005,8 @@ pub fn project_view(store: &SqliteStore, project: &ProjectId, now: Millis) -> Re
         // A thread that said itself it works on no paths (as `registered_no_paths`)
         // is held to that: the task paths it was started with say nothing.
         let said_no_paths = summary.has_non_hub_revision && registration.as_ref().is_some_and(|reg| reg.focus_paths.is_empty());
-        let (title, short_desc, mut focus_paths) = match registration {
-            Some(reg) => (if reg.current_title.trim().is_empty() { thread.title.clone() } else { reg.current_title }, reg.current_desc, reg.focus_paths),
-            None => (thread.title.clone(), String::new(), Vec::new()),
-        };
+        let (title, short_desc) = told_words(store, &thread, registration.as_ref().map(|reg| (reg.current_title.as_str(), reg.current_desc.as_str())));
+        let mut focus_paths = registration.map(|reg| reg.focus_paths).unwrap_or_default();
         let own_claims = held.get(&thread.id);
         if !said_no_paths {
             focus_paths.extend(thread.paths.iter().cloned());
@@ -6518,6 +6516,27 @@ fn work_role(store: &SqliteStore, role: Option<&RoleId>, seen: &mut HiveRoles) -
     (!hive).then(|| role.clone())
 }
 
+/// What a thread is called and registered as doing, as the threads its work
+/// is weighed beside are told it: a contact's conversation by their name
+/// made safe, never their address ([`SqliteStore::contact_words`]), any
+/// other as it is kept. `registered`: its registration's title and
+/// description, where it has one.
+fn told_words(store: &SqliteStore, thread: &Thread, registered: Option<(&str, &str)>) -> (String, String) {
+    let (title, desc) = registered.unwrap_or_default();
+    let title = if title.trim().is_empty() { thread.title.as_str() } else { title };
+    // A project's own work is no contact's: nothing is read for it.
+    if thread.project.is_some() && thread.assistant.is_none() && !matches!(thread.origin, ThreadOrigin::Channel { .. }) {
+        return (title.to_owned(), desc.to_owned());
+    }
+    let words = match store.contact_words(&Actor::Hub, [thread]) {
+        Ok(mut words) => words.remove(&thread.id),
+        Err(_) => Some(pill_proto::ContactWords::unknown()),
+    };
+    let Some(words) = words else { return (title.to_owned(), desc.to_owned()) };
+    let title = if title.trim().is_empty() { title.to_owned() } else { words.title(title) };
+    (title, words.text(desc, usize::MAX))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn active_work_of(
     store: &SqliteStore,
@@ -6529,10 +6548,8 @@ fn active_work_of(
     memory_enabled: bool,
     roles: &mut HiveRoles,
 ) -> ActiveWork {
-    let (title, short_desc, mut focus_paths, registered_at) = match registration {
-        Some(reg) => (if reg.current_title.trim().is_empty() { thread.title.clone() } else { reg.current_title.clone() }, reg.current_desc.clone(), reg.focus_paths.clone(), Some(reg.registered_at)),
-        None => (thread.title.clone(), String::new(), Vec::new(), None),
-    };
+    let (title, short_desc) = told_words(store, thread, registration.map(|reg| (reg.current_title.as_str(), reg.current_desc.as_str())));
+    let (mut focus_paths, registered_at) = registration.map_or((Vec::new(), None), |reg| (reg.focus_paths.clone(), Some(reg.registered_at)));
     focus_paths.extend(thread.paths.iter().cloned());
     let (ancestors, scoped_item) = lineage_of(store, thread, parents);
     // A helper holding no item of its own works under the item its nearest
@@ -6919,7 +6936,7 @@ fn work_claim_source(store: &SqliteStore, event: &Event) -> Result<Option<(Proje
         return Ok(None);
     }
     let registration = store.registration(&thread.id)?;
-    let title = registration.as_ref().map(|reg| reg.current_title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| thread.title.clone());
+    let (title, _) = told_words(store, &thread, registration.as_ref().map(|reg| (reg.current_title.as_str(), reg.current_desc.as_str())));
     let (project, paths, item_id, claimed_at) = match item {
         Some((item, claim)) => {
             let Some(project) = item.project.clone() else { return Ok(None) };

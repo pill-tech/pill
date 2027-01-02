@@ -6049,7 +6049,8 @@ fn told_rule_withdrew(ctx: &Ctx, rule: &Rule, ask: &Ask) -> R<String> {
 
 /// A rule in words for the thread told of it. A way of working is the
 /// member's words, quoted. A standing approval says what it covers (one
-/// recipient of a send, by channel and name; else every action behind its
+/// recipient of a send, by channel and name, never an address they are kept
+/// under ([`Contact::name_told`]); else every action behind its
 /// gate) and where it holds: for a gate, the project or the whole
 /// workspace; for a send, where its key says the sends come from (threads
 /// in one project, or threads outside a project), since the key is matched
@@ -6066,7 +6067,7 @@ fn rule_words(ctx: &Ctx, rule: &Rule) -> R<String> {
     let remote = crate::reduce::remote::rule_words(ctx, &standing.gate)?;
     let covers = match (send, &remote) {
         (Some((channel, contact, _)), _) => {
-            let name = ctx.get::<Contact>(contact)?.map(|c| c.name).filter(|n| !n.trim().is_empty());
+            let name = ctx.get::<Contact>(contact)?.and_then(|c| c.name_told());
             format!("sending on {channel} to {}", name.as_deref().unwrap_or("one contact"))
         }
         (None, Some((covers, _))) => covers.clone(),

@@ -784,6 +784,17 @@ mod sealed_lists {
             let list = read(reader, "assistant.contacts.list", json!({ "group": "read_only" })).await.unwrap();
             assert_eq!((&card["contact"]["name"], &list["contacts"][0]["name"]), (&json!(name), &json!(name)));
         }
+        // Kept under the number it came from: no change says it to a thread,
+        // not the one that took it off either.
+        apply(&hub, "by-number", me.clone(), rename("+15550206")).await;
+        apply(&hub, "by-name", me.clone(), rename("Crew")).await;
+        for (reader, says) in [(&assistant, false), (&me, true)] {
+            for (name, args) in [("assistant.audit.list", json!({})), ("assistant.contact.get", json!({ "contact": approved }))] {
+                let changes = read(reader, name, args).await.unwrap()["changes"].to_string();
+                assert!(changes.contains("Crew"), "{name}: {changes}");
+                assert_eq!(changes.contains("+15550206"), says, "{name}: {changes}");
+            }
+        }
         // Found by the thread as it is spelled to it, and as the owner says it.
         apply(&hub, "oneil", me.clone(), rename("Dana O\u{2019}Neil")).await;
         for query in ["o'neil", "O\u{2019}Neil"] {

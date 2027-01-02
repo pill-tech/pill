@@ -2610,7 +2610,7 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
         let Some(row) = ctx.get::<Thread>(id.as_str())? else { continue };
         let Some(held) = held_on_servers(ctx, &row)? else { continue };
         if held.1.node && row.state == ThreadState::Running {
-            let title = if row.title.is_empty() { row.id.to_string() } else { format!("{} ({})", row.title, row.id) };
+            let title = if row.title.is_empty() { row.id.to_string() } else { format!("{} ({})", super::assistant::title_for(ctx.conn, &ctx.actor, &row)?, row.id) };
             running.thread(ctx, &row, format!("the thread {title} through its Agent-Managed server"))?;
             continue;
         }
@@ -2997,7 +2997,7 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         Some(project) => ctx.need::<Project>(project.as_str())?.name,
         None => "outside projects".to_owned(),
     };
-    let title = if row.title.is_empty() { row.id.to_string() } else { row.title.clone() };
+    let title = if row.title.is_empty() { row.id.to_string() } else { super::assistant::title_for(ctx.conn, &ctx.actor, &row)? };
     let mut detail = json!({ "from": from, "to": a.project, "role": row.role });
     let let_go = if from != row.project {
         let_go_of_servers(ctx, &row.id, &format!("Moving {title} to {words}"))?
@@ -3021,7 +3021,7 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         if !assistant_sealed_before && super::assistant::sealed_live_assistant(ctx)?.is_some() {
             return conflict(format!(
                 "Moving {} would leave the owner's assistant thread in a sealed compartment",
-                row.title
+                super::assistant::title_for(ctx.conn, &ctx.actor, &row)?
             ));
         }
         // The items it owes, and those of every thread under it, follow
@@ -3856,7 +3856,7 @@ pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Out
             // walled off from is never told, nor its block kept as told.
             if a.wake_on_blocked && sight.reaches(ctx, &helper.id)? {
                 if let Some(block) = untold_block(&mut row, blocks_of(ctx, &helper, false)?) {
-                    blocked_now.push(blocked_line(&helper, &block.why));
+                    blocked_now.push(blocked_line(ctx, &helper, &block.why)?);
                 }
             }
             running.push(id.clone());
@@ -4260,14 +4260,14 @@ fn remember_block(parent: &mut Thread, key: &str) {
 }
 
 /// What a parent is told of a thread it waits on that is blocked.
-fn blocked_line(child: &Thread, why: &str) -> String {
+fn blocked_line(ctx: &Ctx, child: &Thread, why: &str) -> R<String> {
     let why: String = why.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(REPORT_REASON_MOST).collect();
     let who = if waited_parent_of(child).is_some_and(|(_, helper)| helper) { "helper" } else { "delegated thread" };
-    format!(
+    Ok(format!(
         "Your {who} \u{201c}{}\u{201d} ({}) is blocked: {why}. Check its thread and decide how to proceed; it is still waited on.",
-        child.title.trim(),
+        super::assistant::title_for(ctx.conn, &Actor::Hub, child)?.trim(),
         child.id
-    )
+    ))
 }
 
 /// The parent was told of `child`'s last turn: never told of it again
@@ -6332,7 +6332,7 @@ pub(crate) fn helper_cancelled(ctx: &mut Ctx, helper: &Thread, notice: CancelNot
     let who = if as_helper { "helper" } else { "delegated thread" };
     let still = if told_remaining > 0 { format!(" ({told_remaining} still waited on)") } else { String::new() };
     let mut lines: Vec<String> = reports.iter().map(|report| report.line(0, None)).collect();
-    lines.push(format!("Your {who} \u{201c}{}\u{201d} ({}) {verb}; no longer waited on{still}.", helper.title.trim(), helper.id));
+    lines.push(format!("Your {who} \u{201c}{}\u{201d} ({}) {verb}; no longer waited on{still}.", super::assistant::title_for(ctx.conn, &Actor::Hub, helper)?.trim(), helper.id));
     if parent.state == ThreadState::Running {
         if awaited {
             for line in &lines {
@@ -6824,7 +6824,7 @@ impl HelperReport {
         };
         Ok(HelperReport {
             id: helper.id.clone(),
-            title: helper.title.clone(),
+            title: super::assistant::title_for(ctx.conn, &Actor::Hub, helper)?,
             how,
             reason,
             facts: settlement_of(ctx, helper)?,
@@ -9115,7 +9115,8 @@ fn still_joined(ctx: &mut Ctx, parent: &mut Thread, child: &Thread, up: Option<D
     };
     ctx.put(parent)?;
     let remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
-    let started = wake_with(ctx, parent, &[blocked_line(child, &block.why)], up)?;
+    let line = blocked_line(ctx, child, &block.why)?;
+    let started = wake_with(ctx, parent, &[line], up)?;
     ctx.emit(
         EventKind::ThreadResumeQueued,
         ctx::row_ref(parent),
@@ -9165,7 +9166,7 @@ pub(crate) fn helper_blocked(ctx: &mut Ctx, child: &ThreadId, why: &str) -> R<Ou
         }
         ctx.put(&mut parent)?;
     }
-    let line = blocked_line(&child, why);
+    let line = blocked_line(ctx, &child, why)?;
     // What the blocked child's running turn carries of the member's word
     // goes up; an idle child's (its last turn ended) carries none.
     let running = super::direct::effective_direct_auth(ctx, &child)?;
@@ -9224,7 +9225,7 @@ fn helper_wait_timed_out(ctx: &mut Ctx, thread: &ThreadId) -> R<Output> {
         };
         if child.state == ThreadState::Archived {
             if sight.reaches(ctx, &child.id)? {
-                gone.push(format!("\u{201c}{}\u{201d} ({}) was archived; no longer waited on", child.title.trim(), child.id));
+                gone.push(format!("\u{201c}{}\u{201d} ({}) was archived; no longer waited on", super::assistant::title_for(ctx.conn, &Actor::Hub, &child)?.trim(), child.id));
             }
             continue;
         }
@@ -9260,7 +9261,7 @@ fn helper_wait_timed_out(ctx: &mut Ctx, thread: &ThreadId) -> R<Output> {
     let mut status: Vec<String> = Vec::new();
     for child in &unsettled {
         let blocked = if held_up_by_ask(ctx, child)? { ", blocked on an ask" } else { "" };
-        status.push(format!("\u{201c}{}\u{201d} ({}) is {}{blocked}", child.title.trim(), child.id, child.state.as_str()));
+        status.push(format!("\u{201c}{}\u{201d} ({}) is {}{blocked}", super::assistant::title_for(ctx.conn, &Actor::Hub, child)?.trim(), child.id, child.state.as_str()));
     }
     if status.is_empty() && lines.is_empty() {
         return Ok(Output::Skipped { reason: "nothing is waited on".into() });
@@ -13026,7 +13027,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
                 ctx,
                 &project,
                 ctx::row_ref(&row),
-                &format!("A message in \"{}\" was edited and it runs again from there as version {n}. Its tasks and outcomes are as they were: keep or close them.", row.title),
+                &format!("A message in \"{}\" was edited and it runs again from there as version {n}. Its tasks and outcomes are as they were: keep or close them.", super::assistant::title_for(ctx.conn, &Actor::Hub, &row)?),
             )?;
         }
     }
@@ -13181,7 +13182,7 @@ pub(crate) fn thread_rewind(ctx: &mut Ctx, a: &ThreadRewind) -> R<Output> {
                 ctx,
                 &project,
                 ctx::row_ref(&row),
-                &format!("\"{}\" was rewound to an earlier message and goes on from there as version {n}. Its tasks and outcomes are as they were: keep or close them.", row.title),
+                &format!("\"{}\" was rewound to an earlier message and goes on from there as version {n}. Its tasks and outcomes are as they were: keep or close them.", super::assistant::title_for(ctx.conn, &Actor::Hub, &row)?),
             )?;
         }
     }

@@ -113,7 +113,7 @@ pub(crate) fn integration_ask(ctx: &mut Ctx, a: &IntegrationAsk) -> R<Output> {
         item: None,
         thread: Some(row.id.clone()),
         to: None,
-        title: format!("Which {kind} does {} use?", row.title),
+        title: format!("Which {kind} does {} use?", super::assistant::title_for(ctx.conn, &Actor::Hub, &row)?),
         attachments: Vec::new(),
         blocking: false,
         gate: None,

@@ -1810,6 +1810,117 @@ fn about_contact(contact: &Contact) -> AuditSubject {
     AuditSubject { kind: "contact".into(), id: contact.id.to_string(), name: contact.name.clone() }
 }
 
+/// The most of what an audited change says, as a thread reads it.
+const AUDIT_SUMMARY_MOST: usize = 1_000;
+
+/// Who an audited change was of: what they went by, and were reached at, in
+/// every row it kept and in the one it is about.
+#[derive(Default)]
+struct ChangeOf {
+    group: bool,
+    names: Vec<String>,
+    addresses: Vec<String>,
+}
+
+impl ChangeOf {
+    fn contact(&mut self, contact: &Contact) {
+        self.group |= contact.is_group();
+        self.names.push(contact.name.clone());
+        self.addresses.extend(contact.own_addresses().map(str::to_owned));
+    }
+
+    fn preapproval(&mut self, row: &Preapproval) {
+        self.names.extend(row.name_hint.clone());
+        self.addresses.extend(row.handle.iter().map(|at| at.address.clone()));
+    }
+
+    fn request(&mut self, conn: &rusqlite::Connection, row: &AssistantRequest) -> R<()> {
+        self.names.extend(row.name.clone());
+        self.addresses.push(row.from.address.clone());
+        self.addresses.extend(row.from_handle.clone());
+        if let Conversation::Group { key, name, participants } = &row.conversation {
+            self.group = true;
+            self.names.extend(name.clone());
+            self.addresses.push(key.clone());
+            self.addresses.extend(participants.iter().map(|at| at.address.clone()));
+        }
+        // Who they were said not to be is named with them.
+        for id in row.not_them.iter().chain(&row.maybe) {
+            if let Some(pre) = ever::<Preapproval>(conn, RowKind::Preapproval, id.as_str())? {
+                self.preapproval(&pre);
+            }
+        }
+        Ok(())
+    }
+
+    fn routine(&mut self, conn: &rusqlite::Connection, row: &Routine) -> R<()> {
+        if let Some(id) = row.assistant.as_ref().and_then(|owner| owner.contact.as_ref()) {
+            if let Some(contact) = ever::<Contact>(conn, RowKind::Contact, id.as_str())? {
+                self.contact(&contact);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A row as the record keeps it, removed or not.
+fn ever<T: serde::de::DeserializeOwned>(conn: &rusqlite::Connection, kind: RowKind, id: &str) -> R<Option<T>> {
+    use rusqlite::OptionalExtension;
+    let sql = format!("SELECT body FROM {} WHERE id = ?", crate::schema::table(kind));
+    let body: Option<String> = conn.prepare_cached(&sql)?.query_row([id], |row| row.get(0)).optional()?;
+    Ok(body.map(|body| serde_json::from_str(&body)).transpose()?)
+}
+
+/// An audited change as a thread is told it, its words and whom it is about:
+/// they name people as they were kept then, a stranger as they named
+/// themselves or by their address, which may be on a line the thread does not
+/// reach. A change that is of no one (a line's, the policy's) only has its
+/// words made safe.
+pub(crate) fn audit_told(conn: &rusqlite::Connection, entry: &AuditEntry) -> R<AuditEntry> {
+    let mut told = entry.clone();
+    let (name, kind, id) = (&entry.subject.name, entry.subject.kind.as_str(), entry.subject.id.as_str());
+    let safe = pill_proto::untrusted(name, SENDER_NAME_MOST);
+    // A long name is cut where it stands, so what was done is still said.
+    let summary = if name.chars().count() > SENDER_NAME_MOST { entry.summary.replace(name.as_str(), &safe) } else { entry.summary.clone() };
+    let mut of = ChangeOf::default();
+    match kind {
+        "contact" => ever::<Contact>(conn, RowKind::Contact, id)?.iter().for_each(|row| of.contact(row)),
+        "preapproval" => ever::<Preapproval>(conn, RowKind::Preapproval, id)?.iter().for_each(|row| of.preapproval(row)),
+        "request" => {
+            if let Some(row) = ever::<AssistantRequest>(conn, RowKind::AssistantRequest, id)? {
+                of.request(conn, &row)?;
+            }
+        }
+        "routine" => {
+            if let Some(row) = ever::<Routine>(conn, RowKind::Routine, id)? {
+                of.routine(conn, &row)?;
+            }
+        }
+        _ => {
+            (told.subject.name, told.summary) = (safe, pill_proto::untrusted(&summary, AUDIT_SUMMARY_MOST));
+            return Ok(told);
+        }
+    }
+    if kind != "routine" {
+        of.names.push(name.clone());
+    }
+    for row in entry.undo.iter().flat_map(|undo| &undo.rows) {
+        for was in [&row.before, &row.after].into_iter().flatten() {
+            match row.row.kind {
+                RowKind::Contact => of.contact(&serde_json::from_value(was.clone())?),
+                RowKind::Preapproval => of.preapproval(&serde_json::from_value(was.clone())?),
+                RowKind::AssistantRequest => of.request(conn, &serde_json::from_value(was.clone())?)?,
+                RowKind::Routine => of.routine(conn, &serde_json::from_value(was.clone())?)?,
+                _ => {}
+            }
+        }
+    }
+    let words = ContactWords::of_change(of.group, &of.names, &of.addresses);
+    told.subject.name = Some(words.text(name, SENDER_NAME_MOST)).filter(|name| !name.is_empty()).unwrap_or_else(|| words.name().to_owned());
+    told.summary = words.text(&summary, AUDIT_SUMMARY_MOST);
+    Ok(told)
+}
+
 /// A row's JSON as it is now, if it is there.
 fn row_json(conn: &rusqlite::Connection, row: &RowRef) -> R<Option<Value>> {
     Ok(ctx::any_row(conn, row)?.and_then(|r| serde_json::to_value(&r).ok()).and_then(|v| v.get("row").cloned()))
@@ -2190,15 +2301,10 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
         };
         if moved {
             // It may be a stranger's own name for themselves, told a thread,
-            // or a contact's address where they had no other: then no name.
-            let person = match &ctx.actor {
-                Actor::Member { .. } => None,
-                _ if entry.subject.kind != "contact" => None,
-                _ => ctx.get::<Contact>(&entry.subject.id)?,
-            };
-            let name = match person {
-                Some(contact) => Contact { name: entry.subject.name.clone(), ..contact }.name_or_kind(),
-                None => pill_proto::untrusted(&entry.subject.name, SENDER_NAME_MOST),
+            // or someone's address where they had no other: then no name.
+            let name = match &ctx.actor {
+                Actor::Member { .. } => pill_proto::untrusted(&entry.subject.name, SENDER_NAME_MOST),
+                _ => audit_told(ctx.conn, &entry)?.subject.name,
             };
             return conflict(format!("{name} changed again since: undo the later change first"));
         }
@@ -4341,9 +4447,9 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
         let Some(thread) = super::channel::ruled_conversation(ctx, &line, &contact, &request.conversation, &request.from)? else {
             return Ok(Output::Skipped { reason: format!("{} does not answer {}", line.name, contact.name_or_kind()) });
         };
-        let name = contact.name_shown();
-        let text = format!("[A file {name} sent before you knew them has been opened: {}]", a.attachment.name);
-        (thread, Actor::Outside { name }, text)
+        // Words a thread reads as they are: never their address in them.
+        let text = format!("[A file {} sent before you knew them has been opened: {}]", contact.name_or_kind(), a.attachment.name);
+        (thread, Actor::Outside { name: contact.name_sent() }, text)
     };
     let mut row: Thread = ctx.need(thread.as_str())?;
     if row.queued.iter().flat_map(|m| m.attachments.iter()).any(|x| x.id == a.attachment.id) {
@@ -6375,16 +6481,22 @@ impl<'a> Owners<'a> {
 
     /// What a contact's conversation is called and registered as, as `actor`
     /// is told it: its words made safe, by its contact as kept now (its tag
-    /// where the contact is gone). None for a thread of anything else, and
-    /// for the member, who reads every title as it is kept.
+    /// where the contact is gone); the owner's own by his contact, tagged or
+    /// not. None for a thread of anything else, for his own before he is a
+    /// contact, and for the member, who reads every title as it is kept.
     pub(crate) fn words(&mut self, actor: &Actor, thread: &Thread) -> R<Option<ContactWords>> {
         if matches!(actor, Actor::Member { .. }) {
             return Ok(None);
         }
         Ok(match self.whose(thread)? {
-            Whose::Tagged(tag) => Some(ctx::get::<Contact>(self.conn, tag.contact_id.as_str())?.map_or_else(|| ContactWords::of_tag(&tag), |c| ContactWords::of(&c))),
+            // The name on the tag may be an address they are kept under no more.
+            Whose::Tagged(tag) => Some(match ctx::get::<Contact>(self.conn, tag.contact_id.as_str())? {
+                Some(contact) => ContactWords::of(&contact).and_once([tag.contact_name.as_str()]),
+                None => ContactWords::of_tag(&tag),
+            }),
             Whose::Contact { id, .. } => Some(ctx::get::<Contact>(self.conn, id.as_str())?.map_or_else(ContactWords::unknown, |c| ContactWords::of(&c))),
-            Whose::Owner | Whose::Work => None,
+            Whose::Owner => self.owner()?.map(|owner| ContactWords::of(&owner)),
+            Whose::Work => None,
         })
     }
 

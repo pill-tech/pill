@@ -5545,15 +5545,41 @@ fn playbook_project(book: &pill_proto::Playbook) -> Option<String> {
 /// grants of its own.
 const GRANTED_FIELDS: &[&str] = &["id", "title", "state", "project", "named_by", "last_line", "last_at", "created_rev", "rev"];
 
+/// Runs' rows as a thread is told them: what those of a contact's
+/// conversation say of it (`Sent to ...`), by its words
+/// (`SqliteStore::run_words`).
+fn tell_run_words(store: &SqliteStore, rows: &mut [Value]) -> Result<(), StoreError> {
+    let mut known = HashMap::new();
+    for row in rows {
+        let Some(routine) = row["routine"].as_str().map(str::to_owned) else { continue };
+        if !known.contains_key(&routine) {
+            let words = routine.parse().ok().map(|id| store.run_words(&id)).transpose()?.flatten();
+            known.insert(routine.clone(), words);
+        }
+        let Some(words) = &known[&routine] else { continue };
+        let tell = |row: &mut Value, key: &str| {
+            if let Some(said) = row.get(key).and_then(Value::as_str).map(|text| words.said(text)) {
+                row[key] = Value::String(said);
+            }
+        };
+        ["summary", "error"].iter().for_each(|key| tell(row, key));
+        if let Some(outcome) = row.get_mut("outcome") {
+            ["summary", "message", "reason"].iter().for_each(|key| tell(outcome, key));
+        }
+    }
+    Ok(())
+}
+
 /// A thread's row (or an entry that says its `title` and `queued`) as a
 /// thread is told it: a contact's conversation by `words`
 /// (`SqliteStore::contact_words`), else by its own tag, and whoever wrote
-/// what waits in its queue by a name made safe, never by their address.
-/// What was said in it is left as it is.
+/// what waits in its queue by a name made safe, never by their address, of
+/// whatever shape its contact's are. What was said in it is left as it is.
 pub(crate) fn tell_contact_words(row: &mut Value, words: Option<&pill_proto::ContactWords>) {
     let tag = row.get("assistant").and_then(|tag| serde_json::from_value::<pill_proto::AssistantSession>(tag.clone()).ok());
     let by_tag = tag.as_ref().filter(|_| words.is_none()).map(pill_proto::ContactWords::of_tag);
-    if let Some(words) = words.or(by_tag.as_ref()) {
+    let words = words.or(by_tag.as_ref());
+    if let Some(words) = words {
         if let Some(title) = row["title"].as_str().filter(|title| !title.trim().is_empty()).map(|title| words.title(title)) {
             row["title"] = Value::String(title);
         }
@@ -5561,15 +5587,19 @@ pub(crate) fn tell_contact_words(row: &mut Value, words: Option<&pill_proto::Con
             row["assistant"]["contact_name"] = Value::String(words.name().to_owned());
         }
     }
+    let told = |name: &str| {
+        let name = pill_proto::outside_name_told(name);
+        words.map_or_else(|| name.clone(), |words| words.text(&name, pill_proto::SENDER_NAME_MOST))
+    };
     for message in row.get_mut("queued").and_then(Value::as_array_mut).into_iter().flatten() {
         if message["by"]["kind"] == "outside" {
-            let name = pill_proto::outside_name_told(message["by"]["name"].as_str().unwrap_or_default());
-            message["by"]["name"] = Value::String(name);
+            message["by"]["name"] = Value::String(told(message["by"]["name"].as_str().unwrap_or_default()));
         }
-        for (key, most) in [("via_from_name", pill_proto::SENDER_NAME_MOST), ("via_group", pill_proto::SENDER_NAME_MOST)] {
-            if let Some(name) = message[key].as_str().map(|name| pill_proto::untrusted(name, most)) {
-                message[key] = Value::String(name);
-            }
+        if let Some(name) = message["via_from_name"].as_str().map(told) {
+            message["via_from_name"] = Value::String(name);
+        }
+        if let Some(name) = message["via_group"].as_str().map(|name| pill_proto::untrusted(name, pill_proto::SENDER_NAME_MOST)) {
+            message["via_group"] = Value::String(name);
         }
     }
 }
@@ -8161,7 +8191,8 @@ fn resolve_one(store: &SqliteStore, with: Resolving<'_>, behind_about: &mut Opti
             match store.find::<Notice>(key.as_str())? {
                 Some(row) if notice_seen(store, sight, &row)? => {
                     // As `record.rows` tells it: the member reads it whole.
-                    let text = if sight.thread.is_some() { notice_told(&row.from, row.key.as_deref(), &row.text) } else { row.text.as_str().into() };
+                    let said = if sight.thread.is_some() { store.notice_text_for(&row)? } else { row.text.clone() };
+                    let text = if sight.thread.is_some() { notice_told(&row.from, row.key.as_deref(), &said) } else { said.as_str().into() };
                     let (title, rest) = pill_proto::plain_markdown::notice_parts(&text);
                     let state = if row.past { "dismissed" } else { "active" };
                     let (project, extra) = detail::notice(store, sight, &row, &rest)?;
@@ -8725,6 +8756,16 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 } else {
                     rows_of(store, collection)?
                 };
+                if agent && collection == RowCollection::Notices {
+                    for row in &mut rows {
+                        if let Ok(notice) = serde_json::from_value::<pill_proto::Notice>(row.clone()) {
+                            row["text"] = Value::String(store.notice_text_for(&notice)?);
+                        }
+                    }
+                }
+                if agent && collection == RowCollection::Runs {
+                    tell_run_words(store, &mut rows)?;
+                }
                 // The rows the read could tell, by its `id` and `state` alone.
                 let could_tell = |row: &&Value| only_id.as_deref().is_none_or(|id| row["id"] == id) && only_state.as_deref().is_none_or(|state| state_of_row(collection, row).as_deref() == Some(state));
                 let mut about = About::read_for(store, needs.for_rows(collection, rows.iter().filter(could_tell)))?;
@@ -8748,10 +8789,11 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                     about.load_item_sources(store, &rows)?;
                 }
                 if turns_reader.is_some() {
-                    about.load_turn_ends(store, turns_reader.as_ref(), &threads)?;
-                    about.load_contact_words(store, turns_reader.as_ref(), &threads)?;
-                    let untyped: Vec<Thread> = rows.iter().filter(|row| !row["last_turn"]["reason"].is_null()).filter_map(|row| serde_json::from_value(row.clone()).ok()).collect();
-                    about.load_turn_ends(store, turns_reader.as_ref(), &untyped)?;
+                    // Read as rows already where no transcripts are laid over them.
+                    let untyped: Vec<Thread> = if typed_threads { Vec::new() } else { rows.iter().filter_map(|row| serde_json::from_value(row.clone()).ok()).collect() };
+                    let told = if typed_threads { &threads } else { &untyped };
+                    about.load_turn_ends(store, turns_reader.as_ref(), told)?;
+                    about.load_contact_words(store, turns_reader.as_ref(), told)?;
                 }
                 // Of only the rows the read could tell, as asks are weighed.
                 let swept = match &swept_for {

@@ -1200,7 +1200,7 @@ pub(crate) fn queued_helpers_note(helpers: &[pill_record::QueuedHelper], now: Mi
             (_, 0) | (0, _) => format!("queued, waiting {waited}"),
             (position, total) => format!("queued (#{position} of {total}, waiting {waited})"),
         };
-        let title = flat(&helper.title);
+        let title = pill_proto::untrusted(&helper.title, pill_proto::registry::MAX_REG_TITLE_CHARS);
         let title = if title.is_empty() { "untitled" } else { title.as_str() };
         let mut line = format!("- \"{title}\" ({}): {stands}", helper.thread);
         if let Some(why) = helper.why.as_deref().map(flat).filter(|why| !why.is_empty()) {
@@ -1293,6 +1293,14 @@ pub(super) fn note_name(name: &str) -> String {
     words.chars().take(NOTE_NAME_CHARS).collect::<String>().trim_end().to_owned()
 }
 
+/// A contact's or an outside caller's name as a message's note says it
+/// ([`pill_proto::assistant::outside_name_told`]): made safe, never their
+/// address, and `someone` where no name of theirs is left to say.
+pub(super) fn outside_name(name: &str) -> String {
+    let told = pill_proto::assistant::outside_name_told(name).chars().take(NOTE_NAME_CHARS).collect::<String>().trim().to_owned();
+    if told.is_empty() { pill_proto::SOMEONE.to_owned() } else { told }
+}
+
 /// What a turn's message is told of the channel it came in on (its `via`),
 /// right above its words: a model sees the message alone, and plain text it
 /// writes stays in the thread, so it is told that a reply on the channel is
@@ -1320,7 +1328,7 @@ pub(super) fn channel_message_context(via: Option<&str>, by: &Actor, on_assistan
         Actor::Member { .. } if sends => format!("[Incoming message on {channel} — {stays}. To reply on {channel}, call `channel_send` (leave `to` out to answer this sender).]"),
         Actor::Member { .. } => format!("[Incoming message on {channel}.]"),
         Actor::Outside { name } => {
-            let sender = Some(note_name(name)).filter(|name| !name.is_empty()).unwrap_or_else(|| "someone".into());
+            let sender = outside_name(name);
             match (sends, on_assistant || later_via) {
                 (false, _) => format!("[Incoming message from {sender} on {channel}.]"),
                 (true, true) if tools.offers("channel_react") => format!("[Incoming message from {sender} on {channel} — {stays}. To reply to {sender} on {channel}, call `channel_send` and name them in `to`; to react to this message, call `channel_react` naming them in `to` with its `[id: ...]`.]"),
@@ -1741,9 +1749,9 @@ pub(crate) fn sender_message_context(by: &Actor, target: &ThreadId, text: &str, 
         },
         Actor::Page { .. } => system_tag(PAGE_SENT),
         // Quoted, so a name can never read as who sent it is told.
-        Actor::Outside { name } => match tag_name(Some(name)) {
-            Some(name) => format!("[From \"{name}\" (outside)]"),
-            None => "[From outside]".to_owned(),
+        Actor::Outside { name } => match outside_name(name) {
+            name if name == pill_proto::SOMEONE => "[From outside]".to_owned(),
+            name => format!("[From \"{name}\" (outside)]"),
         },
     })
 }
@@ -2074,7 +2082,7 @@ impl TurnReplyDefault {
             (Actor::Member { .. } | Actor::Outside { .. }, Some(group)) if !later_via => {
                 ReplyDefaultWho::Group(Some(note_untrusted(&group.group)).filter(|g| !g.is_empty()).unwrap_or_else(|| pill_proto::GROUP_FALLBACK_NAME.into()))
             }
-            (Actor::Outside { name }, None) if !later_via => ReplyDefaultWho::Contact(Some(note_name(name)).filter(|name| !name.is_empty()).unwrap_or_else(|| "someone".into())),
+            (Actor::Outside { name }, None) if !later_via => ReplyDefaultWho::Contact(outside_name(name)),
             (Actor::Member { .. }, None) => ReplyDefaultWho::Member,
             _ => return None,
         };
@@ -2091,13 +2099,16 @@ impl TurnReplyDefault {
     /// Whether `message` comes from whom this was said to answer: the owner
     /// again, the same 1:1 contact (by the name their note says) writing
     /// from another of their addresses, or the same group by its id on the
-    /// same line. Two groups, or a group and a 1:1, never are.
+    /// same line. Two groups, or a group and a 1:1, never are; nor are two
+    /// of no name to say (both told as `someone`), unless it is the same
+    /// conversation.
     pub(crate) fn same_correspondent(&self, message: &QueuedMessage, group: Option<&GroupNote>) -> bool {
         match (&self.who, &message.by, group) {
             (ReplyDefaultWho::Member, Actor::Member { .. }, None) => true,
             (ReplyDefaultWho::Contact(prev), Actor::Outside { name }, None) => {
-                let name = note_name(name);
-                !name.is_empty() && name == *prev
+                let name = outside_name(name);
+                let unnamed = name.strip_suffix("'s agent").unwrap_or(&name) == pill_proto::SOMEONE;
+                name == *prev && (!unnamed || matches!((conversation_of(message), &self.to), (Some(at), Some(to)) if same_conversation(&at, to)))
             }
             (ReplyDefaultWho::Group(_), Actor::Member { .. } | Actor::Outside { .. }, Some(_)) => {
                 let via = message.via.as_deref().map(str::trim);
