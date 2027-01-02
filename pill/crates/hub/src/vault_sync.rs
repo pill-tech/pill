@@ -981,10 +981,19 @@ fn gone_in_conflict(prov: &Provenance) -> bool {
     prov.sync_state == SyncState::Conflict && prov.external_hash.is_none()
 }
 
-/// Whether an item kept as `prov` is upstream still as far as is known: not
-/// gone there, nor deleted here but where the two are in conflict over that.
+/// Whether an item kept as `prov` is to be let go of once it is gone upstream
+/// ([`gone_let_go`]): not deleted already, but where the two are in conflict
+/// over that, which is then told as gone there.
+fn may_go(prov: &Provenance) -> bool {
+    !prov.tombstoned() || gone_now_in_conflict(prov)
+}
+
+/// Whether an item kept as `prov` is upstream still as far as is known: one
+/// that [`may_go`], but for an edit made here that met a delete there. That one
+/// is known to be gone, so its vault is never told as lost for it; it is still
+/// of its vault, and its edit is kept as that goes.
 fn there_still(prov: &Provenance) -> bool {
-    gone_now_in_conflict(prov) || !prov.tombstoned() && !gone_in_conflict(prov)
+    may_go(prov) && !gone_in_conflict(prov)
 }
 
 /// Whether an item not in a whole pull is of a vault the source's credential
@@ -1125,12 +1134,12 @@ fn gone_let_go(keys: &Keys, source: &VaultSource, name: &str, prov: &Provenance,
 fn vaults_let_go(keys: &Keys, source: &VaultSource, gone: &BTreeSet<String>, open: &[vs::OpenVault], now: Millis) -> Result<Reconciled, String> {
     let mut done = Reconciled::default();
     let kept = kept_of(keys, source)?;
-    let named = vaults_named(source, kept.items.iter().map(|(_, prov)| prov).filter(|prov| !prov.tombstoned() || gone_now_in_conflict(prov)));
+    let named = vaults_named(source, kept.items.iter().map(|(_, prov)| prov).filter(|prov| may_go(prov)));
     let mut unread: BTreeSet<String> = kept.unread.iter().map(|item| item.name.clone()).collect();
     for (name, prov) in &kept.items {
         let id = vault_id_of(prov);
         let goes = !id.is_empty() && gone.contains(id) && !named.contains(id) && !open.iter().any(|vault| vault.ids.contains(id));
-        if goes && (!prov.tombstoned() || gone_now_in_conflict(prov)) {
+        if goes && may_go(prov) {
             done.conflicts += u32::from(gone_now_in_conflict(prov));
             gone_let_go(keys, source, name, prov, now, &mut done, &mut unread)?;
         }
@@ -1495,6 +1504,10 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
                     // live, it leaves out the password).
                     kept.sync_state = SyncState::Pending;
                 }
+                if kept.sync_state == SyncState::Conflict {
+                    // Still the owner's to settle, by what is there now.
+                    kept.upstream_meta = upstream_meta_of(&normal.item);
+                }
                 keys.set_provenance(&name, &kept)?;
                 done.unchanged += 1;
             }
@@ -1598,7 +1611,7 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
         }
         let gone = missing && (complete && !done.guarded || said_gone(&prov));
         // One deleted here too, and in conflict over it, is told as gone there.
-        if gone && (!prov.tombstoned() || gone_now_in_conflict(&prov)) {
+        if gone && may_go(&prov) {
             done.conflicts += u32::from(said_gone(&prov) && gone_now_in_conflict(&prov));
             gone_let_go(keys, source, &name, &prov, now, &mut done, &mut unread)?;
             continue;
@@ -2223,6 +2236,14 @@ impl WayIn {
         // Before a run of it is waited for, which writes too.
         drop(sealed);
         let applied = applied?;
+        // Mirrored, it keeps values again. A run under way is not waited for:
+        // the next is by the source as it is now. Told again, it changed
+        // nothing: the source may be fetched live since.
+        if to_mirror && !applied.replayed {
+            looked_through_again(&self.keys, &source.id);
+        }
+        // A new direction is told on each item, which a run under way writes
+        // too: that alone waits for it, the record having the change already.
         if direction.is_some() || to_live {
             let _held = match held {
                 Some(held) => held,
@@ -2248,18 +2269,12 @@ impl WayIn {
                 let _ = self.live_values_let_go(&source, key).await;
                 self.let_go_swept(true).await;
             } else {
-                // Mirrored, it keeps values again.
+                // Once more: the run waited for may have noted it holds none.
                 looked_through_again(&self.keys, &source.id);
                 if direction.is_some() {
                     let _ = self.let_stale_writebacks_go(&source).await;
                 }
             }
-        } else if to_mirror && !applied.replayed {
-            // Mirrored, it keeps values again. A run under way is not waited
-            // for: nothing of its items changes here, and the next run is by
-            // the source as it is now. Told again, it changed nothing: the
-            // source may be fetched live since.
-            looked_through_again(&self.keys, &source.id);
         }
         Ok(applied)
     }

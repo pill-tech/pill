@@ -8000,6 +8000,35 @@ async fn going_back_to_mirror_waits_for_no_sync() {
     assert_eq!((h.hub.way.vault_source(&id).await.unwrap().mode, keys.holds_no_value(&id)), (SyncMode::JitMetadata, true));
 }
 
+/// Going back to Mirror with a new direction in one change: the source is the
+/// record's, and looked through again, while a sync is under way. Its items
+/// alone wait for that, and follow the direction once it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn going_back_to_mirror_with_a_direction_waits_for_its_items_alone() {
+    let h = Hub::start("live-back-direction").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "LiveBackDirection", &["One"]).await;
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+    assert!(keys.holds_no_value(&id) && !keys.provenance(&names[0]).unwrap().read_only, "the premise");
+    let running = Running::take(&id).unwrap();
+    let back = sent(&h, None, "vault.source_update", json!({ "id": id, "mode": "mirror", "direction": "pull_only" }));
+    let at_once = async {
+        while keys.holds_no_value(&id) {
+            later(20).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), at_once).await.expect("before the run ends");
+    let source = h.hub.way.vault_source(&id).await.unwrap();
+    assert_eq!((source.mode, source.direction), (SyncMode::Mirror, SyncDirection::PullOnly));
+    later(250).await;
+    assert!(!back.is_finished() && !keys.provenance(&names[0]).unwrap().read_only, "its items wait for the run");
+    // As such a run may note of it, by the source as it was.
+    keys.note_holds_no_value(&id, &BTreeSet::new()).unwrap();
+    drop(running);
+    back.await.unwrap().unwrap();
+    assert!(keys.provenance(&names[0]).unwrap().read_only && !keys.holds_no_value(&id));
+}
+
 /// Deleted here while only its password changed in the manager: fetched live,
 /// its fingerprint does not tell, and no pull has the delete sent over the
 /// change. In conflict, or given up on before the change, it is the owner's to
@@ -8168,6 +8197,64 @@ fn a_delete_in_conflict_is_never_owed_again_by_a_source_pull_only() {
         let prov = keys.provenance(&name).unwrap();
         assert_eq!((prov.sync_state, prov.tombstoned_at), (SyncState::Conflict, Some(1_500)));
         assert!(keys.writeback_of("vs_test", &name).is_some());
+    }
+}
+
+/// What is let go of once it is gone upstream, and what is taken to be there
+/// still, differ by one alone: an edit made here that met a delete there.
+#[test]
+fn what_may_go_and_what_is_there_still_differ_by_an_edit_met_by_a_delete() {
+    use SyncState::{Conflict, Failed, Pending, Synced, Tombstoned};
+    for (sync_state, deleted, there, goes, still) in [
+        (Synced, false, true, true, true),
+        (Pending, false, true, true, true),
+        (Failed, false, true, true, true),
+        (Conflict, false, true, true, true),
+        (Conflict, false, false, true, false),
+        (Conflict, true, true, true, true),
+        (Conflict, true, false, false, false),
+        (Pending, true, true, false, false),
+        (Failed, true, true, false, false),
+        (Tombstoned, true, true, false, false),
+    ] {
+        let prov = Provenance { sync_state, tombstoned_at: deleted.then_some(1_000), external_hash: there.then(|| "rev".to_owned()), ..Default::default() };
+        assert_eq!((may_go(&prov), there_still(&prov)), (goes, still), "{prov:?}");
+    }
+}
+
+/// Deleted here and in conflict over it, and its owner's to settle still once
+/// upstream is back as it was: what they compare is what is there now, never
+/// what was there as the conflict was told, nor nothing once it was gone.
+#[test]
+fn a_conflict_kept_as_upstream_goes_back_shows_what_is_there_now() {
+    let keys = keys_at("conflict-shown-now");
+    let (mirror, pull_only) = (source(SyncDirection::TwoWay), source(SyncDirection::PullOnly));
+    let live = VaultSource { mode: SyncMode::JitMetadata, ..mirror.clone() };
+    let (lock, _, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    for (case, src) in [("pull only", &pull_only), ("live", &live), ("locked", &mirror)] {
+        let pull = |items: &[ExternalItem], now: Millis| reconcile(&keys, src, SALT, items, true, true, now).unwrap();
+        let was = login(case, "Mail", "one");
+        let renamed = login(case, "Renamed", "one").with(|i| i.username = "bob@example.com".into());
+        pull(std::slice::from_ref(&was), 1_000);
+        let name = keys.synced_name_of("vs_test", case).unwrap();
+        keys.set_provenance(&name, &Provenance { sync_state: SyncState::Conflict, tombstoned_at: Some(1_500), ..keys.provenance(&name).unwrap() }).unwrap();
+        keys.queue_writeback("vs_test", &name, "delete", None, 1_500).unwrap();
+        if case == "locked" {
+            keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+        }
+        let shown = || {
+            let prov = keys.provenance(&name).unwrap();
+            assert_eq!((prov.sync_state, prov.tombstoned_at), (SyncState::Conflict, Some(1_500)), "{case}");
+            prov.upstream_meta
+        };
+        pull(std::slice::from_ref(&renamed), 2_000);
+        assert_eq!(shown(), upstream_meta_of(&renamed), "{case}: the premise");
+        pull(std::slice::from_ref(&was), 3_000);
+        assert_eq!(shown(), upstream_meta_of(&was), "{case}: back");
+        pull(&[], 4_000);
+        assert_eq!(shown(), None, "{case}: the premise, gone there");
+        pull(std::slice::from_ref(&was), 5_000);
+        assert_eq!(shown(), upstream_meta_of(&was), "{case}: there again");
     }
 }
 

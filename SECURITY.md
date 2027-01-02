@@ -320,13 +320,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   moment, its free pages and journal are cleaned within minutes of that ending. The limits:
   - A change you made in Pill that the manager does not have yet stays until it is sent or you settle
     it. Where the source is pull only it is never sent, so you are asked to settle it. No agent
-    can use a login you deleted until you do. In two cases a delete not sent yet is dropped
-    without asking you. If the manager stops taking changes from Pill (Bitwarden switched to
-    `bws`, which only reads), the login is back in use. If Pill's sign-in to the manager no
-    longer opens the login's vault, the login and its delete are dropped once 7 days have passed
-    since you deleted it. If that vault opens again, the login is added as a new one, with none of
-    the access you gave before: agents can use it without asking you only where the source gives
-    all its logins out that way.
+    can use a login you deleted until you do. Some deletes not sent yet are dropped without asking
+    you. If the manager stops taking changes from Pill (Bitwarden switched to `bws`, which only
+    reads), the login is back in use. If Pill's sign-in to the manager no longer opens the login's
+    vault, or you take that vault out of the ones the source syncs, the login and its delete are
+    dropped once 7 days have passed since you deleted it. If Pill syncs that vault again later, the
+    login is added as a new one, with none of the access you gave before: agents can use it without
+    asking you only where the source gives all its logins out that way.
   - A sync still reads the values for a moment. Of these programs only `op` lists usernames and web
     addresses without them; the others give the whole item or nothing. Pill wipes the values from
     memory as soon as the program has answered, and does not store them.
@@ -2175,6 +2175,12 @@ Pill as soon as you delete it, but its value stays in `keys.db` and in those cop
 has accepted the delete, or you disconnect it; it is then removed from both within minutes. What cannot
 be done then is tried again, up to an hour apart, and the hub logs it. A value you write over, rather
 than delete, stays in those copies until later updates replace them.
+
+Such a mirrored item can also come back into use before the manager has accepted the delete. This
+happens if Pill gave up on sending the delete after five tries, or the item was changed in the manager
+before the delete reached it. The next sync that finds the item there, and can open Pill's copy of it,
+puts it back in use with the access you gave before. Pill then shows its delete as failed, or the item
+as in conflict. Sync the source yourself to send a failed delete again, or settle the conflict.
 
 Copies made outside that folder (your own backups, disk snapshots, a hub you moved) and blocks an SSD
 keeps after a rewrite still hold what they held: items under the master key alone, or a vault key
