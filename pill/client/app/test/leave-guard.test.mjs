@@ -2823,6 +2823,123 @@ test("#108054: a go asked as the step lands, behind a press that waited on the w
   }
 });
 
+// The follow-up of #108569.
+
+/**
+ * The thread t shown on its entry (the last of r, s, t), the app's Forward to it dropped by the browser, `queue` run while that
+ * step is in flight, then the browser's Back over it, refused: the browser on r, on its way back to t. `lost`: that way
+ * back is never taken (asked for as the Back lands, so lost from before it does), and given up in the end.
+ */
+async function refusedOverStep(R, clock, queue, lost = true) {
+  for (const p of ["r", "s", "t"].map(thread)) R.go(p);
+  await clock.run();
+  const urls = stack.map((e) => e.url);
+  const home = at;
+  R.goBack();
+  await clock.run();
+  clock.lost = 1;
+  R.goForward();
+  queue();
+  const off = R.beforeLeave(() => false);
+  const landed = clock.landed;
+  history.back();
+  if (lost) clock.lost = Infinity;
+  while (clock.landed === landed) await clock.run(1);
+  off();
+  assert.deepEqual([at, R.place()], [home - 2, thread("t")], "refused, the browser on its way back");
+  return { urls, home };
+}
+/** How a guard says `yes`: at once, or `wait` ms later. */
+const sayAfter = (clock, yes, wait) => (wait === null ? yes : new Promise((r) => clock.later(() => r(yes), wait)));
+const WAITS = [null, 0, 40, 900, 2500];
+
+test("#108569: a press that waited for the app's step, then one made on the way back the browser gives up, answered yes: the later one is where the member is left", async () => {
+  const R = await routeAt("#/");
+  const [X, Y] = [thread("x"), thread("y")];
+  for (const kind of ENGINES) for (const wait of WAITS) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, answered ${wait === null ? "at once" : `after ${wait} ms`}, seed ${seed}`;
+      const ran = [];
+      const { urls, home } = await refusedOverStep(R, clock, () => (R.go(X), R.afterStep(() => ran.push(R.hashOf(R.place())))));
+      const asked = [];
+      const off = R.beforeLeave((next, from) => (asked.push([R.hashOf(from), R.hashOf(next)]), sayAfter(clock, true, wait)));
+      R.go(Y);
+      await clock.run();
+      off();
+      assert.deepEqual(asked, [[R.hashOf(thread("t")), R.hashOf(Y)]], `${said}: asked of the later press alone`);
+      assert.deepEqual(R.place(), Y, `${said}: where it went`);
+      assert.deepEqual(ran, [R.hashOf(Y)], `${said}: what waits for the step is no press: run once, behind the move`);
+      agrees(R, [...urls.slice(0, home - 1), R.hashOf(Y)], said);
+    });
+  }
+});
+
+test("#108569: the browser home after all while that later press is asked about: the earlier one is dropped the same", async () => {
+  const R = await routeAt("#/");
+  const [X, Y] = [thread("x"), thread("y")];
+  for (const kind of ENGINES) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, seed ${seed}`;
+      const { urls, home } = await refusedOverStep(R, clock, () => R.go(X));
+      const asked = [];
+      const off = R.beforeLeave((next) => {
+        asked.push(R.hashOf(next));
+        // The member's own Forward, over the way back given up.
+        clock.lost = 0;
+        history.go(2);
+        return sayAfter(clock, true, 900);
+      });
+      R.go(Y);
+      await clock.run();
+      off();
+      assert.deepEqual(asked, [R.hashOf(Y)], `${said}: asked of the later press alone`);
+      assert.deepEqual(R.place(), Y, said);
+      agrees(R, [...urls.slice(0, home + 1), R.hashOf(Y)], said);
+    });
+  }
+});
+
+test("#108569: that later press answered no leaves the earlier one to be asked about in its turn", async () => {
+  const R = await routeAt("#/");
+  const [X, Y] = [thread("x"), thread("y")];
+  for (const kind of ENGINES) for (const wait of WAITS) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}, answered ${wait === null ? "at once" : `after ${wait} ms`}, seed ${seed}`;
+      const { urls, home } = await refusedOverStep(R, clock, () => R.go(X));
+      const asked = [];
+      const off = R.beforeLeave((next) => (asked.push(R.hashOf(next)), sayAfter(clock, R.hashOf(next) === R.hashOf(X), wait)));
+      R.go(Y);
+      await clock.run();
+      off();
+      assert.deepEqual(asked, [R.hashOf(Y), R.hashOf(X)], `${said}: both asked about, in turn`);
+      assert.deepEqual(R.place(), X, said);
+      agrees(R, [...urls.slice(0, home - 1), R.hashOf(X)], said);
+    });
+  }
+});
+
+test("#108569: a press behind what waits for the app's step (`afterStep`) still runs after the move that one makes, the way back given up or not", async () => {
+  const R = await routeAt("#/");
+  const [X, Z] = [thread("x"), thread("z")];
+  for (const kind of ENGINES) for (const lost of [false, true]) for (let seed = 1; seed <= 4; seed++) {
+    reopened();
+    await clocked(kind, seed, async (clock) => {
+      const said = `${kind}${lost ? ", the way back given up" : ""}, seed ${seed}`;
+      const { urls, home } = await refusedOverStep(R, clock, () => (R.afterStep(() => R.go(Z)), R.go(X)), lost);
+      const asked = [];
+      const off = R.beforeLeave((next) => (asked.push(R.hashOf(next)), true));
+      await clock.run();
+      off();
+      assert.deepEqual(asked, [R.hashOf(Z), R.hashOf(X)], `${said}: both asked about, in turn`);
+      assert.deepEqual(R.place(), X, `${said}: the press last`);
+      agrees(R, [...urls.slice(0, lost ? home - 1 : home + 1), R.hashOf(Z), R.hashOf(X)], said);
+    });
+  }
+});
+
 /**
  * One run of moves picked by `seed`, and all that must hold of it after. `rich` (#107097): several entries of the file, at one
  * address and at others, the app's own Back and Forward among the moves, started from any entry, and a guard of the file's alone,

@@ -2127,9 +2127,13 @@ function guarded(next: Place, from: Place, move: () => void): void {
         lapsedUnder = shownUnder();
         lapsedOn = restoring.home;
       }
+      const running = resuming;
+      // The way back given up: the presses still waiting for the app's step were made before this one, and are dropped as in
+      // `accepted`, never to take the member off the screen pressed last. Only then, and only where the press itself was asked:
+      // behind what waited for a step (`afterStep`, run by `resume`), the presses still to run come after this move.
+      if (restoring && !running) waiting = [];
       // What waits for a step (`afterStep`) runs behind the move, as in `accepted`: run first, a close could leave the
       // screen, and the move be made from another than the one asked about.
-      const running = resuming;
       resuming = true;
       try {
         cameBack();
