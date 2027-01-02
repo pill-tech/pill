@@ -490,6 +490,27 @@ fn checkpoints_past_their_budget_go_expired_then_replaced_then_the_rest() {
     assert_eq!(kept_ids(&store), ["gho_kept", "gho_published", "gho_published_y"]);
 }
 
+/// What a live handoff is made on outlasts what was replaced though the two
+/// name their repository in another case, as a stack is found.
+#[test]
+fn a_stack_base_is_kept_whatever_the_case_of_its_repository() {
+    for auto in [false, true] {
+        let tmp = Tmp::new();
+        let store = Store::open(&tmp.0).unwrap();
+        let sha = |n: u8| format!("{n:x}").repeat(40);
+        let made = |id: &str, branch: &str, commit: &str, at: i64| Handoff { bundle_bytes: 10, auto, ..handoff(id, "prj_a", branch, commit, at) };
+        keep(&store, &tmp, &made("gho_kept", "feat/kept", &sha(1), 50));
+        let base = made("gho_base", "feat/stack", &sha(2), 200);
+        let repo = base.repo.to_uppercase();
+        assert_ne!(repo, base.repo);
+        keep(&store, &tmp, &base);
+        keep(&store, &tmp, &Handoff { repo, base_commit: sha(2), ..made("gho_child", "feat/child", &sha(3), 300) });
+        keep(&store, &tmp, &made("gho_replaced", "feat/stack", &sha(4), 1_000));
+        keep(&store, &tmp, &made("gho_latest", "feat/stack", &sha(5), 1_100));
+        let_go_in_turn(&store, auto, "gho_kept", 5_000, &["gho_replaced", "gho_base", "gho_child", "gho_latest"]);
+    }
+}
+
 /// Neither kind is let go of for the other, however much the other takes,
 /// nor because it is past its time.
 #[test]
@@ -512,8 +533,8 @@ fn neither_kind_makes_room_for_the_other() {
     }
 }
 
-/// What a kind takes, whether each of it was pushed, and what is made on it
-/// are looked up, never the whole store or ledger read.
+/// What a kind takes, whether each of it was pushed or replaced, and what is
+/// made on it are looked up, never the whole store or ledger read.
 #[test]
 fn a_budget_is_held_by_its_indexes() {
     let tmp = Tmp::new();
@@ -527,8 +548,8 @@ fn a_budget_is_held_by_its_indexes() {
     let checkpoints = plan(CHECKPOINT_EVICTION, &[&true, &"", &0]);
     for (steps, wanted) in [
         (&kept, &["git_handoffs_auto"][..]),
-        (&published, &["git_handoffs_auto", "git_handoff_pushes_handoff", "git_handoffs_base"][..]),
-        (&checkpoints, &["git_handoffs_auto", "git_handoffs_base"][..]),
+        (&published, &["git_handoffs_auto", "git_handoff_pushes_handoff", "git_handoffs_branch", "git_handoffs_base"][..]),
+        (&checkpoints, &["git_handoffs_auto", "git_handoffs_thread", "git_handoffs_base"][..]),
     ] {
         for index in wanted {
             assert!(steps.iter().any(|step| step.contains(index)), "{index}: {steps:?}");
@@ -579,6 +600,26 @@ fn a_handoff_is_kept_though_no_room_can_be_made() {
     assert_eq!(store.sweep(3_000).unwrap(), 1);
     assert_eq!(kept_ids(&store), ["gho_new"]);
     assert!(!store.bundle_path("prj_a", "gho_old").exists());
+}
+
+/// A sweep that cannot hold one kind to its budget holds the other to its
+/// own all the same, and says what failed.
+#[test]
+fn a_sweep_holds_each_kind_to_its_budget_though_the_other_cannot_be() {
+    for stuck in [false, true] {
+        let tmp = Tmp::new();
+        let store = Store::open(&tmp.0).unwrap();
+        for (id, auto, budget) in [("gho_published", false, PUBLISHED_BUDGET_BYTES), ("gho_checkpoint", true, CHECKPOINT_BUDGET_BYTES)] {
+            keep(&store, &tmp, &Handoff { bundle_bytes: budget + 1, auto, ..handoff(id, "prj_a", "feat/x", &"1".repeat(40), 1_000) });
+        }
+        store.db().execute_batch(&format!("CREATE TRIGGER no_room BEFORE DELETE ON git_handoffs WHEN OLD.auto = {} BEGIN SELECT RAISE(ABORT, 'no room'); END", i64::from(stuck))).unwrap();
+        let why = store.sweep(3_000).unwrap_err();
+        assert!(why.contains("no room"), "{why}");
+        let (stays, gone) = if stuck { ("gho_checkpoint", "gho_published") } else { ("gho_published", "gho_checkpoint") };
+        assert_eq!(kept_ids(&store), [stays]);
+        assert!(store.bundle_path("prj_a", stays).exists());
+        assert!(!store.bundle_path("prj_a", gone).exists());
+    }
 }
 
 /// Several go at once when one is not enough, no more than are needed.

@@ -442,7 +442,8 @@ const KEPT_BYTES: &str = "SELECT COALESCE(SUM(bundle_bytes), 0) FROM git_handoff
 /// The published handoffs (`auto` ?1, 0) but `id` ?2, in the order they go
 /// at the time ?3: past their time; pushed to origin (to an id other than
 /// ?4, the zero one of a deletion); replaced by a later live one of their
-/// branch, with no live handoff made on top of them; then the rest. The
+/// branch, with no live handoff made on top of them (in its repository,
+/// case aside, as [`Store::stackable`] finds them); then the rest. The
 /// oldest first in each.
 const PUBLISHED_EVICTION: &str = "
 SELECT project_id, id, bundle_bytes, expires_at FROM git_handoffs WHERE auto = ?1 AND id != ?2
@@ -450,21 +451,21 @@ ORDER BY CASE WHEN expires_at <= ?3 THEN 0 ELSE 1 END ASC,
 CASE
     WHEN EXISTS (SELECT 1 FROM git_handoff_pushes p WHERE p.project_id = git_handoffs.project_id AND p.handoff_id = git_handoffs.id AND p.new_sha != ?4) THEN 0
     WHEN EXISTS (SELECT 1 FROM git_handoffs newer WHERE newer.project_id = git_handoffs.project_id AND newer.repo = git_handoffs.repo AND newer.branch = git_handoffs.branch AND newer.auto = 0 AND newer.expires_at > ?3 AND (newer.created_at > git_handoffs.created_at OR (newer.created_at = git_handoffs.created_at AND newer.rowid > git_handoffs.rowid)))
-        AND NOT EXISTS (SELECT 1 FROM git_handoffs child WHERE child.project_id = git_handoffs.project_id AND child.repo = git_handoffs.repo AND child.expires_at > ?3 AND child.id != git_handoffs.id AND child.base_commit = git_handoffs.commit_sha) THEN 1
+        AND NOT EXISTS (SELECT 1 FROM git_handoffs child WHERE child.project_id = git_handoffs.project_id AND lower(child.repo) = lower(git_handoffs.repo) AND child.expires_at > ?3 AND child.id != git_handoffs.id AND child.base_commit = git_handoffs.commit_sha) THEN 1
     ELSE 2
 END ASC,
 created_at ASC, rowid ASC";
 
 /// The hub's own checkpoints (`auto` ?1, 1) but `id` ?2, in the order they
 /// go at the time ?3: past their time; replaced by a later live one of the
-/// same thread and branch, with no live handoff made on top of them; then
-/// the rest. The oldest first in each.
+/// same thread and branch, with no live handoff made on top of them (in its
+/// repository, case aside); then the rest. The oldest first in each.
 const CHECKPOINT_EVICTION: &str = "
 SELECT project_id, id, bundle_bytes, expires_at FROM git_handoffs WHERE auto = ?1 AND id != ?2
 ORDER BY CASE WHEN expires_at <= ?3 THEN 0 ELSE 1 END ASC,
 CASE
     WHEN EXISTS (SELECT 1 FROM git_handoffs newer WHERE newer.project_id = git_handoffs.project_id AND newer.source_thread = git_handoffs.source_thread AND newer.repo = git_handoffs.repo AND newer.branch = git_handoffs.branch AND newer.auto = 1 AND newer.expires_at > ?3 AND (newer.created_at > git_handoffs.created_at OR (newer.created_at = git_handoffs.created_at AND newer.rowid > git_handoffs.rowid)))
-        AND NOT EXISTS (SELECT 1 FROM git_handoffs child WHERE child.project_id = git_handoffs.project_id AND child.repo = git_handoffs.repo AND child.expires_at > ?3 AND child.id != git_handoffs.id AND child.base_commit = git_handoffs.commit_sha) THEN 0
+        AND NOT EXISTS (SELECT 1 FROM git_handoffs child WHERE child.project_id = git_handoffs.project_id AND lower(child.repo) = lower(git_handoffs.repo) AND child.expires_at > ?3 AND child.id != git_handoffs.id AND child.base_commit = git_handoffs.commit_sha) THEN 0
     ELSE 1
 END ASC,
 created_at ASC, rowid ASC";
@@ -519,7 +520,10 @@ impl Store {
         }
         // A file from before the hub kept checkpoints of its own: every
         // handoff in it was published.
-        let _ = db.execute("ALTER TABLE git_handoffs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0", []);
+        let has_auto: bool = db.query_row("SELECT COUNT(*) FROM pragma_table_info('git_handoffs') WHERE name = 'auto'", [], |row| row.get::<_, i64>(0)).map_err(db_err)? > 0;
+        if !has_auto {
+            db.execute_batch("ALTER TABLE git_handoffs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0").map_err(db_err)?;
+        }
         // Not in `SCHEMA`: such a file has no such column until now.
         db.execute_batch("CREATE INDEX IF NOT EXISTS git_handoffs_auto ON git_handoffs(auto, bundle_bytes)").map_err(db_err)?;
         #[cfg(unix)]
@@ -685,8 +689,9 @@ impl Store {
         for (project, id) in &evicted {
             let _ = std::fs::remove_file(self.bundle_path(project, id));
         }
-        if !auto && live_evicted > 0 {
-            eprintln!("pill-hub: evicted {live_evicted} live published git handoff(s) to stay within {} MiB published budget", budget >> 20);
+        if live_evicted > 0 {
+            let kind = if auto { "checkpoint" } else { "published" };
+            eprintln!("pill-hub: evicted {live_evicted} live {kind} git handoff(s) to stay within {} MiB {kind} budget", budget >> 20);
         }
         Ok(evicted.len())
     }
@@ -938,8 +943,11 @@ impl Store {
         if orphans > 0 {
             eprintln!("pill-hub: removed {orphans} git handoff bundle(s) no handoff was kept for");
         }
-        let evicted = self.enforce_budget_for(false, "", now, PUBLISHED_BUDGET_BYTES)? + self.enforce_budget_for(true, "", now, CHECKPOINT_BUDGET_BYTES)?;
-        Ok(gone.len() + evicted)
+        // Both are tried before either's failure is said: one kind that
+        // cannot be held to its budget leaves the other held to its own.
+        let published = self.enforce_budget_for(false, "", now, PUBLISHED_BUDGET_BYTES);
+        let checkpoints = self.enforce_budget_for(true, "", now, CHECKPOINT_BUDGET_BYTES);
+        Ok(gone.len() + published? + checkpoints?)
     }
 
     /// Removes every bundle older than `age` that no kept handoff has: what
