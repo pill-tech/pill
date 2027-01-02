@@ -676,9 +676,10 @@ export function AskPin(props: {
         void askGoneReplies(id, here).then(({ drafts, unanswered }) => {
           // Opened again since: what that send kept back stands.
           if (asked !== repliesAsked) return;
-          // One asked about again since (its file's notes changed) is that newer asking's to say, whatever this one heard.
+          // Heard on a draft, if by an older asking: held, should the newer one get no answer.
+          for (const r of mine) if (asked.has(r.key) && drafts.has(r.note)) held.add(r.key);
+          // One asked about again since (its file's notes changed) is otherwise that newer asking's to say.
           const latest = mine.filter((r) => asked.has(r.key) && asked.get(r.key) === at.get(id));
-          for (const r of latest) if (drafts.has(r.note)) held.add(r.key);
           // One held stays so when the hub gave no answer, and is asked about again the next time its file is read.
           const unsure = latest.filter((r) => held.has(r.key) && unanswered.has(r.note));
           for (const r of unsure) asked.set(r.key, undefined);

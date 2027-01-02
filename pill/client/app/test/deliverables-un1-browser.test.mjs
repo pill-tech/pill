@@ -1251,6 +1251,20 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     assert.equal(await promptOpen(), false);
   });
 
+  test("a reply's first asking says it is on a draft after a newer one began, and that one gets no answer: What changes? stays open", async () => {
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } });
+    await then(`(window.__gate = new Promise((r) => (window.__open = r)), __m.reply("del_a", "dnt_e", "Waits too"))`);
+    await then(`(window.__asked = [], window.__gate = new Promise((_, no) => (window.__fail = no)), window.__tellDrafts.del_a([], 6))`);
+    assert.deepEqual(await page.run(`window.__asked.sort()`), ["dnt_d", "dnt_e"], "asked again while the first is on its way");
+    await then(`window.__open()`);
+    assert.equal(await promptOpen(), true);
+    await then(`window.__fail(new Error("offline"))`);
+    assert.equal(await promptOpen(), true, "the one word heard was that it is on a draft");
+    await then(`(window.__asked = [], window.__gate = null, window.__draftNotes = ["dnt_d"], window.__tellDrafts.del_a([]))`);
+    assert.deepEqual(await page.run(`window.__asked.sort()`), ["dnt_d", "dnt_e"], "never answered: asked again");
+    assert.equal(await promptOpen(), false, "sent elsewhere: its reply can go");
+  });
+
   test("its draft sent while the press was asking about it: asked again as What changes? opens, not left waiting", async () => {
     await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } })}), true)`);
     await page.until(`!!document.querySelector(".akp-answers .btn.pri")`);
