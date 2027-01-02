@@ -298,6 +298,8 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   const guard = remintGuard();
   /** One re-mint of each address that ran out, shared by the document's parts and Edit's whole read. */
   const reminted = sharedRemint();
+  /** When the address shown now was taken: its age says whether a refusal is a ticket that idled out, or one refused at once. */
+  let takenAt = Date.now();
   /** The view shown, as words: a memo, so a record read again with the same ids is the same view. */
   const shownView = createMemo(() => viewKey(props.deliverable, props.revision));
   /** The reader of the document open now: its address follows its own re-mints. */
@@ -341,8 +343,10 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       if (!allowRemint || !readRanOut(status) || !host?.remintFileUrl || !isTicketAddress(url)) throw e;
       // The document's own reader may have found the same ticket run out first, and taken the one re-mint: its address is
       // waited on, and read from here too.
+      // Else the reader's own rule: an address shown past the hub's idle time ran out as tickets do, so a later pause is
+      // minted again too, whoever minted the one before.
       const coming = reminted.of(url);
-      if (!coming && !guard.take(untrack(shownView))) throw e;
+      if (!coming && !rangeMayRemint(guard, untrack(shownView), Date.now() - takenAt)) throw e;
       const again = await (coming ?? reminted.ask(url, () => host.remintFileUrl!()));
       if (!again) throw e;
       // Superseded while it was minted: whoever opens the fresh address reads it.
@@ -414,6 +418,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   createEffect(
     fileUrl,
     (url) => {
+      takenAt = Date.now();
       // The address this document's own reader just minted again (a ticket that ran out mid-document): the document
       // stays open, its page where it was, and reads on from the fresh address. One held on this device instead (the file
       // is read over pill.link by now) is no address to fetch: the document is opened again from there, on the same page.

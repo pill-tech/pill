@@ -127,8 +127,8 @@ export function sharedRemint(): { ask(stale: string, mint: () => Promise<string 
 }
 
 /**
- * Whether a PDF read by range (`pdfRange.ts`) may mint its address again, `ageMs` after the address that ran out was
- * taken. One read from past the hub's idle time ran out as tickets do: the guard is armed again first, so a second, a
+ * Whether a PDF read by range (`pdfRange.ts`), or whole for Edit, may mint its address again, `ageMs` after the address
+ * that ran out was taken. One read from past the hub's idle time ran out as tickets do: the guard is armed again first, so a second, a
  * third idle pause on the same document is minted again too (`#26567` P1-2). One refused at once (soon after it was
  * minted) never arms it: it stops after one re-mint.
  */

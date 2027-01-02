@@ -642,6 +642,51 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
       }
     });
 
+  for (const idled of [true, false])
+    test(`an address the page minted after a pause, ${idled ? "run out in the next pause: Edit mints again too, and opens" : "refused at once: Edit never mints it again"}`, async () => {
+      const { page } = h;
+      const [first, second, third] = idled ? ["/f/far-5.pdf", "/f/far-6.pdf", "/f/far-7.pdf"] : ["/f/far-8.pdf", "/f/far-9.pdf", null];
+      /** The page's clock moved on, past the hub's two idle minutes, and the ticket run out. */
+      const pause = async (old) => {
+        await page.run(`(window.__ahead = (window.__ahead ?? 0) + 130_000, true)`);
+        GONE.add(old);
+      };
+      await page.run(`(sessionStorage.clear(), window.__ahead = 0, window.__now = Date.now, Date.now = () => window.__now.call(Date) + window.__ahead, true)`);
+      await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", remint: true, url: ${J(first)} }); true`);
+      try {
+        await page.until("window.__pageDrawn()", 30_000);
+        await page.until(`!!document.querySelector(".pdfe-toggle")`);
+        await pause(first);
+        await page.run(`window.__btn("Next page").click()`);
+        await page.until(`window.__m.log.mints === 1`);
+        await page.run(`window.__m.mint(${J(second)}); true`);
+        await page.until(`document.querySelector(".dla-pageno input")?.value === "2" && window.__pageDrawn() && window.__ink() > 0`, 30_000);
+        // The page has read all it wants: the next one refused is Edit.
+        for (let was = -1; was !== SERVED.get(second); await new Promise((r) => setTimeout(r, 300))) was = SERVED.get(second);
+        assert.ok(SERVED.get(second) >= 1, "the page read on from the fresh address");
+        assert.equal(WHOLE.get(second) ?? 0, 0, "nothing has read the file whole yet");
+        if (idled) await pause(second);
+        else GONE.add(second);
+        await page.run(`document.querySelector(".pdfe-toggle").click()`);
+        if (!idled) {
+          for (const end = Date.now() + 20_000; !WHOLE.get(second); await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, "in time: Edit's whole read is refused");
+          await new Promise((r) => setTimeout(r, 500));
+          assert.equal(await page.run(`window.__m.log.mints`), 1, "one refused as soon as it was minted is not minted again");
+          return;
+        }
+        await page.until(`window.__m.log.mints === 2`);
+        assert.equal(WHOLE.get(second), 1, "Edit's whole read is the one refused");
+        await page.run(`window.__m.mint(${J(third)}); true`);
+        await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
+        await page.until(`window.__ink() > 0`, 30_000);
+        assert.deepEqual(await page.run(`({ mints: window.__m.log.mints, lost: !!document.querySelector(".dla-lost"), notice: document.querySelector(".dla-notice-t")?.textContent ?? null, page: document.querySelector(".dla-pageno input")?.value ?? null })`), { mints: 2, lost: false, notice: null, page: "2" });
+      } finally {
+        GONE.delete(first);
+        GONE.delete(second);
+        await page.run(`(window.__m.dispose(), Date.now = window.__now, true)`);
+      }
+    });
+
   test("a save that lands before its edit is drawn leaves the document on screen open, on its page", async () => {
     const { page } = h;
     await page.run(`(sessionStorage.clear(), true)`);
