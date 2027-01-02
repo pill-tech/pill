@@ -115,8 +115,14 @@ const CLEAN_UP_WAIT: Duration = Duration::from_secs(300);
 const CLEAN_UP_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a command ended gently ([`Git::ends_gently`]) has to take its
 /// locks and half-made files away.
-#[cfg_attr(not(unix), allow(dead_code))]
 const END_GRACE: Duration = Duration::from_secs(5);
+/// How long a look at what was done may take once the time for it all is up
+/// ([`Git::last_look`]).
+const LAST_LOOK: Duration = Duration::from_secs(5);
+/// The most that is done past a [`Git::with_deadline`]: the command under way
+/// ended (asked first, then made to, each with its grace), and a last look at
+/// what it left.
+pub const PAST_DEADLINE_MOST: Duration = Duration::from_secs(2 * END_GRACE.as_secs() + LAST_LOOK.as_secs());
 /// What a run ended for its time says of itself ([`timed_out`]).
 const TOOK_LONGER: &str = " took longer than ";
 /// How many commits a shallow checkout's bridge may carry at most.
@@ -213,6 +219,9 @@ esac
 pub struct Git {
     bin: PathBuf,
     wait: Duration,
+    /// When all it runs must be done by, every command together
+    /// ([`Git::with_deadline`]); none: each has `wait` to itself.
+    deadline: Option<Instant>,
     /// The waits before each try again of a read of origin (or a
     /// fast-forward) that failed for a while ([`RETRY_DELAYS`]).
     retry_delays: Vec<Duration>,
@@ -1647,6 +1656,17 @@ impl Drop for Scratch {
     }
 }
 
+/// A file removed when dropped, while it is named here.
+struct Unkept<'a>(Option<&'a Path>);
+
+impl Drop for Unkept<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// A handoff's bundle as the hub keeps it: the file, already checked against
 /// its digest, and the `branch` it carries at `commit`.
 #[derive(Clone, Copy, Debug)]
@@ -1860,12 +1880,40 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, read_files: Vec::new(), borrows: None, ends_gently: false, split_room: None }
+        Git { bin: bin.into(), wait: GIT_WAIT, deadline: None, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, read_files: Vec::new(), borrows: None, ends_gently: false, split_room: None }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
         self.wait = wait;
         self
+    }
+
+    /// All it runs is done by `until`, every command together and those of any
+    /// git made from it: each has what is left by then (`wait` at most), and
+    /// none is begun after. One ended for it is asked to end first
+    /// ([`END_GRACE`]): a fetch or a checkout cut short leaves no lock in the
+    /// repository. Past `until`, [`PAST_DEADLINE_MOST`] is all that is added.
+    pub fn with_deadline(mut self, until: Instant) -> Git {
+        self.deadline = Some(until);
+        self.ends_gently = true;
+        self
+    }
+
+    /// When all it runs must be done by ([`Git::with_deadline`]).
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// Whether the time for all it runs is up: what a question answered with
+    /// a yes or no, or with none, said since may be no answer at all.
+    pub fn out_of_time(&self) -> bool {
+        self.deadline.is_some_and(|until| Instant::now() >= until)
+    }
+
+    /// The same git for one short look at what was done, past its deadline
+    /// too: whether a ref landed is known however the time went.
+    fn last_look(&self) -> Git {
+        Git { deadline: None, ..self.clone() }.with_wait_at_most(LAST_LOOK)
     }
 
     /// Each run's wait held to at most `most`: a shorter one stands.
@@ -2000,6 +2048,9 @@ impl Git {
             .unwrap_or_else(|| "git".into());
         if self.cancelled() {
             return Err(format!("git {what} was cancelled"));
+        }
+        if self.out_of_time() {
+            return Err(format!("git {what} was not begun: the time for all of it together was up"));
         }
         // One git for all of this run, by its whole path: a bare name would be
         // looked for in `cwd` too, where `PATH` has a relative entry.
@@ -2194,7 +2245,13 @@ impl Git {
                 all_ended();
             }
         };
-        let deadline = Instant::now() + self.wait;
+        // Its own wait, or what is left for all of it together when that is
+        // less.
+        let (began, mut wait, mut whole) = (Instant::now(), self.wait, "");
+        if let Some(left) = self.deadline.map(|until| until.saturating_duration_since(began)).filter(|left| *left < wait) {
+            (wait, whole) = (left, " left for all of it together");
+        }
+        let deadline = began + wait;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
@@ -2209,7 +2266,7 @@ impl Git {
                 }
                 Ok(None) if Instant::now() >= deadline => {
                     end(&mut child);
-                    return Err(format!("git {what}{TOOK_LONGER}{}", seconds(self.wait)));
+                    return Err(format!("git {what}{TOOK_LONGER}{}{whole}", seconds(wait)));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(5)),
                 Err(e) => return Err(format!("git {what}: {e}")),
@@ -2545,16 +2602,17 @@ impl Git {
         }
         std::fs::rename(&bundle, req.out).map_err(|e| format!("the bundle: {e}"))?;
         drop(room);
+        // Of no use to anyone unless all that is said with it is told too.
+        let mut kept = Unkept(Some(req.out));
         let bytes = std::fs::metadata(req.out).map(|m| m.len()).map_err(|e| format!("the bundle: {e}"))?;
         if bytes > req.max_bytes {
-            let _ = std::fs::remove_file(req.out);
             return Err(format!("the bundle of `{branch}` is {} MiB, past the {} MiB a handoff carries: publish fewer or smaller commits", bytes.div_ceil(1 << 20), req.max_bytes >> 20));
         }
         let bundle_sha256 = sha256_file(req.out)?;
         let range = format!("{base_commit}..{head}");
         let subjects = self.git_ok(root, &["log", "--format=%s", "-n", &GIT_HANDOFF_SUBJECTS_MOST.to_string(), &range])?.text().lines().map(|s| s.chars().take(200).collect()).collect();
         let files_changed = self.git_ok(root, &["diff", "--name-only", "--no-renames", &base_commit, &head])?.text().lines().take(GIT_HANDOFF_FILES_MOST).map(str::to_owned).collect();
-        Ok(GitExportInfo {
+        let info = GitExportInfo {
             branch,
             commit: head,
             base_commit,
@@ -2568,7 +2626,13 @@ impl Git {
             is_shallow: repo.is_shallow,
             bundle_bytes: bytes,
             bundle_sha256,
-        })
+        };
+        // An `origin` not asked for in time would read as none.
+        if self.out_of_time() {
+            return Err("the bundle was made, but the time for all of it together was up before what it holds was told".into());
+        }
+        kept.0 = None;
+        Ok(info)
     }
 
     /// Bundles `commit` as `refs/heads/<branch>` past `base` into `out`, from
@@ -3141,6 +3205,11 @@ impl Git {
                 }
             }
             let new_roots = self.roots_not_held_below(root, bridge.new_shallow_roots);
+            // One git had no time to judge is kept, and would cut off history
+            // that is held: the boundary is left as it is.
+            if self.out_of_time() {
+                return Err("the bridge was installed, but the time for all of it together was up before the handoff was fetched".into());
+            }
             self.move_shallow(root, &new_roots, bridge.drop_shallow_roots)?;
             bridged = true;
         }
@@ -3176,7 +3245,7 @@ impl Git {
             }
             just_cut = self.fetch_past_hidden_parents(root, req, &refspec, failed)?;
         }
-        let landed = self.resolve(root, req.target_ref).ok_or("the handoff ref is not there after the fetch")?;
+        let landed = self.last_look().resolve(root, req.target_ref).ok_or("the handoff ref is not there after the fetch")?;
         if landed != req.expected_commit {
             return Err(format!("`{}` is at {}, not the handoff's {}", req.target_ref, &landed[..12], &req.expected_commit[..12]));
         }
@@ -3254,7 +3323,8 @@ impl Git {
             Ok(ran) => format!("the handoff could not be fetched, even with the parents its publisher's shallow history left out cut off: {}", said(&ran.stderr)),
             Err(why) => why,
         };
-        if self.resolve(root, req.target_ref).as_deref() != Some(req.expected_commit) {
+        // (Asked though the time is up: the commit may have landed on them.)
+        if self.last_look().resolve(root, req.target_ref).as_deref() != Some(req.expected_commit) {
             // Only the roots put in are taken out: the boundary is as it was.
             let _ = self.move_shallow(root, &[], &to_add);
         }
@@ -3365,6 +3435,10 @@ impl Git {
         let outside: BTreeSet<&str> = parents.values().flatten().map(String::as_str).filter(|p| !commits.contains(*p)).collect();
         let (trusted, others): (BTreeSet<&str>, BTreeSet<&str>) = outside.into_iter().partition(|p| prerequisites.contains(*p));
         let mut connected: HashSet<&str> = self.reached_from_refs(root, &self.commits_held(root, &others).unwrap_or_default());
+        // (Nor said to be deepened when there was no time to ask.)
+        if self.out_of_time() {
+            return Err("the time for all of it together was up".into());
+        }
         connected.extend(trusted);
         // A bundle commit whose every parent the bundle or `root` holds.
         let droppable = |c: &str| !parents_of(c).is_empty() && parents_of(c).iter().all(|p| commits.contains(p) || connected.contains(p.as_str()));
@@ -6802,6 +6876,7 @@ fn os(args: &[&str]) -> Vec<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pill_proto::wire::GIT_HANDOFF_BUNDLE_MOST;
 
     /// The boundary is moved in the folder that was held, and none of another
     /// repository's is read, though a link to that one is in its place by then;
@@ -7683,6 +7758,118 @@ mod tests {
         assert_eq!(packs(&cache), 1);
     }
 
+    /// The machine's git, which does `first` (a shell's words) as it is asked
+    /// for `step`, and then that.
+    #[cfg(unix)]
+    fn git_that(dir: &Path, step: &str, first: &str) -> Git {
+        let bin = dir.join(format!("git-{step}"));
+        // Written by a process of its own, so no other test's child holds it.
+        let body = format!("#!/bin/sh\ncase \" $* \" in *\" {step} \"*) {first} ;; esac\nexec git \"$@\"\n");
+        assert!(Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&bin).arg(body).status().unwrap().success());
+        Git::new(&bin)
+    }
+
+    /// An empty repository in a folder of its own, and that folder.
+    #[cfg(unix)]
+    fn a_repository(what: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch(std::env::temp_dir().join(unique_name(&format!("pill-gh-{what}-"))));
+        let repo = scratch.0.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "-q"]);
+        (scratch, repo)
+    }
+
+    /// A git given a time for all it runs has that one time for every command
+    /// together, however long each alone may take; none is begun after, by it
+    /// or one made from it, but a last look at what was done.
+    #[cfg(unix)]
+    #[test]
+    fn a_time_for_all_of_it_is_shared_by_every_command() {
+        let (scratch, repo) = a_repository("shared-time");
+        let asked = scratch.0.join("asked");
+        let git = git_that(&scratch.0, "status", &format!("echo >> '{}'; sleep 1", asked.display()));
+        let times = || std::fs::read_to_string(&asked).map_or(0, |text| text.lines().count());
+        assert!(!git.out_of_time() && git.deadline().is_none(), "none is given unless asked for");
+
+        let began = Instant::now();
+        let git = git.with_wait(Duration::from_secs(600)).with_deadline(began + Duration::from_millis(3500));
+        let mut ended_well = 0;
+        let why = loop {
+            match git.git_ok(&repo, &["status"]) {
+                Ok(_) => ended_well += 1,
+                Err(why) => break why,
+            }
+            assert!(ended_well < 4, "a second each, in three and a half");
+        };
+        assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
+        assert!(why.contains("for all of it together"), "{why}");
+        assert!(git.out_of_time());
+
+        let before = times();
+        for late in [git.clone(), git.clone().with_wait(Duration::from_secs(600)), git.clone().reading_within(&repo)] {
+            let why = late.git(&repo, &["status"]).map(drop).unwrap_err();
+            assert!(why.starts_with("git status was not begun") && !timed_out(&why), "{why}");
+        }
+        assert_eq!(times(), before, "nothing more was run");
+        assert!(git.last_look().git_ok(&repo, &["rev-parse", "--git-dir"]).is_ok());
+        assert!(git.last_look().wait <= LAST_LOOK);
+    }
+
+    /// One command ended for the time of all of it says so as one ended for
+    /// its own does, and was let take its lock away first.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_ended_for_the_time_of_all_of_it_leaves_no_lock() {
+        let (scratch, repo) = a_repository("gentle-end");
+        let (lock, begun) = (repo.join(".git/index.lock"), scratch.0.join("begun"));
+        let stall = format!("trap \"rm -f '{0}'; exit 1\" TERM; : > '{0}'; : > '{1}'; sleep 60 & wait", lock.display(), begun.display());
+        let git = git_that(&scratch.0, "status", &stall).with_wait(Duration::from_secs(600)).with_deadline(Instant::now() + Duration::from_secs(5));
+        let why = git.git(&repo, &["status"]).map(drop).unwrap_err();
+        assert!(timed_out(&why) && why.starts_with("git status took longer than ") && why.ends_with(" s left for all of it together"), "{why}");
+        assert!(begun.exists(), "it was under way");
+        assert!(!lock.exists(), "its lock is gone with it");
+    }
+
+    /// A bundle made, but not all told of it: nothing of it is left behind,
+    /// whose place no one is ever told.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_that_fails_once_its_bundle_is_made_leaves_none() {
+        let (scratch, repo) = a_repository("unkept");
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh(&repo, &["checkout", "-q", "-b", "feat"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let room = scratch.0.join("out");
+        std::fs::create_dir(&room).unwrap();
+        let out = room.join("bundle");
+        let request = ExportRequest { folder: &repo, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out };
+        let seen = scratch.0.join("seen");
+        let git = git_that(&scratch.0, "log", &format!("[ -f '{}' ] && : > '{}'; exit 1", out.display(), seen.display()));
+        assert!(git.export(&request).unwrap_err().contains("git log failed"));
+        assert!(seen.exists(), "the bundle was made by then");
+        assert_eq!(std::fs::read_dir(&room).unwrap().count(), 0, "and is gone");
+        // (One that is told whole is kept.)
+        Git::default().export(&request).unwrap();
+        assert!(out.is_file());
+    }
+
+    /// Room for a bundle past what an older hub takes is not had for time: git
+    /// looks at one neighbour for it alone, and at its usual ten for the rest.
+    #[test]
+    fn only_a_bundle_past_the_legacy_size_is_packed_by_one_neighbour() {
+        assert_eq!(BUNDLE_ONE_NEIGHBOUR, "pack.window=1");
+        let one = bundle_settings(GIT_HANDOFF_BUNDLE_MOST);
+        assert!(one.windows(2).any(|pair| pair == ["-c", "pack.window=1"]), "{one:?}");
+        for most in [GIT_HANDOFF_LEGACY_BUNDLE_MOST, 1] {
+            let ten = bundle_settings(most);
+            assert!(!ten.iter().any(|arg| arg.starts_with("pack.window")), "{most}: {ten:?}");
+        }
+        assert!(bundle_settings(GIT_HANDOFF_LEGACY_BUNDLE_MOST + 1).contains(&"pack.window=1"));
+        for most in [GIT_HANDOFF_LEGACY_BUNDLE_MOST, GIT_HANDOFF_BUNDLE_MOST] {
+            assert!(bundle_settings(most).windows(2).any(|pair| pair == ["-c", BUNDLE_NO_BITMAPS]), "{most}: never by a bitmap");
+        }
+    }
+
     /// The pack a clean-up was writing when it was ended, out of time or given
     /// up, goes with it, for git leaves it there; one that was there before it
     /// stays.
@@ -8173,7 +8360,7 @@ mod tests {
         let made = |name: &str| {
             let room = room.join(name);
             std::fs::create_dir_all(&room).unwrap();
-            Git::default().bundle_detached(&own, "feat", &head, &base, &room.canonicalize().unwrap(), &room.join("bundle"), bundle_settings(pill_proto::wire::GIT_HANDOFF_BUNDLE_MOST))
+            Git::default().bundle_detached(&own, "feat", &head, &base, &room.canonicalize().unwrap(), &room.join("bundle"), bundle_settings(GIT_HANDOFF_BUNDLE_MOST))
         };
         assert!(made("whole").unwrap().ok);
         std::fs::create_dir_all(&info).unwrap();

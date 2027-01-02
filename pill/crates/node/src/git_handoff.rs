@@ -212,17 +212,20 @@ pub async fn answer(node: &Arc<Node>, frame: HubFrame) -> Option<NodeFrame> {
     let dir = staging_dir(node);
     let id = order_id(&frame)?;
     let node = node.clone();
+    // As it came: a wait for a thread to do it on is counted too, as the hub
+    // counts it.
+    let git = git();
     let worked = tokio::task::spawn_blocking(move || {
         if sweep_due(&LAST_SWEEP, Instant::now()) {
             sweep(&dir, STAGED_TTL);
         }
         match frame {
-            HubFrame::GitBundleExport(order) => NodeFrame::GitBundleExported(export(&node, &dir, &order)),
+            HubFrame::GitBundleExport(order) => NodeFrame::GitBundleExported(export(&node, &dir, &order, git)),
             HubFrame::GitBundleReadPiece(order) => NodeFrame::GitBundlePiece(read_piece(&dir, &order)),
-            HubFrame::GitBundleCheckBase(order) => NodeFrame::GitBundleBaseChecked(check_base(&node, &order)),
+            HubFrame::GitBundleCheckBase(order) => NodeFrame::GitBundleBaseChecked(check_base(&node, &order, git)),
             HubFrame::GitBundleStagePiece(order) => NodeFrame::GitBundleStaged(stage(&node, &dir, &order)),
-            HubFrame::GitBundleApply(order) => NodeFrame::GitBundleApplied(apply(&node, &dir, &order)),
-            HubFrame::GitCheckpointBranches(order) => NodeFrame::GitCheckpointBranchesResult(checkpoint_branches(&node, &order)),
+            HubFrame::GitBundleApply(order) => NodeFrame::GitBundleApplied(apply(&node, &dir, &order, &git)),
+            HubFrame::GitCheckpointBranches(order) => NodeFrame::GitCheckpointBranchesResult(checkpoint_branches(&node, &order, git)),
             _ => unreachable!("only handoff orders are taken"),
         }
     })
@@ -303,15 +306,30 @@ pub fn within(own: &Path, asked: Option<&str>) -> Result<PathBuf, String> {
     }
 }
 
-/// How long one git command may take here: a bundle of up to
-/// [`GIT_HANDOFF_BUNDLE_MOST`] takes longer to make, check or fetch than the
-/// library's own default gives, and the hub waits 300 s for the whole
-/// answer (its `git_handoff::NODE_WAIT`): 30 s less, left for the digest
-/// and the answer itself.
+/// How long all the git of one order may take here, every command of it
+/// together, the digests between them and a wait for the folder ([`Busy`])
+/// included: a bundle of up to [`GIT_HANDOFF_BUNDLE_MOST`] takes longer to
+/// make, check or fetch than the library's own default gives one command, and
+/// the hub waits 300 s for the whole answer (its `git_handoff::NODE_WAIT`).
+/// The 30 s less are for the command under way then to be ended and what it
+/// left looked at ([`pill_git_handoff::PAST_DEADLINE_MOST`]), a repository
+/// made for it undone, and the answer itself.
 const NODE_GIT_WAIT: Duration = Duration::from_secs(270);
+const _: () = assert!(NODE_GIT_WAIT.as_secs() + 2 * pill_git_handoff::PAST_DEADLINE_MOST.as_secs() <= 300, "an order cut short must be answered while the hub still waits for it");
 
+/// The git of one order, its time ([`NODE_GIT_WAIT`]) counted from now: one
+/// is made as the order is taken, and all it runs is run by that one.
 fn git() -> Git {
-    Git::default().with_wait(NODE_GIT_WAIT)
+    Git::default().with_wait(NODE_GIT_WAIT).with_deadline(Instant::now() + NODE_GIT_WAIT)
+}
+
+/// Refused once the time of the order `git` is for is up: an answer told since
+/// may be none git gave (a commit not found, for one not looked for).
+fn in_time(git: &Git) -> Result<(), String> {
+    if git.out_of_time() {
+        return Err(format!("this took the {} s a machine has for all of it: ask again", NODE_GIT_WAIT.as_secs()));
+    }
+    Ok(())
 }
 
 /// Where a handoff is fetched to (`branch_fetch`): a repository there
@@ -744,14 +762,19 @@ struct Busy(PathBuf);
 
 impl Busy {
     /// Waits until no fetch holds `path`, a folder above it or one below
-    /// it, then holds it.
-    fn hold(path: PathBuf) -> Busy {
+    /// it, then holds it: refused when that is not by `until`, where one is
+    /// given.
+    fn hold(path: PathBuf, until: Option<Instant>) -> Result<Busy, String> {
         let mut held = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
         while held.iter().any(|other| other.starts_with(&path) || path.starts_with(other)) {
-            held = FREED.wait(held).unwrap_or_else(PoisonError::into_inner);
+            held = match until.map(|until| until.saturating_duration_since(Instant::now())) {
+                None => FREED.wait(held).unwrap_or_else(PoisonError::into_inner),
+                Some(left) if left.is_zero() => return Err(format!("another fetch was under way in {} for all the time this one had: fetch again", path.display())),
+                Some(left) => FREED.wait_timeout(held, left).unwrap_or_else(PoisonError::into_inner).0,
+            };
         }
         held.push(path.clone());
-        Busy(path)
+        Ok(Busy(path))
     }
 
     /// Whether `path` is this hold's folder or inside it.
@@ -778,12 +801,7 @@ impl Drop for Busy {
 /// that); else its own. Told by a git that reads in `own` alone, and only as
 /// it is told: another repository's, where a link put there since leads, is
 /// never held.
-fn busy_path(own: &Path, target: &FetchTarget) -> PathBuf {
-    busy_path_by(git(), own, target)
-}
-
-/// [`busy_path`], told by `git`, kept to what it reads in `own`.
-fn busy_path_by(git: Git, own: &Path, target: &FetchTarget) -> PathBuf {
+fn busy_path(git: Git, own: &Path, target: &FetchTarget) -> PathBuf {
     match target {
         FetchTarget::NewDir { create_root, .. } => create_root.clone(),
         FetchTarget::ExistingRepo(path) => {
@@ -818,9 +836,10 @@ fn unmoved(dir: PathBuf) -> Option<PathBuf> {
 /// What `target` is now, after a wait: another fetch may have made a
 /// repository there (or the first folder it would make) meanwhile. A
 /// folder no longer empty, or made, is left for [`make_repo`] to refuse.
-fn refresh(own: &Path, target: &FetchTarget) -> Result<FetchTarget, String> {
+/// Told by `git`, kept to what it reads in `own`.
+fn refresh(git: Git, own: &Path, target: &FetchTarget) -> Result<FetchTarget, String> {
     let label = target.path().display().to_string();
-    let git = git().reading_within(own);
+    let git = git.reading_within(own);
     match target {
         FetchTarget::ExistingRepo(_) => Ok(target.clone()),
         FetchTarget::EmptyDir(path) if path.is_dir() && git.toplevel(path)?.is_some() => classify(&git, own, &label, path),
@@ -839,15 +858,19 @@ struct Landing {
 
 /// Holds `target`'s folder ([`Busy`]), takes it as it is once held
 /// ([`refresh`]), and makes it a repository when it is none yet (to be
-/// checked out in when `checkout`) by `git`, which is kept to `own`.
+/// checked out in when `checkout`) by `git`, which is kept to `own`: all of it,
+/// the wait too, by the time that git has.
 fn land(git: &Git, own: &Path, target: &FetchTarget, checkout: bool) -> Result<Landing, String> {
     let mut target = target.clone();
     // A folder that changes while this waits is held again as it is now
     // (another fetch's undo took away the folder it would have made in).
     for _ in 0..3 {
-        let busy = Busy::hold(busy_path(own, &target));
-        let now = refresh(own, &target)?;
-        if busy.covers(&busy_path(own, &now)) {
+        let busy = Busy::hold(busy_path(git.clone(), own, &target), git.deadline())?;
+        let now = refresh(git.clone(), own, &target)?;
+        let covered = busy.covers(&busy_path(git.clone(), own, &now));
+        // (What git had no time to tell is not taken for a folder that changed.)
+        in_time(git)?;
+        if covered {
             let (folder, undo) = make_repo(git, own, &now, checkout)?;
             return Ok(Landing { folder, undo, _busy: Some(busy) });
         }
@@ -869,7 +892,7 @@ fn make_repo(git: &Git, own: &Path, target: &FetchTarget, checkout: bool) -> Res
         }
         Folder::open(at).map_err(|e| format!("{} is not the folder it was: name it again ({e})", at.display()))
     };
-    let looks = self::git().reading_within(own);
+    let looks = git.clone().reading_within(own);
     match target {
         FetchTarget::ExistingRepo(path) => Ok((path.clone(), None)),
         FetchTarget::EmptyDir(path) => {
@@ -976,8 +999,8 @@ pub fn resolve_local_origin_within(git: &Git, own: &Path, folder: &Path, origin_
     None
 }
 
-fn export(node: &Node, dir: &Path, order: &GitBundleExport) -> GitBundleExported {
-    own_of(node, &order.thread).and_then(|own| export_by(git(), dir, &own, order)).unwrap_or_else(|why| GitBundleExported { id: order.id.clone(), error: Some(why), ..Default::default() })
+fn export(node: &Node, dir: &Path, order: &GitBundleExport, git: Git) -> GitBundleExported {
+    own_of(node, &order.thread).and_then(|own| export_by(git, dir, &own, order)).unwrap_or_else(|why| GitBundleExported { id: order.id.clone(), error: Some(why), ..Default::default() })
 }
 
 /// The export `order` asks for of a thread whose folder is `own`, made by
@@ -993,6 +1016,10 @@ fn export_by(git: Git, dir: &Path, own: &Path, order: &GitBundleExport) -> Resul
     let max = order.max_bytes.clamp(1, GIT_HANDOFF_BUNDLE_MOST);
     let mut info = git.export(&ExportRequest { folder: &folder, branch: order.branch.as_deref(), commit: order.commit.as_deref(), base: order.base.as_deref(), max_bytes: max, skip_dirty: order.skip_dirty, out: &out })?;
     resolve_origin(&git, own, &folder, &mut info.origin_url);
+    if let Err(why) = in_time(&git) {
+        let _ = std::fs::remove_file(&out);
+        return Err(why);
+    }
     if info.bundle_bytes <= GIT_HANDOFF_INLINE_MOST {
         let bytes = std::fs::read(&out).map_err(|e| format!("the bundle: {e}"));
         let _ = std::fs::remove_file(&out);
@@ -1004,9 +1031,9 @@ fn export_by(git: Git, dir: &Path, own: &Path, order: &GitBundleExport) -> Resul
 /// What a checkpoint of the thread's repository keeps
 /// ([`Git::list_checkpoint_candidates`]): nothing outside the thread's own
 /// folder is looked in.
-fn checkpoint_branches(node: &Node, order: &GitCheckpointBranches) -> GitCheckpointBranchesResult {
+fn checkpoint_branches(node: &Node, order: &GitCheckpointBranches, git: Git) -> GitCheckpointBranchesResult {
     let base = GitCheckpointBranchesResult { id: order.id.clone(), ..Default::default() };
-    match own_of(node, &order.thread).and_then(|own| checkpoint_by(git(), &own, order.folder.as_deref())) {
+    match own_of(node, &order.thread).and_then(|own| checkpoint_by(git, &own, order.folder.as_deref())) {
         Ok(l) => GitCheckpointBranchesResult { branches: l.branches, omitted: l.omitted, partial: l.partial, origin_url: l.origin_url, ..base },
         Err(why) => GitCheckpointBranchesResult { error: Some(why), ..base },
     }
@@ -1047,11 +1074,11 @@ fn read_piece(dir: &Path, order: &GitBundleReadPiece) -> GitBundlePiece {
     read.unwrap_or_else(|why| GitBundlePiece { error: Some(why), ..base })
 }
 
-fn check_base(node: &Node, order: &GitBundleCheckBase) -> GitBundleBaseChecked {
+fn check_base(node: &Node, order: &GitBundleCheckBase, git: Git) -> GitBundleBaseChecked {
     let base = GitBundleBaseChecked { id: order.id.clone(), ..Default::default() };
     // Every prerequisite the bundle names is checked, not its base alone:
     // the hub bridges whichever of them this repository lacks.
-    match own_of(node, &order.thread).and_then(|own| check_base_by(git(), &own, order)) {
+    match own_of(node, &order.thread).and_then(|own| check_base_by(git, &own, order)) {
         Ok(c) => GitBundleBaseChecked {
             has_base: c.has_base,
             head_commit: c.head_commit,
@@ -1077,6 +1104,8 @@ fn check_base_by(git: Git, own: &Path, order: &GitBundleCheckBase) -> Result<pil
     if let FetchTarget::ExistingRepo(path) = &target {
         resolve_origin(&git, own, path, &mut checked.origin_url);
     }
+    // (Or what was not looked for in time would be bridged as missing.)
+    in_time(&git)?;
     Ok(checked)
 }
 
@@ -1278,7 +1307,12 @@ pub fn apply_in(dir: &Path, folder: &Path, reads_only: bool, order: &GitBundleAp
 /// refused as it is looked at before each run, on Unix alone; one put there
 /// after that look is written through, by whoever can make one.
 pub fn apply_to(dir: &Path, own: &Path, target: &FetchTarget, reads_only: bool, order: &GitBundleApply) -> Result<GitBundleApplied, String> {
-    let git = git().within(own);
+    apply_to_by(&git(), dir, own, target, reads_only, order)
+}
+
+/// [`apply_to`], by `git`, and within the time it has.
+fn apply_to_by(git: &Git, dir: &Path, own: &Path, target: &FetchTarget, reads_only: bool, order: &GitBundleApply) -> Result<GitBundleApplied, String> {
+    let git = git.clone().within(own);
     apply_with(&git, dir, reads_only, order, || land(&git, own, target, order.checkout))
 }
 
@@ -1343,11 +1377,11 @@ fn drop_staged(dir: &Path, order: &GitBundleApply) {
     }
 }
 
-fn apply(node: &Node, dir: &Path, order: &GitBundleApply) -> GitBundleApplied {
+fn apply(node: &Node, dir: &Path, order: &GitBundleApply, git: &Git) -> GitBundleApplied {
     let done = own_of(node, &order.thread).and_then(|own| {
-        let target = within_for_fetch(&own, order.folder.as_deref())?;
+        let target = target_in(&git.clone().reading_within(&own), &own, order.folder.as_deref())?;
         let reads_only = node.store().reads_only(&order.thread).map_err(|e| e.to_string())?;
-        apply_to(dir, &own, &target, reads_only, order)
+        apply_to_by(git, dir, &own, &target, reads_only, order)
     });
     if done.is_err() {
         drop_staged(dir, order);
@@ -1439,6 +1473,10 @@ mod tests {
         assert_eq!(stage_most(GitStageKind::BridgePack), GIT_HANDOFF_BRIDGE_SINGLE_MOST, "a bridge pack's own limit is as it was");
         assert_eq!(NODE_GIT_WAIT, Duration::from_secs(270));
         assert!(NODE_GIT_WAIT > pill_git_handoff::GIT_WAIT);
+        // And no more than that for all an order runs.
+        let asked = Instant::now();
+        let until = git().deadline().expect("an order's git has one time for all of it");
+        assert!(until >= asked + NODE_GIT_WAIT && until <= Instant::now() + NODE_GIT_WAIT);
     }
 
     #[test]
@@ -2314,7 +2352,7 @@ mod tests {
         let later = first.clone();
         let other = within_for_fetch(&f.own, Some("empty")).unwrap();
         assert_eq!(first, FetchTarget::EmptyDir(empty.clone()));
-        let held = Busy::hold(empty.clone());
+        let held = Busy::hold(empty.clone(), None).unwrap();
         std::thread::scope(|scope| {
             let waiting = scope.spawn(|| apply_to(&f.dir, &f.own, &first, true, &f.good()));
             std::thread::sleep(Duration::from_millis(300));
@@ -2342,14 +2380,14 @@ mod tests {
     fn a_held_folder_holds_those_above_and_below_it_alone() {
         const LONG: Duration = Duration::from_secs(5);
         let root = tmp("busy-paths");
-        let held = Busy::hold(root.join("a/b"));
+        let held = Busy::hold(root.join("a/b"), None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let holders: Vec<_> = ["a", "a/b", "a/b/c", "a/bc", "x"]
             .into_iter()
             .map(|name| {
                 let (tx, path) = (tx.clone(), root.join(name));
                 std::thread::spawn(move || {
-                    let busy = Busy::hold(path);
+                    let busy = Busy::hold(path, None).unwrap();
                     tx.send(name).unwrap();
                     drop(busy);
                 })
@@ -2381,9 +2419,9 @@ mod tests {
         sh(&root.join("repo"), &["init", "-q"]);
         let (a, b) = (within_for_fetch(&root, Some("repo/a")).unwrap(), within_for_fetch(&root, Some("repo/b")).unwrap());
         assert_eq!(a, FetchTarget::ExistingRepo(root.join("repo/a")));
-        assert_eq!(busy_path(&root, &a), root.join("repo/.git"));
-        assert_eq!(busy_path(&root, &b), root.join("repo/.git"));
-        assert_eq!(busy_path(&root, &FetchTarget::EmptyDir(root.join("e"))), root.join("e"));
+        assert_eq!(busy_path(git(), &root, &a), root.join("repo/.git"));
+        assert_eq!(busy_path(git(), &root, &b), root.join("repo/.git"));
+        assert_eq!(busy_path(git(), &root, &FetchTarget::EmptyDir(root.join("e"))), root.join("e"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2402,12 +2440,12 @@ mod tests {
             sh(dir, &["init", "-q"]);
         }
         let target = within_for_fetch(&own, Some("repo")).unwrap();
-        assert_eq!(busy_path(&own, &target), repo.join(".git"));
+        assert_eq!(busy_path(git(), &own, &target), repo.join(".git"));
         for to in [outside.clone(), outside.join("sub")] {
             let _ = std::fs::remove_file(&repo).or_else(|_| std::fs::rename(&repo, own.join("aside")));
             std::os::unix::fs::symlink(&to, &repo).unwrap();
             assert_eq!(git().common_dir(&repo).unwrap().unwrap().canonicalize().unwrap(), outside.join(".git"), "one kept to no folder is led there");
-            assert_eq!(busy_path(&own, &target), repo, "{}", to.display());
+            assert_eq!(busy_path(git(), &own, &target), repo, "{}", to.display());
         }
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2428,7 +2466,7 @@ mod tests {
             let told = own.join("repo/.git");
             let to = if swapped == "repo" { outside.clone() } else { outside.join(".git") };
             let mut held = None;
-            as_git_reads(&own, "--git-common-dir", || (), || swap(&own.join(swapped), &to), |git| held = Some(busy_path_by(git.clone(), &own, &target)));
+            as_git_reads(&own, "--git-common-dir", || (), || swap(&own.join(swapped), &to), |git| held = Some(busy_path(git.clone(), &own, &target)));
             assert_eq!(told.canonicalize().unwrap(), outside.join(".git"), "{swapped}: what git told leads there by now");
             assert_eq!(held.unwrap(), own.join("repo"), "{swapped}");
             let _ = std::fs::remove_dir_all(root);
@@ -2445,7 +2483,7 @@ mod tests {
     fn a_fetch_led_above_the_threads_own_folder_holds_no_folder_there() {
         type Asked = fn(&Git, &Path, &Path) -> PathBuf;
         let told: Asked = |git, own, wt| git.clone().reading_within(own).toplevel(wt).unwrap().unwrap();
-        let held: Asked = |git, own, wt| busy_path_by(git.clone(), own, &FetchTarget::ExistingRepo(wt.to_path_buf()));
+        let held: Asked = |git, own, wt| busy_path(git.clone(), own, &FetchTarget::ExistingRepo(wt.to_path_buf()));
         for to_root in [true, false] {
             for (asked, kept) in [(told, false), (held, true)] {
                 let root = tmp("busy-above");
@@ -2482,14 +2520,14 @@ mod tests {
         for asked in ["repo", "wt-one", "wt-two", "wt-two/sub"] {
             let target = within_for_fetch(&root, Some(asked)).unwrap();
             assert_eq!(target, FetchTarget::ExistingRepo(root.join(asked)), "{asked}");
-            assert_eq!(busy_path(&root, &target), common, "{asked}: held by the Git folder its worktrees share");
+            assert_eq!(busy_path(git(), &root, &target), common, "{asked}: held by the Git folder its worktrees share");
         }
         // Outside a thread's own folder too, where that is a worktree alone.
         let alone = root.join("wt-one");
-        assert_eq!(busy_path(&alone, &within_for_fetch(&alone, None).unwrap()), common);
+        assert_eq!(busy_path(git(), &alone, &within_for_fetch(&alone, None).unwrap()), common);
         // Held so: one worktree's fetch waits while another's holds.
-        let held = Busy::hold(busy_path(&root, &FetchTarget::ExistingRepo(root.join("wt-one"))));
-        let other = busy_path(&root, &FetchTarget::ExistingRepo(root.join("wt-two")));
+        let held = Busy::hold(busy_path(git(), &root, &FetchTarget::ExistingRepo(root.join("wt-one"))), None).unwrap();
+        let other = busy_path(git(), &root, &FetchTarget::ExistingRepo(root.join("wt-two")));
         assert!(held.covers(&other), "the second worktree's fetch waits for the first");
         drop(held);
         let _ = std::fs::remove_dir_all(root);
@@ -3287,6 +3325,110 @@ mod tests {
     #[cfg(unix)]
     fn script(at: &Path, body: &str) {
         assert!(std::process::Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(at).arg(body).status().unwrap().success());
+    }
+
+    /// The machine's git with [`STALLED`] for all it runs, each command alone
+    /// given far longer, which gets no further than `step`.
+    #[cfg(unix)]
+    fn git_stalled_at(f: &Fixture, step: &str) -> Git {
+        let bin = f.root.join(format!("stalled-{step}"));
+        script(&bin, &format!("case \" $* \" in\n*\" {step} \"*) sleep 120 ;;\nesac\nexec git \"$@\""));
+        Git::new(&bin).with_wait(NODE_GIT_WAIT).with_deadline(Instant::now() + STALLED)
+    }
+
+    #[cfg(unix)]
+    const STALLED: Duration = Duration::from_secs(6);
+
+    /// Whether `why` is said of the time all of an order has.
+    #[cfg(unix)]
+    fn says_its_time_was_up(why: &str) -> bool {
+        why.contains("for all of it")
+    }
+
+    /// A fetch held up at any of its commands ends by the one time it has for
+    /// them all, not that of each: the folder is as it was, nothing staged is
+    /// left, and asked again the fetch lands.
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_held_up_at_any_command_ends_by_its_one_time_and_lands_when_asked_again() {
+        for step in ["init", "index-pack", "verify", "fetch"] {
+            let f = Fixture::new("held-up");
+            let target = within_for_fetch(&f.own, Some("empty")).unwrap();
+            let git = git_stalled_at(&f, step);
+            let began = Instant::now();
+            let why = apply_to_by(&git, &f.dir, &f.own, &target, true, &f.good()).unwrap_err();
+            assert!(says_its_time_was_up(&why), "{step}: {why}");
+            assert!(began.elapsed() < STALLED + 2 * pill_git_handoff::PAST_DEADLINE_MOST, "{step}: {:?}", began.elapsed());
+            assert_eq!(std::fs::read_dir(f.own.join("empty")).unwrap().count(), 0, "{step}: empty again");
+            assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "{step}: nothing staged is kept");
+            assert_eq!(apply_to(&f.dir, &f.own, &target, true, &f.good()).unwrap().commit, f.c1, "{step}");
+        }
+    }
+
+    /// Out of time between a bridge put in and the fetch on it, a repository
+    /// that was there keeps the boundary it had: what git had no time to say
+    /// is not taken for history it lacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_out_of_time_once_bridged_leaves_the_boundary_as_it_was() {
+        let f = Fixture::new("held-up-bridged");
+        let empty = f.own.join("empty");
+        sh(&empty, &["init", "-q"]);
+        let target = within_for_fetch(&f.own, Some("empty")).unwrap();
+        assert_eq!(target, FetchTarget::ExistingRepo(empty.clone()));
+        // (The base here is a first commit, which a bridge cuts nothing under:
+        // named a boundary all the same, so there is one to move.)
+        let mut order = f.good();
+        order.bridge.as_mut().unwrap().new_shallow_roots = vec![f.b0.clone()];
+        let why = apply_to_by(&git_stalled_at(&f, "cat-file"), &f.dir, &f.own, &target, true, &order).unwrap_err();
+        assert!(why.contains("the bridge was installed") && says_its_time_was_up(&why), "{why}");
+        assert!(!empty.join(".git/shallow").exists(), "no boundary was written");
+        assert!(empty.join(".git/HEAD").is_file(), "a repository that was there stays");
+        assert_eq!(apply_to(&f.dir, &f.own, &target, true, &order).unwrap().commit, f.c1);
+        assert_eq!(std::fs::read_to_string(empty.join(".git/shallow")).unwrap().trim(), f.b0, "given the time, it is written");
+    }
+
+    /// A machine that had no time to ask git what a folder holds, or where it
+    /// came from, says so: never that it holds nothing, or has no `origin`. An
+    /// export leaves no bundle behind that no one is told of.
+    #[cfg(unix)]
+    #[test]
+    fn what_git_had_no_time_to_tell_is_refused_and_never_said_to_be_nothing() {
+        let f = Fixture::new("held-up-asked");
+        sh(&f.own, &["clone", "-q", "-b", "feat/n", f.root.join("src").to_str().unwrap(), "repo"]);
+        let base = GitBundleCheckBase { id: "b".into(), thread: thread(), folder: Some("repo".into()), base_commit: f.b0.clone(), prerequisites: vec![f.b0.clone()] };
+        let export = GitBundleExport { id: "e".into(), thread: thread(), folder: Some("repo".into()), branch: None, commit: None, base: Some("origin/main".into()), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false };
+        for step in ["remote.origin.url", "cat-file"] {
+            let why = check_base_by(git_stalled_at(&f, step), &f.own, &base).map(drop).unwrap_err();
+            assert!(says_its_time_was_up(&why), "{step}: {why}");
+        }
+        for step in ["remote.origin.url", "log"] {
+            let why = export_by(git_stalled_at(&f, step), &f.dir, &f.own, &export).map(drop).unwrap_err();
+            assert!(says_its_time_was_up(&why), "{step}: {why}");
+            assert_eq!(std::fs::read_dir(&f.dir).unwrap().count(), 0, "{step}: no bundle is left");
+        }
+        assert!(check_base_by(git(), &f.own, &base).unwrap().has_base);
+        assert_eq!(export_by(git(), &f.dir, &f.own, &export).unwrap().info.unwrap().commit, f.c1);
+    }
+
+    /// The wait for a folder another fetch holds is out of the same time: past
+    /// it a fetch is refused, and has made nothing.
+    #[test]
+    fn a_fetch_waits_for_another_no_longer_than_it_has() {
+        let f = Fixture::new("busy-too-long");
+        let empty = f.own.join("empty");
+        let target = within_for_fetch(&f.own, Some("empty")).unwrap();
+        let held = Busy::hold(empty.clone(), None).unwrap();
+        let soon = || Instant::now() + Duration::from_millis(300);
+        let why = Busy::hold(empty.join("below"), Some(soon())).map(drop).unwrap_err();
+        assert!(why.contains("another fetch was under way in"), "{why}");
+        let why = apply_to_by(&git().with_deadline(Instant::now() + Duration::from_secs(3)), &f.dir, &f.own, &target, true, &f.good()).unwrap_err();
+        assert!(why.contains("another fetch was under way in") && why.contains("fetch again"), "{why}");
+        assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0, "nothing was made");
+        drop(held);
+        // (Nor is a hold that was refused left in the way.)
+        drop(Busy::hold(empty.join("below"), Some(soon())).unwrap());
+        assert_eq!(apply_to(&f.dir, &f.own, &target, true, &f.good()).unwrap().commit, f.c1);
     }
 
     /// The machine's git, which does `also` at a checkout, and then dates the `x.txt` it

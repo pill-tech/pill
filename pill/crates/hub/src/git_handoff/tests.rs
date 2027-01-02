@@ -2718,8 +2718,9 @@ struct EngineNode {
 impl EngineNode {
     fn answer(&self, order: HubFrame) -> Result<NodeFrame, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
-        // As long as a node gives it (its `git_handoff::NODE_GIT_WAIT`).
-        let git = Git::default().with_wait(Duration::from_secs(270));
+        // As long as a node gives all of an order (its `git_handoff::NODE_GIT_WAIT`).
+        let wait = Duration::from_secs(270);
+        let git = Git::default().with_wait(wait).with_deadline(Instant::now() + wait);
         Ok(match order {
             HubFrame::GitBundleExport(o) => {
                 let out = self.dir.join(unique_name("exp-"));
@@ -11633,6 +11634,52 @@ fn a_stale_folder_of_packs_is_swept() {
     assert!(!old.exists() && new.exists());
 }
 
+/// A bundle no handoff is kept for is swept once stale: one whose hub
+/// stopped before its row was in, or before it was removed with its row. One
+/// that is kept stays however old, as does one too new, and nothing else of
+/// the store's is taken for one.
+#[test]
+fn a_stale_bundle_no_handoff_is_kept_for_is_swept() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0.join("hub")).unwrap();
+    for (id, project) in [("gho_kept", "prj_a"), ("gho_expired", "prj_a"), ("gho_lost", "prj_b")] {
+        keep(&store, &tmp, &Handoff { bundle_bytes: 3, ..handoff(id, project, "feat/x", &"1".repeat(40), 1) });
+    }
+    let (kept, lost) = (store.bundle_path("prj_a", "gho_kept"), store.bundle_path("prj_b", "gho_lost"));
+    store.db().execute("DELETE FROM git_handoffs WHERE id = 'gho_lost'", []).unwrap();
+    // Of a kept handoff's id, in another project's folder.
+    let (never, astray, new) = (store.bundle_path("prj_a", "gho_never"), store.bundle_path("prj_b", "gho_kept"), store.bundle_path("prj_b", "gho_new"));
+    let others = [store.cache_path("prj_a", "https://github.com/o/r").join("x.bundle"), store.root.join("cache/x.bundle"), store.bundle_path("prj_a", "gho_note").with_extension("txt"), store.root.join("x.bundle")];
+    for file in others.iter().chain([&never, &astray, &new]) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    let long_ago = std::time::SystemTime::now() - STALE * 2;
+    for file in others.iter().chain([&kept, &lost, &never, &astray]) {
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(long_ago).unwrap();
+    }
+    #[cfg(unix)]
+    let linked = {
+        let (outside, link) = (tmp.0.join("outside"), store.root.join("prj_link"));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("gho_1.bundle"), "x").unwrap();
+        std::fs::File::options().write(true).open(outside.join("gho_1.bundle")).unwrap().set_modified(long_ago).unwrap();
+        std::os::unix::fs::symlink(&outside, link).unwrap();
+        outside.join("gho_1.bundle")
+    };
+    store.db().execute("UPDATE git_handoffs SET expires_at = 2 WHERE id = 'gho_expired'", []).unwrap();
+    assert_eq!(store.sweep(3).unwrap(), 1, "the expired one alone is counted");
+    for gone in [&lost, &never, &astray, &store.bundle_path("prj_a", "gho_expired")] {
+        assert!(!gone.exists(), "{}", gone.display());
+    }
+    for stays in others.iter().chain([&kept, &new]) {
+        assert!(stays.exists(), "{}", stays.display());
+    }
+    #[cfg(unix)]
+    assert!(linked.exists(), "no link is followed");
+    assert_eq!(kept_ids(&store), ["gho_kept"]);
+}
+
 /// Work built on a history origin has since replaced never goes up from the
 /// hub's cache, which still holds that history: not as a new branch, a
 /// replace or a tag, a worker's or the Hive's, nor once a stray branch puts
@@ -12472,6 +12519,52 @@ impl StackWorld {
     }
 }
 
+/// A branch of 450 MiB nothing can compress, as no other test here carries:
+/// published, fetched into another machine's shallow checkout and pushed,
+/// each order of it answered within what a node and the hub wait, its very
+/// files there at the end, and nothing of it left on the way. Says how long
+/// each took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "moves 450 MiB, some 5 GiB of disk: cargo test -p pill-hub --lib a_branch_of_450_mib -- --ignored --nocapture"]
+async fn a_branch_of_450_mib_is_published_fetched_and_pushed() {
+    const MIB: usize = 1 << 20;
+    let w = StackWorld::new();
+    let bytes = noise(450 * MIB);
+    // (None past the 100 MiB GitHub takes a file of.)
+    for (n, part) in bytes.chunks(50 * MIB).enumerate() {
+        std::fs::write(w.a.join(format!("film-{n}.bin")), part).unwrap();
+    }
+    sh(&w.a, &["add", "."]);
+    sh(&w.a, &["commit", "-q", "-m", "films"]);
+    let tip = sh(&w.a, &["rev-parse", "HEAD"]);
+
+    let began = Instant::now();
+    w.publish("gho_large", &w.b0).await;
+    let published = began.elapsed();
+    let handoff = w.store.get(w.project.as_str(), "gho_large", 1).unwrap().unwrap();
+    assert!(handoff.bundle_bytes > 450 << 20 && handoff.bundle_bytes < 460 << 20, "{}", handoff.bundle_bytes);
+    assert_eq!(handoff.commit, tip);
+
+    let repo = w.clone("receiver", &["--depth=1"]);
+    let began = Instant::now();
+    let fetched = w.fetch("gho_large", &repo).await.unwrap();
+    let took = began.elapsed();
+    assert_eq!(fetched["commit"].as_str(), Some(tip.as_str()), "{fetched}");
+
+    let node = w.engine(&w.a);
+    let began = Instant::now();
+    let pushed = push_with(&project_flow(&w.store, &w.project, &w.origin, &node, &thread_n(70), false, 3), &json!({ "handoff": "gho_large", "remote_branch": "wip/films" }), "ghp_large".into()).await.unwrap();
+    eprintln!("{} MiB: published in {published:?}, fetched in {took:?}, pushed in {:?}", handoff.bundle_bytes >> 20, began.elapsed());
+    assert_eq!(on_origin(&w.bare, "wip/films").as_deref(), Some(tip.as_str()), "{pushed}");
+
+    // In the receiver's own history, file for file.
+    sh(&repo, &["checkout", "-q", &tip]);
+    for (n, part) in bytes.chunks(50 * MIB).enumerate() {
+        assert!(std::fs::read(repo.join(format!("film-{n}.bin"))).unwrap() == part, "film-{n}.bin");
+    }
+    assert_eq!(std::fs::read_dir(w.store.scratch().unwrap()).unwrap().count(), 0, "nothing of it is left on the way");
+}
+
 /// The report: `H1` (main..c1) and `H2` (c1..c2), neither on origin. `H2`
 /// lands in a fresh checkout at H1's base, in one origin moved past, in a
 /// full one, and from a node that checks its base alone; the cache is given
@@ -12781,6 +12874,38 @@ fn a_search_for_a_stack_is_held_to_its_bytes_bundles_and_time() {
     // One whose size is not what was published is never read further.
     std::fs::OpenOptions::new().append(true).open(w.store.bundle_path("prj_a", "gho_2")).unwrap().set_len(one + 1).unwrap();
     assert_eq!(w.unresolved(5), Unresolved { commit: nth(5), lacks: nth(2) });
+}
+
+/// A handoff larger alone than a stack may be is passed over, its bundle
+/// never read, for an older one that fits; where none does, it is named with
+/// its size, never said to be no handoff at all.
+#[test]
+fn a_handoff_past_what_a_stack_may_be_is_passed_over_for_one_that_fits() {
+    let mut w = Headers::new();
+    w.keep("gho_2", "feat/x", 2, &[1], &[]);
+    w.keep("gho_2_large", "feat/x", 2, &[1], &[]);
+    // 40 is under the tip of both.
+    w.keep("gho_30", "feat/top", 30, &[1], &[40]);
+    w.keep("gho_31_large", "feat/top", 31, &[1], &[40]);
+    w.keep("gho_5_large", "feat/x", 5, &[1], &[]);
+    w.keep("gho_6", "feat/x", 6, &[5], &[]);
+    let large = StackLimits::HUB.bytes + 1;
+    assert_eq!(w.store.db().execute("UPDATE git_handoffs SET bundle_bytes = ?1 WHERE id LIKE '%large'", [large as i64]).unwrap(), 3);
+    // One read each: those passed over are not among them.
+    let once = StackLimits { read: 1, ..StackLimits::HUB };
+    assert_eq!(w.under(&[2], once).unwrap(), (vec!["gho_2".into()], vec![]), "at the tip");
+    assert_eq!(w.under(&[40], once).unwrap(), (vec!["gho_30".into()], vec![]), "below it");
+    for wanted in [5, 6] {
+        let why = w.under(&[wanted], StackLimits::HUB).unwrap_err();
+        assert!(why.contains("not on origin") && why.contains("handoff gho_5_large") && why.contains("is 129 MiB, past the 128 MiB the hub joins") && why.contains("branch_push"), "{wanted}: {why}");
+    }
+    // Nothing at 7, but what the large one of the branch carries below its
+    // tip was never looked into: it may be there.
+    let why = w.under(&[7], StackLimits::HUB).unwrap_err();
+    assert!(why.contains("handoff gho_31_large, never pushed, which it may be stacked on"), "{why}");
+    // At the most exactly, they are looked at (and are not what was published).
+    w.store.db().execute("UPDATE git_handoffs SET bundle_bytes = ?1 WHERE id LIKE '%large'", [(large - 1) as i64]).unwrap();
+    assert_eq!(w.unresolved(5), Unresolved { commit: nth(5), lacks: nth(5) });
 }
 
 /// What was found on the way to a handoff not taken is let go of: neither

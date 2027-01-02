@@ -827,7 +827,10 @@ impl Store {
     ///
     /// Bounded by `look.limits`, refused past them. What nothing supplies is
     /// said ([`Stack::unresolved`]), never an error, handoffs under
-    /// themselves too; the order `wanted` comes in changes neither.
+    /// themselves too; the order `wanted` comes in changes neither. A handoff
+    /// larger alone than all of a stack may be is passed over for the next:
+    /// refused, naming it, only where nothing else supplies the commit it was
+    /// looked at for.
     fn stack_under(&self, handoff: &Handoff, wanted: &[String], now: i64, look: Look<'_>) -> Result<Stack, String> {
         let mut found = Stacking {
             store: self,
@@ -846,9 +849,14 @@ impl Store {
             there: HashMap::new(),
             read: HashMap::new(),
             carries: HashMap::new(),
+            too_large: HashMap::new(),
         };
         let unresolved = found.unsupplied(wanted, &handoff.branch)?;
-        let unresolved = unresolved.into_iter().map(|commit| Unresolved { lacks: found.lacks(&commit), commit }).collect();
+        let unresolved: Vec<Unresolved> = unresolved.into_iter().map(|commit| Unresolved { lacks: found.lacks(&commit), commit }).collect();
+        if let Some((id, bytes)) = unresolved.iter().find_map(|lost| found.too_large.get(&lost.lacks)) {
+            let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+            return Err(past_stack(&format!("handoff {id}, never pushed, which it may be stacked on, is {} MiB, past the {} MiB the hub joins", mib(*bytes), mib(look.limits.bytes))));
+        }
         Ok(Stack { handoffs: found.stack, unresolved })
     }
 
@@ -912,7 +920,8 @@ impl Store {
 
     /// Takes out every handoff past its time, and its bundle, then holds
     /// what is left of each kind to its budget ([`PUBLISHED_BUDGET_BYTES`],
-    /// [`CHECKPOINT_BUDGET_BYTES`]): how many went.
+    /// [`CHECKPOINT_BUDGET_BYTES`]): how many went. And every bundle no
+    /// handoff is kept for ([`Store::clear_orphans`]), which are not counted.
     pub fn sweep(&self, now: i64) -> Result<usize, String> {
         let gone: Vec<(String, String)> = {
             let db = self.db();
@@ -925,9 +934,47 @@ impl Store {
         }
         self.db().execute("DELETE FROM git_handoffs WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
         clear_left(&self.root, Some(STALE));
+        let orphans = self.clear_orphans(STALE)?;
+        if orphans > 0 {
+            eprintln!("pill-hub: removed {orphans} git handoff bundle(s) no handoff was kept for");
+        }
         let evicted = self.enforce_budget_for(false, "", now, PUBLISHED_BUDGET_BYTES)? + self.enforce_budget_for(true, "", now, CHECKPOINT_BUDGET_BYTES)?;
         Ok(gone.len() + evicted)
     }
+
+    /// Removes every bundle older than `age` that no kept handoff has: what
+    /// a hub that stopped between putting a bundle in place and keeping its
+    /// row, or between taking a row out and removing its bundle, left behind.
+    /// No budget counts it, and nothing else would ever remove it. One whose
+    /// row is still to come was only just written, so is never `age` old. How
+    /// many went.
+    fn clear_orphans(&self, age: Duration) -> Result<usize, String> {
+        let old = bundles_older(&self.root, age);
+        if old.is_empty() {
+            return Ok(0);
+        }
+        // Held until they are gone: no row is put in meanwhile.
+        let db = self.db();
+        let mut statement = db.prepare("SELECT project_id, id FROM git_handoffs").map_err(db_err)?;
+        let rows = statement.query_map([], |row| Ok(self.bundle_path(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?))).map_err(db_err)?;
+        let kept = rows.collect::<Result<BTreeSet<PathBuf>, _>>().map_err(db_err)?;
+        Ok(old.iter().filter(|bundle| !kept.contains(*bundle) && std::fs::remove_file(bundle).is_ok()).count())
+    }
+}
+
+/// The bundles under `root`, where [`Store::bundle_path`] puts them, last
+/// written longer than `age` ago: plain files in a project's own folder
+/// alone, no link followed.
+fn bundles_older(root: &Path, age: Duration) -> Vec<PathBuf> {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let is = |entry: &std::fs::DirEntry, wanted: fn(&std::fs::FileType) -> bool| entry.file_type().is_ok_and(|kind| wanted(&kind));
+    entries(root)
+        .filter(|entry| is(entry, std::fs::FileType::is_dir) && entry.file_name() != "tmp" && entry.file_name() != "cache")
+        .flat_map(|project| entries(&project.path()))
+        .filter(|entry| is(entry, std::fs::FileType::is_file) && Path::new(&entry.file_name()).extension().is_some_and(|extension| extension == "bundle"))
+        .filter(|entry| entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|since| since > age))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// Removes what was left on the way under `root` (a hub that stopped
@@ -1165,6 +1212,9 @@ struct Stacking<'s> {
     /// The commits of those looked into: the bundle's own, whatever is
     /// stacked.
     carries: HashMap<String, BTreeSet<String>>,
+    /// The first handoff passed over for its size alone, with its bundle's
+    /// bytes, by the commit it was looked at for.
+    too_large: HashMap<String, (String, u64)>,
 }
 
 impl Stacking<'_> {
@@ -1307,10 +1357,17 @@ impl Stacking<'_> {
 
     /// `handoff`, once all it needs is supplied; none when something is not
     /// (nothing found for the rest kept), its bundle is not the one
-    /// published, or it is under itself.
+    /// published or larger alone than a stack may be, or it is under itself.
     fn rooted(&mut self, handoff: Handoff) -> Result<Option<Stacked>, String> {
         if let Some((.., sought)) = self.under.iter().find(|(id, ..)| *id == handoff.id) {
             self.ring.insert(*sought);
+            return Ok(None);
+        }
+        // Never read: it would only be hashed whole to be refused.
+        if handoff.bundle_bytes > self.look.limits.bytes {
+            if let Some(commit) = self.seeking.last() {
+                self.too_large.entry(commit.clone()).or_insert((handoff.id, handoff.bundle_bytes));
+            }
             return Ok(None);
         }
         let bundle = self.store.bundle_path(&handoff.project, &handoff.id);

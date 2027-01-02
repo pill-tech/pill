@@ -2501,9 +2501,10 @@ fn may_set(set: &str, command: &str) -> bool {
         ("core", None, "hookspath" | "attributesfile" | "excludesfile") => nowhere,
         ("gc", None, "autodetach" | "autopacklimit" | "packrefs" | "pruneexpire" | "worktreepruneexpire" | "reflogexpire" | "reflogexpireunreachable") => true,
         ("pack", None, "usebitmaps") => true,
-        // How many others each file is compared with for a delta: a number,
-        // and only for a bundle, which holds the same files either way.
-        ("pack", None, "window") => command == "bundle" && value.is_some_and(is_number),
+        // How many others each file is compared with for a delta: a number of
+        // no more than [`PACK_WINDOW_MOST`], and only for a bundle, which holds
+        // the same files either way.
+        ("pack", None, "window") => command == "bundle" && value.is_some_and(is_pack_window),
         ("commit" | "tag", None, "gpgsign") | ("log", None, "showsignature") => off,
         // A bundle of the caller's own is a file ([`FIXED`]). Only by a
         // `fetch`, which is given it, and never a helper's (`ext::`).
@@ -2516,9 +2517,14 @@ fn may_set(set: &str, command: &str) -> bool {
     }
 }
 
-/// Whether `value` is digits and nothing else.
-fn is_number(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+/// The most other files a caller may have git compare each with for a delta:
+/// git's usual is 10, and its `gc --aggressive` 250. Each one more is time and
+/// memory for every file of a bundle.
+const PACK_WINDOW_MOST: u32 = 250;
+
+/// Whether `value` is digits and nothing else, of at most [`PACK_WINDOW_MOST`].
+fn is_pack_window(value: &str) -> bool {
+    value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u32>().is_ok_and(|window| window <= PACK_WINDOW_MOST)
 }
 
 fn not_with(arg: &str) -> String {
