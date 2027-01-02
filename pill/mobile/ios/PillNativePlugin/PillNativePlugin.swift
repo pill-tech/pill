@@ -69,6 +69,9 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "otaConfirmBoot", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "otaRollbackToBundled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestReview", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "offstageOpen", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "offstagePaint", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "offstageClose", returnType: CAPPluginReturnPromise),
     ]
 
     private let store = AppGroupKeychain.shared
@@ -128,6 +131,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// The app was put away (`didEnterBackground`) since it was last in front, so coming back is a return; false while it
     /// was only inactive (Notification Center, Control Center, a system sheet over it). Main thread only.
     private var didEnterBackground = false
+    /// The web view that draws files and is never shown (`PillOffstage.swift`): none until one is asked for.
+    private lazy var offstage = PillOffstage(pool: { [weak self] in self?.bridge?.webView?.configuration.processPool })
 
     /// How long `pushRegister` waits for APNs before giving up.
     private static let registrationWait: TimeInterval = 30
@@ -151,6 +156,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
             let watch = MainFrameNavigationWatch(before: webView.navigationDelegate) { [weak self] in
                 self?.signInPageLeft()
                 self?.offerSelectionActions(.none)
+                self?.offstage.left()
             }
             webView.navigationDelegate = watch
             navigationWatch = watch
@@ -1505,6 +1511,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         didEnterBackground = true
         // Told at once: the web view may say nothing, and `pillbackgroundexpiring` comes only as the grace ends.
         notifyListeners("background", data: [:])
+        offstage.left()
         holdSignIn()
     }
 
@@ -1563,6 +1570,45 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
             AppStore.requestReview(in: scene)
             call.resolve(["requested": true])
         }
+    }
+
+    // MARK: - Hidden drawing view
+
+    /// As the page reads it: an answer, or one word of `OffstageFault`'s, in the message itself.
+    private static func offstageSays(_ call: CAPPluginCall) -> OffstageDesk.Tell {
+        return { told in
+            switch told {
+            case let .opened(sessionId, drawn, title, blurb): call.resolve(["sessionId": sessionId, "drawn": drawn, "title": title, "blurb": blurb])
+            case let .painted(png): call.resolve(["pngBase64": png])
+            case let .refused(why): call.reject(why.rawValue, why.rawValue.uppercased())
+            }
+        }
+    }
+
+    /// Opens a file's text in that view, begun if there is none: `{ sessionId, drawn, title, blurb }`.
+    @objc func offstageOpen(_ call: CAPPluginCall) {
+        offstage.ask({
+            OffstageAsk(OffstageOpen(
+                sessionId: call.getString("sessionId"), code: call.getString("code") ?? "", kind: call.getString("as") ?? "",
+                text: call.getString("text") ?? "", side: call.getDouble("side") ?? .nan, timeoutMs: call.getDouble("timeoutMs")
+            ))
+        }, Self.offstageSays(call))
+    }
+
+    /// Paints what is open: `{ pngBase64 }`, `across` by `down`.
+    @objc func offstagePaint(_ call: CAPPluginCall) {
+        offstage.ask({
+            let number = { (key: String) in call.getDouble(key) ?? .nan }
+            return OffstageAsk(OffstagePaint(
+                sessionId: call.getString("sessionId") ?? "", across: number("across"), down: number("down"),
+                x: number("x"), y: number("y"), w: number("w"), h: number("h"), timeoutMs: call.getDouble("timeoutMs")
+            ))
+        }, Self.offstageSays(call))
+    }
+
+    /// Takes the view down; with `kill`, whatever it is doing.
+    @objc func offstageClose(_ call: CAPPluginCall) {
+        offstage.close(sessionId: call.getString("sessionId"), kill: call.getBool("kill") ?? false) { call.resolve() }
     }
 
     // MARK: - Widgets

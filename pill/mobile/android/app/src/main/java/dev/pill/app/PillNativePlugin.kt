@@ -389,11 +389,13 @@ class PillNativePlugin : Plugin() {
             bridge.addWebViewListener(object : WebViewListener() {
                 override fun onPageStarted(webView: WebView) {
                     signInPageLeft()
+                    offstageLeft()
                     offerSelectionActions(SelectionActions.NONE)
                 }
 
                 override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
                     signInPageLeft()
+                    offstageLeft()
                     offerSelectionActions(SelectionActions.NONE)
                     return false
                 }
@@ -433,6 +435,7 @@ class PillNativePlugin : Plugin() {
     override fun handleOnDestroy() {
         super.handleOnDestroy()
         signInPageLeft()
+        offstageLeft()
         offerSelectionActions(SelectionActions.NONE)
     }
 
@@ -461,6 +464,7 @@ class PillNativePlugin : Plugin() {
         didStop = true
         inFront = false
         notifyListeners("background", JSObject())
+        offstageLeft()
     }
 
     /**
@@ -1813,6 +1817,54 @@ class PillNativePlugin : Plugin() {
     @PluginMethod
     fun requestReview(call: PluginCall) {
         bridge.executeOnMainThread { FlavorReview.request(activity, { inFront }) { requested -> call.resolve(JSObject().put("requested", requested)) } }
+    }
+
+    // --- Hidden drawing view -----------------------------------------------------------------------------------------
+
+    /** The web view that draws files and is never shown, in a process of its own (`OffstageService.kt`): none until one is asked for. */
+    private val offstageMade = lazy { OffstageProcess.of(context) }
+    private val offstage by offstageMade
+
+    /** The page that asked is going, or the app is put away. */
+    private fun offstageLeft() {
+        if (offstageMade.isInitialized()) offstage.at { left() }
+    }
+
+    /** As the page reads it: an answer, or one word of `OffstageFault`'s, in the message itself. */
+    private fun offstageSays(call: PluginCall): (OffstageTold) -> Unit = { told ->
+        when (told) {
+            is OffstageTold.Opened -> call.resolve(JSObject().put("sessionId", told.sessionId).put("drawn", told.drawn).put("title", told.title).put("blurb", told.blurb))
+            is OffstageTold.Painted -> call.resolve(JSObject().put("pngBase64", told.png))
+            is OffstageTold.Refused -> call.reject(told.why.word, told.why.name)
+        }
+    }
+
+    /** A number of the call's, however JSON had it; NaN, which every bound refuses, for anything else. */
+    private fun number(call: PluginCall, key: String): Double = (call.data.opt(key) as? Number)?.toDouble() ?: Double.NaN
+
+    /** Opens a file's text in that view, begun if there is none: `{ sessionId, drawn, title, blurb }`. */
+    @PluginMethod
+    fun offstageOpen(call: PluginCall) {
+        val req = OffstageOpen(call.getString("sessionId"), call.getString("code").orEmpty(), call.getString("as").orEmpty(), call.getString("text").orEmpty(), number(call, "side"), number(call, "timeoutMs"))
+        offstage.at { open(req, offstageSays(call)) }
+    }
+
+    /** Paints what is open: `{ pngBase64 }`, `across` by `down`. */
+    @PluginMethod
+    fun offstagePaint(call: PluginCall) {
+        val req = OffstagePaint(call.getString("sessionId").orEmpty(), number(call, "across"), number(call, "down"), number(call, "x"), number(call, "y"), number(call, "w"), number(call, "h"), number(call, "timeoutMs"))
+        offstage.at { paint(req, offstageSays(call)) }
+    }
+
+    /** Takes the view down; with `kill`, whatever it is doing. Its process has ended once this resolves. */
+    @PluginMethod
+    fun offstageClose(call: PluginCall) {
+        if (!offstageMade.isInitialized()) return call.resolve()
+        val (id, kill) = call.getString("sessionId") to (call.getBoolean("kill", false) == true)
+        offstage.at {
+            close(id, kill)
+            call.resolve()
+        }
     }
 
     // --- In-app UI update --------------------------------------------------------------------------------------------

@@ -16,7 +16,7 @@ import type { Asked, Told } from "./offstage";
 
 /** What it answers with, so that the app knows it: given to it by the page it is put in (`offstage.ts`, `pageOf`). */
 declare const offstageToken: string;
-/** In the shell's page alone (`pill/desktop/src/offstage.rs`, `page`), and nowhere on its `window`: what is said there, and what is asked. */
+/** In the shell's page alone (`page` in `pill/desktop/src/offstage.rs`, and in a phone's `Offstage.swift` and `OffstageDesk.kt`), and nowhere on its `window`: what is said there, and what is asked. */
 declare const offstageNative: { say(said: string): void; hear(on: (asked: Asked) => void): void } | undefined;
 
 /** What is open: drawn once it is first painted, so that what a page calls itself is said however long that takes. */

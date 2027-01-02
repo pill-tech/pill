@@ -28,6 +28,9 @@ export interface ListenerHandle {
 export interface PillNativePlugin {
   [method: string]: unknown;
   addListener?(event: string, fn: (data: Record<string, unknown>) => void): Promise<ListenerHandle> | ListenerHandle;
+  offstageOpen?(req: object): Promise<unknown>;
+  offstagePaint?(req: object): Promise<unknown>;
+  offstageClose?(req: object): Promise<unknown>;
 }
 
 /** The part of `window.Capacitor` the bridge uses. */
@@ -100,7 +103,7 @@ export interface PillDesktopApi {
   share?(payload: SharePayload): Promise<boolean> | boolean;
   /**
    * Draws files in a web view of the shell's that is never shown (`deliverables/library/nativeStage.ts`). Left out where the
-   * app's own frames have a thread to themselves (Windows), and by a shell from before it.
+   * app's own frames have a thread to themselves (Windows), and by a shell from before it. A phone's is `phoneOffstage`.
    */
   offstage?: NativeOffstageTransport;
 }
@@ -138,6 +141,31 @@ export function pillNativeOf(cap: CapacitorGlobal | undefined): PillNativePlugin
   } catch {
     return null;
   }
+}
+
+/**
+ * The phone's and the tablet's hidden web view (`NativeOffstageTransport`), through `PillNative`: a WKWebView of its own on
+ * iOS, a process of the app's own on Android. Null where the app has no plugin, or is no phone's, and where its plugin
+ * is from before 1.0.7 and has not the three: the shell puts on the page only the methods it has. The points come as base64.
+ */
+export function phoneOffstage(cap: CapacitorGlobal | undefined): NativeOffstageTransport | null {
+  const on = cap?.getPlatform?.();
+  if (on !== "ios" && on !== "android") return null;
+  const plugin = pillNativeOf(cap);
+  if (typeof plugin?.offstageOpen !== "function" || typeof plugin.offstagePaint !== "function" || typeof plugin.offstageClose !== "function") return null;
+  // Capacitor's bridge rejects with an error class of its own, the word its message. It is given on as a plain error: one of any other class is taken for what the page itself threw.
+  const worded = async <T>(answer: Promise<unknown>): Promise<T> => {
+    try {
+      return (await answer) as T;
+    } catch (e) {
+      throw new Error(e instanceof Error || isObj(e) ? String((e as { message?: unknown }).message ?? "") : String(e));
+    }
+  };
+  return {
+    open: async (req) => worded(plugin.offstageOpen!(req)),
+    paint: async (req) => worded<{ pngBase64: string }>(plugin.offstagePaint!(req)),
+    close: async (req) => worded(plugin.offstageClose!(req)),
+  };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

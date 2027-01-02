@@ -1,13 +1,14 @@
 // A file drawn by the app's shell, for the web views that give a frame no thread of its own (`offstage.ts`): WebKit's, in the
-// app for the Mac and for Linux. The shell keeps a second web view that is never shown, with a process to itself that is not
+// app for the Mac, for Linux, and for iPhone and iPad, and Android's. The shell keeps a second web view that is never shown, with a process to itself that is not
 // the app's, puts the same script in it the frame has (`offstage.frame.ts`), and hands the points back as a PNG. A file's
 // time up, or its tile gone, the shell ends that process, whatever it is doing.
 //
 // The page names a file's text and a size, and nothing else: the view has no address, no storage, no way out, and nothing of
-// the shell's (`pill/desktop/src/offstage.rs`). This is the page's half: what the shell is asked, and what is made of its
+// the shell's (`pill/desktop/src/offstage.rs`; `PillOffstage.swift` and `OffstageService.kt` in `pill/mobile`). This is the page's half: what the shell is asked, and what is made of its
 // answers, in the same words the frame's are (`Frame`).
 
-import type { NativeOffstageTransport, PillDesktopApi } from "../../platform/native";
+import { phoneOffstage } from "../../platform/native";
+import type { CapacitorGlobal, NativeOffstageTransport, PillDesktopApi } from "../../platform/native";
 import { CANVAS_MOST, TooLarge, wellFormed } from "./bounds";
 import { Unread } from "./keep";
 import type { Frame, Told } from "./offstage";
@@ -33,17 +34,17 @@ const PROBE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PROBE_SIDE
 const PNG_MOST = CANVAS_MOST * 4 + 1024 * 1024;
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-/** The shell's drawing view, where this page is in a shell that has one (`window.__PILL_DESKTOP__.offstage`), else null. */
+/** The shell's drawing view, where this page is in a shell that has one (`window.__PILL_DESKTOP__.offstage`, or a phone's `PillNative`), else null. */
 export function nativeTransport(g: unknown = globalThis): NativeOffstageTransport | null {
   try {
     const api = (g as { __PILL_DESKTOP__?: PillDesktopApi }).__PILL_DESKTOP__?.offstage;
-    return api && typeof api.open === "function" && typeof api.paint === "function" && typeof api.close === "function" ? api : null;
+    return api && typeof api.open === "function" && typeof api.paint === "function" && typeof api.close === "function" ? api : phoneOffstage((g as { Capacitor?: CapacitorGlobal }).Capacitor);
   } catch {
     return null;
   }
 }
 
-/** What the shell's refusal means here. Its words are a fixed few (`Fault` in `offstage.rs`); any other is a shell that lets this page ask for nothing. */
+/** What the shell's refusal means here. Its words are a fixed few (`Fault` in `offstage.rs`, `OffstageFault` on a phone); any other is a shell that lets this page ask for nothing. */
 function faultOf(e: unknown): Error {
   switch (typeof e === "string" ? e : e instanceof Error ? e.message : "") {
     case "timeout":

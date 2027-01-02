@@ -2404,6 +2404,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/client/app/demo/views/pull-requests/index.html", ["pill/crates/hub"]],
   // The page a sign-in comes back to: pill-proto's tests hold its look, pill-hub's the hashes its policy pins.
   ["pill/client/app/public/oauth/callback.html", ["pill/crates/hub", "pill/crates/proto"]],
+  // The desktop's hidden drawing view holds its words for a failure to the client's own.
+  ["pill/client/app/src/platform/native.ts", ["pill/desktop"]],
   ["pill/mobile/test-vectors/", ["pill/crates/hub"]],
   ["pill/changelog/", ["pill/crates/release"]],
   ["pill/scripts/install.sh", ["pill/crates/release"]],
@@ -2844,6 +2846,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
     "pill/client/app/src/platform/native.ts",
     "pill/desktop/src/oauth_capture.rs",
   ]],
+  ["offstage-contract", ["pill/client/app/src/deliverables/library/nativeStage.ts", "pill/client/app/src/platform/native.ts", "pill/desktop/src/offstage.rs"]],
   // It also walks the web app's and client/sync's sources, through the guard it tests: MOBILE_OTA_COMPAT's own step runs
   // that on a change to any of them. These it reads by name.
   ["ota-compat-guard", [

@@ -27,6 +27,10 @@
 # Bound by the browser behind a sign-in's tab, by the name in the tab's intent.
 -keep class dev.pill.app.SignInKeepAliveService { public <init>(); }
 
+# The web view that is never shown, begun by the manifest's name for it, and the one method its page may call, by name.
+-keep class dev.pill.app.OffstageService { public <init>(); }
+-keepclassmembers class dev.pill.app.** { @android.webkit.JavascriptInterface <methods>; }
+
 # "Share to Pill": the share sheet names this activity from the manifest's SEND / SEND_MULTIPLE filters.
 -keep class dev.pill.app.share.ShareTargetActivity { public <init>(); }
 

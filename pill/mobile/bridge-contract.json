@@ -50,7 +50,10 @@
     "clipboardWrite": {"platforms": ["ios", "android"], "introduced_in": "1.0.3", "fallback_safe": true, "required_args": ["text"]},
     "clipboardRead": {"platforms": ["ios", "android"], "introduced_in": "1.0.3", "fallback_safe": true, "required_args": []},
     "buildNotices": {"platforms": ["android"], "introduced_in": "1.0.5", "fallback_safe": true, "required_args": []},
-    "requestReview": {"platforms": ["ios", "android"], "introduced_in": "1.0.6", "fallback_safe": true, "required_args": []}
+    "requestReview": {"platforms": ["ios", "android"], "introduced_in": "1.0.6", "fallback_safe": true, "required_args": []},
+    "offstageOpen": {"platforms": ["ios", "android"], "introduced_in": "1.0.7", "fallback_safe": true, "required_args": ["code", "as", "text", "side", "timeoutMs"]},
+    "offstagePaint": {"platforms": ["ios", "android"], "introduced_in": "1.0.7", "fallback_safe": true, "required_args": ["sessionId", "across", "down", "x", "y", "w", "h", "timeoutMs"]},
+    "offstageClose": {"platforms": ["ios", "android"], "introduced_in": "1.0.7", "fallback_safe": true, "required_args": []}
   },
   "events": {
     "appUrlOpen": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},

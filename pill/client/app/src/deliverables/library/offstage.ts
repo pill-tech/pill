@@ -2,9 +2,9 @@
 // thread of its own, taken down with whatever it is doing once a file's time is up or its tile has gone. What is made to
 // take for ever takes a few seconds of a thread nobody waits on, and is not drawn again.
 //
-// The app for the Mac and for Linux draws it in a web view of the shell's that is never shown, with a process of its own
-// (`nativeStage.ts`): that is asked for first, wherever the shell has one. What follows is the rest: a shell from before it,
-// the app for Windows, a phone's, and a browser.
+// The app for the Mac, for Linux and for a phone or tablet draws it in a web view of the shell's that is never shown, with a
+// process of its own (`nativeStage.ts`): that is asked for first, wherever the shell has one. What follows is the rest: a
+// shell from before it, the app for Windows, and a browser.
 //
 // The frame is the app's sandbox host page once more (`shell/sandboxFrame.ts`), `sandbox="allow-scripts"`, an opaque origin
 // that loads nothing, at an address of its own (`sandbox/draw.html`) that has a process to itself (front.rs,

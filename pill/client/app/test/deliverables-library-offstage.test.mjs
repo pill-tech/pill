@@ -747,8 +747,8 @@ async function shellView(code) {
   return { p, said, post, ask: (q) => soon(q.t, 10_000, new Promise((ok, no) => (waiting.set(++n, ok), post(TOKEN, { ...q, n }).catch(no)))) };
 }
 
-/** The app's page in a shell that has such a view. `asked`: what it was asked, by name. */
-async function inShell() {
+/** The app's page in a shell that has such a view: the desktop app's, or a phone's by its name. `asked`: what it was asked, by name. */
+async function inShell(phone = null) {
   const p = await browser.newPage();
   p.on("pageerror", (e) => console.error(`page: ${e.message}`));
   const asked = [];
@@ -773,14 +773,15 @@ async function inShell() {
     asked.push({ name, ...q });
     return { got: await does[name](q).catch((e) => ({ refused: e.message })) };
   });
-  await p.addInitScript(() => {
+  await p.addInitScript((phone) => {
     const ask = (name) => async (q) => {
       const { got } = await window.shell(name, q);
       if (got?.refused) throw got.refused;
       return got;
     };
+    if (phone) return void (window.Capacitor = { getPlatform: () => phone, Plugins: { PillNative: { offstageOpen: ask("open"), offstagePaint: ask("paint"), offstageClose: ask("close") } } });
     window.__PILL_DESKTOP__ = { offstage: Object.freeze({ version: 1, open: ask("open"), paint: ask("paint"), close: ask("close") }) };
-  });
+  }, phone);
   await p.goto(now.url());
   await p.waitForFunction("window.up === true", undefined, { timeout: 30_000 });
   return { p, asked, view: () => view };
@@ -800,6 +801,21 @@ test("in a shell with a view for it, a file is drawn there and not in a frame, i
   assert.ok(view().said.every((m) => m.type === "pill-offstage-native" && m.token === TOKEN));
   await view().p.close();
   await p.close();
+});
+
+test("in a phone's app, a file is drawn in the view its shell keeps, and not in a frame", { timeout: 120_000 }, async () => {
+  for (const phone of ["android", "ios"]) {
+    const { p, asked, view } = await inShell(phone);
+    assert.equal(await p.evaluate(() => window.apart()), true);
+    for (const [kind, file] of [["svg", PLAIN], ["html", htmlOf("<p>More words</p>")]]) {
+      const got = await draw(p, kind, kind, file);
+      assert.ok(got.src && !got.late, `${phone}, ${kind}: ${JSON.stringify(got).slice(0, 400)}`);
+    }
+    assert.ok(asked.filter((a) => a.name === "paint" && a.across !== 8).length >= 2, "the view drew both");
+    assert.equal(await p.evaluate(() => document.querySelectorAll(".dlv-offstage").length), 0, "no frame was made");
+    await view().p.close();
+    await p.close();
+  }
 });
 
 test("the script in the shell's page hands over the points it drew, and hears the shell alone", { timeout: 120_000 }, async () => {

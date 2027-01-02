@@ -993,7 +993,7 @@ test("wiring: Android takes its system Back into the page, keeps the web view's 
   assert.match(plugin, /activity\.moveTaskToBack\(true\)/);
   assert.match(plugin, /override fun handleOnPause\(\) \{\s*super\.handleOnPause\(\)\s*getBridge\(\)\?\.webView\?\.resumeTimers\(\)/);
   assert.match(plugin, /BackgroundSync\.schedule\(context\)/);
-  assert.match(plugin, /override fun handleOnStop\(\) \{\s*super\.handleOnStop\(\)\s*didStop = true\s*inFront = false\s*notifyListeners\("background", JSObject\(\)\)\s*\}/, "put away: said at once");
+  assert.match(plugin, /override fun handleOnStop\(\) \{\s*super\.handleOnStop\(\)\s*didStop = true\s*inFront = false\s*notifyListeners\("background", JSObject\(\)\)\s*offstageLeft\(\)\s*\}/, "put away: said at once");
   assert.match(plugin, /val fromBackground = didStop\s*didStop = false\s*notifyListeners\("resume", JSObject\(\)\.put\("fromBackground", fromBackground\)\)/, "stopped since: put away; only paused: the shade over it");
   assert.doesNotMatch(native("android/app/src/main/java/dev/pill/app/MainActivity.kt"), /pillNativeBack|BackgroundSync/);
   const worker = native("android/app/src/main/java/dev/pill/app/SyncWorker.kt");

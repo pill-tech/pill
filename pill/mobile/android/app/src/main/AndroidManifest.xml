@@ -15,6 +15,17 @@
         android:theme="@style/AppTheme"
         tools:targetApi="31">
 
+        <!-- Every process there is, as Android 11 and on installs nothing that runs in one not listed. The hidden view's has
+             no network at all: Android gives it no socket of the internet and looks no name up for it, whatever is asked
+             and by whom. Before Android 11 this is not read, and what the view itself refuses is all there is
+             (OffstageService.kt). -->
+        <processes>
+            <process android:process="${applicationId}" />
+            <process android:process=":offstage">
+                <deny-permission android:name="android.permission.INTERNET" />
+            </process>
+        </processes>
+
         <!-- The keyboard over the WebView, never resizing it (Android 11+; MainActivity keeps adjustResize before): the
              page is told the keys' height and animation length (PillNativePlugin keyboardInset) and slides with them,
              and Capacitor's SystemBars neither pads the window's foot for the keys nor hands the WebView their insets. -->
@@ -120,6 +131,12 @@
             android:name=".SignInKeepAliveService"
             android:exported="true"
             tools:ignore="ExportedService" />
+
+        <!-- Draws files that may take for ever in a web view that is never shown, in a process the app can end (OffstageService.kt). -->
+        <service
+            android:name=".OffstageService"
+            android:exported="false"
+            android:process=":offstage" />
 
         <!-- Home screen widgets (Wave N7b): Inbox, Running threads and Quick capture, drawn by Glance; their settings
              screen; the minute tick that redraws Running threads while one runs (an inexact alarm, no permission); and

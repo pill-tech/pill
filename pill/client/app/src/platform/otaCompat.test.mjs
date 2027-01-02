@@ -71,6 +71,8 @@ const ANSWERS = {
   clipboardRead: { status: "ok", text: "words" },
   buildNotices: { notices: [{ file: "NOTICES-app.txt", name: "App", text: "words" }] },
   requestReview: { requested: true },
+  offstageOpen: { sessionId: "s1", drawn: true, title: "", blurb: "" },
+  offstagePaint: { pngBase64: "AAAA" },
 };
 ANSWERS.otaCheckNow = ANSWERS.otaGetState;
 
@@ -114,6 +116,13 @@ const KINDS = ["ios", "android"];
 const failed = { outcome: "failed" };
 const blob = () => new Blob(["hi"]);
 const off = { enabled: false, channel: null, nativeVersion: "", bundledVersion: "", activeVersion: "", usingOta: false, checking: false, staged: null, lastCheckedAt: null, lastError: null, rolledBackFrom: null };
+
+/** What the app's view that is never shown is asked; where it has none, or not all of it, the page draws the file itself. */
+const DRAWING = { code: "run()", as: "drawing", text: "<svg/>", side: 640, timeoutMs: 5_000 };
+const drawsBy = (ask) => async (_, s) => {
+  const view = native.phoneOffstage(s.Capacitor);
+  return view ? ask(view).then(() => "drawn there", (e) => (assert.match(e.message, /not implemented/), "drawn here")) : "drawn here";
+};
 
 /** Each method the page can do without: what it asks, and what it makes of an app that has not got it. */
 const FALLBACK = {
@@ -170,6 +179,9 @@ const FALLBACK = {
   // No row for them in Open Source Licenses, and nothing said.
   buildNotices: [async (b) => (await b.notices?.()) ?? [], []],
   requestReview: [async (b) => (await b.review?.request()) ?? false, false],
+  offstageOpen: [drawsBy((v) => v.open(DRAWING)), "drawn here"],
+  offstagePaint: [drawsBy((v) => v.paint({ sessionId: "s1", across: 8, down: 8, x: 0, y: 0, w: 8, h: 8, timeoutMs: 5_000 })), "drawn here"],
+  offstageClose: [drawsBy((v) => v.close({ kill: true })), "drawn here"],
 };
 /** `fallback_safe`, and called by nothing in the web app: a case is needed as soon as one is. */
 const UNUSED = [];

@@ -19,9 +19,9 @@ const pngOf = (across, down, more = 0) => {
 };
 
 /** The modules anew, as a page that has just opened has them, in a page that has `shell`. */
-async function page(t, shell) {
+async function page(t, shell, phone) {
   const [stage, native, keep, bounds] = await loadMany(["deliverables/library/offstage", "deliverables/library/nativeStage", "deliverables/library/keep", "deliverables/library/bounds"], STUBS, "import.meta.env = { DEV: false };");
-  const was = ["document", "fetch", "ImageBitmap", "createImageBitmap", "__PILL_DESKTOP__"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const was = ["document", "fetch", "ImageBitmap", "createImageBitmap", "__PILL_DESKTOP__", "Capacitor"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
   t.after(() => was.forEach(([k, d]) => (d ? Object.defineProperty(globalThis, k, d) : delete globalThis[k])));
   const put = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
   class Points {
@@ -48,6 +48,7 @@ async function page(t, shell) {
     },
   });
   if (shell) put("__PILL_DESKTOP__", { offstage: shell });
+  if (phone) put("Capacitor", phone);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   return { ...stage, ...native, ...keep, ...bounds, made };
 }
@@ -393,4 +394,99 @@ test("no more points are asked for than a canvas may have, and none taken that a
   assert.equal(odd.closed, true);
   globalThis.createImageBitmap = real;
   assert.deepEqual(shell.of("close"), [], "and the view is as it was");
+});
+
+/** What Capacitor's bridge (`native-bridge.js`) rejects with: a class of its own, made empty and given the plugin's words after. */
+class CapacitorException extends Error {}
+const refusal = (message, code) => Object.assign(new CapacitorException(""), { message, errorMessage: message, code });
+
+/** A phone's app with that view: its methods are `PillNative`'s, a picture comes as base64, and a refusal as Capacitor's own error. */
+const phoneOf = (kind, shell) => {
+  const by = (name) => async (req) => {
+    try {
+      const got = await shell[name](structuredClone(req));
+      return name === "paint" ? { pngBase64: Buffer.from(got).toString("base64") } : got;
+    } catch (word) {
+      throw refusal(word, String(word).toUpperCase());
+    }
+  };
+  return { getPlatform: () => kind, isNativePlatform: () => true, registerPlugin: (name) => (assert.equal(name, "PillNative"), { offstageOpen: by("open"), offstagePaint: by("paint"), offstageClose: by("close") }) };
+};
+
+test("a phone's app has such a view too, and is asked the same", async (t) => {
+  for (const kind of ["ios", "android"]) {
+    await t.test(kind, async (t) => {
+      const shell = shellOf();
+      const { offstage, made } = await page(t, null, phoneOf(kind, shell));
+      const got = await offstage(live(), async (s) => [await s.open("slide", "<svg/>", 640), await s.paint(320, 200, -4, 0, 328.5, 200)]);
+      assert.deepEqual(got[0], { drawn: true, title: "<svg/>", blurb: "" });
+      assert.equal(got[1], made[1]);
+      assert.deepEqual(shell.of("open")[1], { sessionId: "s1", code: CODE, as: "slide", text: "<svg/>", side: 640, timeoutMs: 5_000 });
+      assert.deepEqual(painted(shell), [{ sessionId: "s1", across: 320, down: 200, x: -4, y: 0, w: 328.5, h: 200, timeoutMs: 5_000 }]);
+    });
+  }
+});
+
+test("a phone's refusals are read as the desktop's are", async (t) => {
+  const kinds = { timeout: "OverTime", died: "OverTime", refused: "TooLarge", gone: "Gone", busy: "Unread", unavailable: "Unavailable" };
+  for (const [word, name] of Object.entries(kinds)) {
+    await t.test(word, async (t) => {
+      const shell = shellOf({ open: onceUp(() => Promise.reject(word)) });
+      const all = await page(t, null, phoneOf("android", shell));
+      const frame = all.nativeFrame(all.nativeTransport(), CODE, 8_000, 5_000);
+      await frame.up();
+      await assert.rejects(frame.ask({ n: 1, t: "open", as: "site", text: "<p>", side: 0 }, "opened"), (e) => e.constructor === all[name], name);
+    });
+  }
+});
+
+test("a phone's view that went is asked for anew, and one that was stopped is a slow file's", async (t) => {
+  for (const kind of ["ios", "android"]) {
+    await t.test(kind, async (t) => {
+      let word;
+      const shell = shellOf({ open: onceUp(({ text }) => (word ? Promise.reject(word) : { sessionId: "s1", drawn: true, title: text, blurb: "" })) });
+      const { offstage, Unread, Slow } = await page(t, null, phoneOf(kind, shell));
+      const open = (text) => offstage(live(), (s) => s.open("site", text));
+      assert.equal((await open("One")).title, "One");
+      word = "gone";
+      await assert.rejects(open("Two"), (e) => e instanceof Unread && !(e instanceof Slow));
+      word = undefined;
+      assert.equal((await open("Two")).title, "Two");
+      word = "timeout";
+      await assert.rejects(open("Three"), Slow);
+      word = undefined;
+      assert.equal((await open("Four")).title, "Four");
+    });
+  }
+});
+
+test("a phone's app from before it is asked once, and the app's own frame from then on", async (t) => {
+  let asked = 0;
+  const old = new Proxy({}, {
+    get: (_, name) => async () => {
+      asked++;
+      throw refusal(`"PillNative.${String(name)}()" is not implemented on ios`, "UNIMPLEMENTED");
+    },
+  });
+  const { offstage } = await page(t, null, { getPlatform: () => "ios", registerPlugin: () => old });
+  await assert.rejects(offstage(live(), async () => 1), /asked for an iframe/);
+  const then = asked;
+  await assert.rejects(offstage(live(), async () => 1), /asked for an iframe/);
+  assert.equal(asked, then);
+});
+
+test("Capacitor in a browser, or a phone with half of it, is no such view", async (t) => {
+  const { nativeTransport } = await page(t, null);
+  const fn = async () => ({});
+  const whole = { offstageOpen: fn, offstagePaint: fn, offstageClose: fn };
+  const of = (kind, plugin) => nativeTransport({ Capacitor: { getPlatform: () => kind, registerPlugin: () => plugin } });
+  assert.ok(of("ios", whole) && of("android", whole));
+  assert.equal(of("web", whole), null);
+  for (const key of Object.keys(whole)) assert.equal(of("ios", { ...whole, [key]: undefined }), null, key);
+  assert.equal(of("ios", null), null);
+  // As the shell itself puts its plugin on the page: with it, and in an app from before it, without.
+  const put = (plugin) => nativeTransport({ Capacitor: { getPlatform: () => "android", Plugins: { PillNative: plugin } } });
+  assert.ok(put({ addListener: fn, secureGet: fn, ...whole }));
+  assert.equal(put({ addListener: fn, secureGet: fn }), null);
+  assert.equal(nativeTransport({ Capacitor: { getPlatform: () => { throw new Error("no"); } } }), null);
 });
