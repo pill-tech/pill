@@ -909,6 +909,14 @@ pub struct BridgePlan {
     pub unjoined: Option<UnjoinedBridge>,
     /// `unjoined`, and [`UnjoinedBridge::Beside`].
     pub unjoined_beside: bool,
+    /// The primary base is joined to a boundary commit the receiver held,
+    /// but to none its HEAD reaches: a side root's way was taken, and once
+    /// the bridge is installed `git merge-base HEAD <base>` finds nothing,
+    /// though the two share history on origin. Where the base lies from what
+    /// it was bridged to, [`UnjoinedBridge::Beside`] or
+    /// [`UnjoinedBridge::Drifted`]. Never said of a HEAD the cache does not
+    /// know (a local commit never pushed), nor with `unjoined`.
+    pub unjoined_head: Option<UnjoinedBridge>,
 }
 
 /// A bridge to install on the receiver before its bundle.
@@ -5221,8 +5229,9 @@ impl Git {
     /// base far under, over or beside it), less a slot kept for each later
     /// target not yet held, comes alone instead, as a new shallow root; of
     /// a primary base the receiver's history is then not joined to, the plan
-    /// says so ([`BridgePlan::unjoined`]). Refused past `max_commits` (all
-    /// targets together) or `max_bytes`.
+    /// says so ([`BridgePlan::unjoined`]), as it does of one joined to a side
+    /// root and not to HEAD ([`BridgePlan::unjoined_head`]). Refused past
+    /// `max_commits` (all targets together) or `max_bytes`.
     #[allow(clippy::too_many_arguments)]
     pub fn build_bridge_for(&self, cache: &Path, targets: &[String], primary_base: Option<&str>, receiver: &BaseCheck, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
         self.build_bridge_for_with_limits(cache, targets, primary_base, receiver, BridgeLimits::single(max_commits, max_bytes), out, Path::new(""))
@@ -5287,6 +5296,8 @@ impl Git {
         let mut ancestor = false;
         // Where the primary base lies, when it came alone for its distance.
         let mut primary_alone: Option<UnjoinedBridge> = None;
+        // And where it lies, alone or not.
+        let mut primary_lies: Option<UnjoinedBridge> = None;
         // The primary base first: it has the budget's first claim, and the
         // prerequisites beside it give way before it does.
         let is_primary = |t: &str| primary_base == Some(t);
@@ -5307,6 +5318,9 @@ impl Git {
             } else {
                 (None, self.rev_list(cache, &one_commit(t))?)
             };
+            if is_primary(t) {
+                primary_lies = lies;
+            }
             // A slot kept for each target after this one that neither the
             // bridge nor this target's commits hold yet: what it needs at
             // the least (itself, alone).
@@ -5363,12 +5377,24 @@ impl Git {
         // once this is installed: asked of the history as git will read it,
         // since a prerequisite under the base may have come alone too (the
         // base then no root itself, and still joined to nothing).
+        let cut: HashSet<&str> = new_roots.iter().map(String::as_str).chain(held_set.iter().copied().filter(|r| !drop_roots.iter().any(|d| d == r))).collect();
         let unjoined = primary_alone.filter(|_| {
             primary_base.is_some_and(|base| {
-                let cut: HashSet<&str> = new_roots.iter().map(String::as_str).chain(held_set.iter().copied().filter(|r| !drop_roots.iter().any(|d| d == r))).collect();
                 let theirs = reachable(&merged, &cut, held_set.iter().copied().chain(outside.iter().filter(|p| view.is_held(p)).map(String::as_str)));
                 reachable(&merged, &cut, [base]).is_disjoint(&theirs)
             })
+        });
+        // Joined to something it holds, but maybe to a side root alone.
+        let unjoined_head = primary_lies.filter(|lies| unjoined.is_none() && *lies != UnjoinedBridge::Behind).filter(|_| {
+            let (Some(base), Some(head)) = (primary_base, head) else { return false };
+            // What HEAD reaches as the receiver reads it, never by the
+            // cache's whole history: a side root may lie under HEAD there
+            // and be cut off from it here. In doubt, nothing is said.
+            let Some(on_head) = view.reached_from(head) else { return false };
+            let theirs = reachable(&merged, &cut, on_head.iter().map(String::as_str));
+            // With no history in common on origin either, nothing could join
+            // them: not the bridge's doing.
+            reachable(&merged, &cut, [base]).is_disjoint(&theirs) && self.merge_bases(cache, &[base, head], false).is_ok_and(|bases| !bases.is_empty())
         });
         // Every object of the set's commits, but those the receiver holds
         // already: its boundary commits and its anchors, and their whole trees.
@@ -5379,7 +5405,7 @@ impl Git {
         let owned = self.objects_of(cache, &held.iter().chain(&view.anchors).cloned().collect::<Vec<_>>())?;
         let wanted: String = listed.text().lines().filter(|line| line.split_whitespace().next().is_some_and(|oid| !owned.contains(oid))).map(|line| format!("{line}\n")).collect();
         let packs = self.pack_bridge(cache, &[], false, &wanted, || self.objects_disk(cache, &wanted), limits, out, packs_dir)?;
-        Ok(BridgePlan { unjoined, unjoined_beside: unjoined == Some(UnjoinedBridge::Beside), ..BridgePlan::of(packs, new_roots, drop_roots, merged.len(), ancestor) })
+        Ok(BridgePlan { unjoined, unjoined_beside: unjoined == Some(UnjoinedBridge::Beside), unjoined_head, ..BridgePlan::of(packs, new_roots, drop_roots, merged.len(), ancestor) })
     }
 
     /// For a target `t` in line with the boundary of a shallow receiver
@@ -6327,7 +6353,7 @@ impl BridgePlan {
     fn of(packs: Vec<BridgePack>, new_shallow_roots: Vec<String>, drop_shallow_roots: Vec<String>, commits: usize, ancestor: bool) -> BridgePlan {
         let bytes = packs.iter().map(|pack| pack.bytes).sum();
         let sha256 = packs.first().map(|pack| pack.sha256.clone()).unwrap_or_default();
-        BridgePlan { packs, new_shallow_roots, drop_shallow_roots, commits, bytes, sha256, ancestor, unjoined: None, unjoined_beside: false }
+        BridgePlan { packs, new_shallow_roots, drop_shallow_roots, commits, bytes, sha256, ancestor, unjoined: None, unjoined_beside: false, unjoined_head: None }
     }
 }
 
@@ -6385,6 +6411,8 @@ struct ReceiverView<'a> {
     cache: &'a Path,
     owned: HashSet<String>,
     anchors: Vec<String>,
+    /// It named as many boundary commits as it may: there may be more.
+    boundary_capped: bool,
     shallow: Option<PathBuf>,
     /// Removes `shallow` when dropped.
     _removed: LockFile,
@@ -6402,7 +6430,8 @@ impl<'a> ReceiverView<'a> {
             write_private(&path, text.as_bytes(), 0o600)?;
             Some(path)
         };
-        let whole = !owned_roots.is_empty() && owned_roots.len() == held.len() && receiver.shallow_roots.len() < GIT_HANDOFF_SHALLOW_ROOTS_MOST;
+        let boundary_capped = receiver.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
+        let whole = !owned_roots.is_empty() && owned_roots.len() == held.len() && !boundary_capped;
         let mut anchors: Vec<String> = Vec::new();
         if whole {
             let based = base.filter(|_| receiver.has_base);
@@ -6412,7 +6441,7 @@ impl<'a> ReceiverView<'a> {
                 }
             }
         }
-        Ok(ReceiverView { git, cache, owned: owned_roots.iter().cloned().collect(), anchors, _removed: LockFile(shallow.clone()), shallow, held: Default::default() })
+        Ok(ReceiverView { git, cache, owned: owned_roots.iter().cloned().collect(), anchors, boundary_capped, _removed: LockFile(shallow.clone()), shallow, held: Default::default() })
     }
 
     /// One of its boundary commits.
@@ -6486,6 +6515,17 @@ impl<'a> ReceiverView<'a> {
         for sha in asked {
             held.insert(sha.clone(), !listed.contains(sha.as_str()));
         }
+    }
+
+    /// Every commit `head` reaches without passing its boundary, `head` too.
+    /// None when git cannot say, or when it named as many boundary commits
+    /// as it may: one left out would not stop the walk.
+    fn reached_from(&self, head: &str) -> Option<Vec<String>> {
+        if self.boundary_capped {
+            return None;
+        }
+        let listed = self.rev_list(&["rev-list"], format!("{head}\n")).ok()?;
+        Some(listed.into_iter().map(|(c, _)| c).collect())
     }
 
     /// Every commit below `seed` it lacks, with its parents, newest first,

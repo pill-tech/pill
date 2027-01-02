@@ -8978,6 +8978,72 @@ async fn a_base_too_far_beside_from_a_stale_cache_says_both_and_not_joined_once(
     assert_eq!(sh(&unknown, &["rev-parse", "refs/pill/handoffs/feat/far"]), w.f);
 }
 
+/// A sandbox on `dev` that also holds a side root on `main`'s line: what it
+/// fetches is joined to that root and not to its HEAD, and both tools say so
+/// and what joins them, with no claim that nothing is joined. Where HEAD's
+/// way is taken, nothing is said.
+#[tokio::test]
+async fn a_base_joined_only_to_a_side_root_is_said_not_joined_to_head() {
+    const SIDE: &str = "and the bridge joined it only to a side shallow root, not to HEAD";
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    let b2 = sh(&w.dev, &["rev-parse", "main~1"]);
+    let side = w.push("side", &b2, &["S1"]).pop().unwrap();
+    let on_both = |name: &str| {
+        let repo = w.on_dev(name);
+        sh(&repo, &["fetch", "-q", "--depth=1", "origin", "side:refs/remotes/origin/side"]);
+        let mut roots = vec![w.d3.clone(), side.clone()];
+        roots.sort();
+        assert_eq!(shallow_lines(&repo), roots);
+        repo
+    };
+    let (from, to) = (&w.b3[..12], &w.f[..12]);
+
+    // B3, S1 and B2; seven to HEAD.
+    bridge_at_most(&w.url, 3);
+    let repo = on_both("handed");
+    let got = w.fetch(&repo, &origin, false, json!({ "branch": "feat/far" })).await.unwrap();
+    assert_eq!(got["bridged_commits"].as_u64(), Some(3), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", &side, &w.f]), b2);
+    assert!(!joined(&repo, "HEAD", &w.f));
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert!(warning.starts_with(&format!("the handoff's base {from} is on a branch beside this checkout's history, {SIDE}; `git diff {from}..{to}` works")), "{warning}");
+    assert!(warning.contains("run git_fetch with unshallow: true first") && warning.contains(&format!("`git rebase --onto HEAD {from} refs/pill/handoffs/feat/far`")), "{warning}");
+    assert!(!warning.contains("not joined") && !warning.contains("more than") && !warning.contains("reachable"), "{warning}");
+    let whole = w.fetch(&repo, &origin, true, json!({ "branch": "main", "unshallow": true })).await.unwrap();
+    assert_eq!((whole["unshallowed"].as_bool(), whole.get("warning")), (Some(true), None), "{whole}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &w.f]), w.b0);
+
+    // `git_fetch` of B3: its first parent B2 is under S1.
+    let repo = on_both("fetched");
+    let got = w.fetch(&repo, &origin, true, json!({ "branch": "main" })).await.unwrap();
+    assert_eq!(got["bridged_commits"].as_u64(), Some(2), "{got}");
+    assert!(joined(&repo, "origin/side", "origin/main") && !joined(&repo, "HEAD", "origin/main"));
+    let warning = got["warning"].as_str().unwrap_or_else(|| panic!("said: {got}"));
+    assert_eq!(warning, format!("`refs/heads/main` ({from})'s first parent {} {OLDER}, {SIDE}; if `git merge-base HEAD` with it is needed, run git_fetch with unshallow: true", &b2[..12]));
+
+    // HEAD's way fits: taken before the side root's.
+    bridge_at_most(&w.url, 7);
+    let repo = on_both("near");
+    let got = w.fetch(&repo, &origin, false, json!({ "branch": "feat/far" })).await.unwrap();
+    assert_eq!((got["bridged_commits"].as_u64(), got.get("warning")), (Some(7), None), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &w.f]), w.b0);
+
+    // From the cache while origin is away, with a boundary commit it never
+    // held too: said once, and that origin must be back first.
+    bridge_at_most(&w.url, 3);
+    let repo = on_both("stale");
+    hub_git().sync_cache(&w.store.cache_path(w.project.as_str(), &w.url), &Remote { url: w.url.clone(), auth: None, allow_local: true }).unwrap();
+    w.push("later", "dev", &["L"]);
+    sh(&repo, &["fetch", "-q", "--depth=1", "origin", "later:refs/remotes/origin/later"]);
+    assert_eq!(shallow_lines(&repo).len(), 3);
+    std::fs::rename(&w.bare, w.tmp.0.join("away.git")).unwrap();
+    let got = w.fetch(&repo, &WarmOrigin::cli_offline(&w.url), false, json!({ "branch": "feat/far" })).await.unwrap();
+    let warning = got["warning"].as_str().unwrap_or_default();
+    assert!(warning.starts_with("origin could not be reached (") && warning.contains(SIDE) && warning.contains("once origin is reachable, run git_fetch with unshallow: true first"), "{warning}");
+    assert_eq!((warning.matches("not joined").count(), warning.matches("git rebase --onto").count()), (0, 1), "{warning}");
+}
+
 /// What a fetch whose base came alone warns, checked for what every such
 /// warning says: never of origin being away.
 fn said_unjoined(got: &Value, lies: &str, most: usize) -> String {

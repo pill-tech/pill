@@ -1725,7 +1725,7 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
     let plan = plan.unwrap();
     assert!(got.bridged && plan.unjoined_beside && !plan.ancestor, "{plan:?}");
     assert_eq!((plan.commits, plan.new_shallow_roots.as_slice()), (1, std::slice::from_ref(&c3)), "{plan:?}");
-    assert!(plan.drop_shallow_roots.is_empty(), "{plan:?}");
+    assert!(plan.drop_shallow_roots.is_empty() && plan.unjoined_head.is_none(), "said once, of all it holds: {plan:?}");
     assert_eq!(shallow_of(&r), sorted(vec![b3.clone(), s1.clone(), c3.clone()]));
     assert_eq!(sh(&r, &["rev-parse", "refs/pill/handoffs/feat/u"]), info.commit);
     assert_eq!(sh(&r, &["diff", "--name-only", &format!("{c3}..{}", info.commit)]), "u.txt");
@@ -1738,7 +1738,7 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
         let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, most).unwrap();
         let plan = plan.unwrap();
         assert!(got.bridged && !plan.ancestor && !plan.unjoined_beside, "{most}: {plan:?}");
-        assert_eq!(plan.commits, 7, "{most}: C1-C3, B1-B3 and B0: {plan:?}");
+        assert_eq!((plan.commits, plan.unjoined_head), (7, None), "{most}: C1-C3, B1-B3 and B0: {plan:?}");
         assert_eq!((plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice()), (std::slice::from_ref(&d.b0), std::slice::from_ref(&b3)), "{most}: {plan:?}");
         assert_eq!(shallow_of(&r), sorted(vec![d.b0.clone(), s1.clone()]), "{most}: S1 untouched");
         assert_eq!(sh(&r, &["merge-base", &c3, &b3]), d.b0);
@@ -1747,13 +1747,15 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
     }
 
     // The base, HEAD's way past the most but S1's within it: bridged down
-    // to C2 through S1, which leaves the boundary; B3 is left as it was.
+    // to C2 through S1, which leaves the boundary; B3 is left as it was,
+    // and the plan says HEAD is not joined.
     for (name, most) in [("r-5", 5), ("r-3", 3)] {
         let r = receiver(name);
         let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &info, &bundle, most).unwrap();
         let plan = plan.unwrap();
         assert!(got.bridged && !plan.ancestor && !plan.unjoined_beside, "{most}: {plan:?}");
-        assert_eq!(plan.commits, 3, "{most}: C3, S1 and C2: {plan:?}");
+        assert_eq!((plan.commits, plan.unjoined, plan.unjoined_head), (3, None, Some(UnjoinedBridge::Beside)), "{most}: C3, S1 and C2: {plan:?}");
+        assert!(!sh_ok(&r, &["merge-base", "HEAD", &c3]) && !sh_ok(&r, &["merge-base", "HEAD", &info.commit]), "{most}");
         assert_eq!((plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice()), (std::slice::from_ref(&c2), std::slice::from_ref(&s1)), "{most}: {plan:?}");
         assert_eq!(shallow_of(&r), sorted(vec![b3.clone(), c2.clone()]), "{most}: B3 untouched");
         assert_eq!(sh(&r, &["merge-base", &c3, &s1]), c2);
@@ -1799,7 +1801,8 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
     assert!(fsck_full(&u));
     assert!(git.has_connected_commit(&u, &c3) && git.has_connected_commit(&u, &lone));
     assert_eq!(sh(&u, &["merge-base", &c3, &s1]), c2);
-    assert!(!plan.unjoined_beside, "{plan:?}");
+    assert!(!sh_ok(&u, &["merge-base", "HEAD", &c3]));
+    assert_eq!((plan.unjoined, plan.unjoined_head), (None, Some(UnjoinedBridge::Beside)), "{plan:?}");
 
     // The same with no side root to go through: HEAD's way (seven) fits
     // seven only by leaving the later target no room, so C3 comes alone and
@@ -1894,6 +1897,8 @@ fn a_sandbox_on_dev_fetches_handoffs_on_a_far_main_and_the_next_go_through_its_s
     let plan = plan.unwrap();
     assert!(got.bridged && !plan.unjoined_beside, "{plan:?}");
     assert_eq!((plan.commits, plan.new_shallow_roots.as_slice(), plan.drop_shallow_roots.as_slice()), (3, std::slice::from_ref(&b2), std::slice::from_ref(&b3)), "{plan:?}");
+    assert_eq!(plan.unjoined_head, Some(UnjoinedBridge::Beside), "{plan:?}");
+    assert!(!sh_ok(&r, &["merge-base", "HEAD", &three.commit]));
     assert_eq!(shallow_of(&r), sorted(vec![dev_tip.clone(), b2.clone()]));
     assert_eq!(sh(&r, &["merge-base", &two.commit, &three.commit]), b2);
     reads(&three);
@@ -1974,7 +1979,7 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
 
         let (got, plan) = fetch_within(&git, &tmp, &cache, &d.bare, &r, &on_dev, &dev_bundle, most).unwrap();
         let plan = plan.unwrap();
-        assert!(got.bridged && plan.ancestor && !plan.unjoined_beside, "{most}: {plan:?}");
+        assert!(got.bridged && plan.ancestor && !plan.unjoined_beside && plan.unjoined_head.is_none(), "{most}: {plan:?}");
         assert_eq!((plan.commits, plan.new_shallow_roots.as_slice()), (commits, std::slice::from_ref(&d.b0)), "{most}: {plan:?}");
         assert_eq!(sorted(plan.drop_shallow_roots), sorted(dropped), "{most}");
         assert_eq!(shallow_of(&r), sorted(left), "{most}");
@@ -1996,12 +2001,23 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
     for roots in [[&b3, &c3], [&c3, &b3]] {
         for head in [&b3, &c3] {
             let got = plan(roots, head, base, primary, 6).unwrap();
-            assert_eq!((got.commits, got.drop_shallow_roots.as_slice()), (4, std::slice::from_ref(head)), "{got:?}");
+            assert_eq!((got.commits, got.drop_shallow_roots.as_slice(), got.unjoined_head), (4, std::slice::from_ref(head), None), "{got:?}");
         }
     }
     // HEAD's own past the most, a nearer root (C1) within it.
     let got = plan([&c3, &c1], &c3, base, primary, 3).unwrap();
     assert_eq!((got.commits, got.new_shallow_roots.as_slice(), got.drop_shallow_roots.as_slice()), (2, base, std::slice::from_ref(&c1)), "{got:?}");
+    // C1 lies under HEAD on origin, but HEAD is cut off at C3 here.
+    assert_eq!((got.unjoined, got.unjoined_head), (None, Some(UnjoinedBridge::Drifted)), "{got:?}");
+    // The same of a base beside both, whatever the most.
+    let got = plan([&c3, &c1], &c3, std::slice::from_ref(&b3), Some(&b3), BRIDGE_COMMITS_MOST).unwrap();
+    assert_eq!((got.commits, got.drop_shallow_roots.as_slice(), got.unjoined_head), (5, std::slice::from_ref(&c1), Some(UnjoinedBridge::Beside)), "{got:?}");
+    // A HEAD the cache never had, one that shares no history with the base
+    // on origin, and a base that is only a prerequisite: nothing said.
+    for (roots, head, primary) in [([&c3, &c1], &"1".repeat(40), primary), ([&lone, &c1], &lone, primary), ([&c3, &c1], &c3, None)] {
+        let got = plan(roots, head, base, primary, 3).unwrap();
+        assert_eq!((got.commits, got.unjoined, got.unjoined_head), (2, None, None), "{got:?}");
+    }
     // Both fit seven, but leave a later target no room: one root does.
     let got = plan([&b3, &c3], &c3, &[d.b0.clone(), lone.clone()], primary, 7).unwrap();
     assert_eq!((got.commits, got.drop_shallow_roots.as_slice()), (5, std::slice::from_ref(&c3)), "{got:?}");
