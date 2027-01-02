@@ -3978,6 +3978,9 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             if node.shared.vm.stop_for_good(key).await? {
                 tracing::info!(thread = %row.thread, "the thread runs on its machine now: its VM was stopped");
             }
+            // One that was stopped may have left a process that writes where the turn would
+            // work: kept in until that has ended, so the next turn asks again.
+            node.shared.vm.ended_before_out(key).await.map_err(|why| anyhow::anyhow!("the turn is to run on this machine, and {why}"))?;
             node.shared.vm.let_out(key).map_err(|err| anyhow::anyhow!("that the thread runs on its machine could not be kept: {err}"))?;
         }
     }
@@ -6121,23 +6124,20 @@ async fn remove_own_worktree(node: &Node, thread: &ThreadId) -> bool {
 /// Under its worktree lock (its caller's).
 async fn remove_walled_worktree(node: &Node, thread: &ThreadId, tree: &std::path::Path) -> bool {
     let data = &node.shared.config.data;
-    let why = match crate::retention::others_work_in(node.store(), data, thread) {
-        Err(err) => Some(format!("the other threads could not be read ({err})")),
-        Ok(true) => Some("another thread works in its folder".to_owned()),
-        Ok(false) if crate::retention::real_dir(data, &format!("threads/{thread}")).is_none() => Some("its folder is not the node's own".to_owned()),
-        Ok(false) if crate::checkpoints::a_vm_writes_in_other(node, tree, thread).await => Some("an Isolated VM writes in it, or may".to_owned()),
-        Ok(false) => {
-            let (vm, key) = (&node.shared.vm, thread.as_str());
-            let there = || vm.id_for(key).map(|_| "its own Isolated VM is there still".to_owned());
-            match there() {
-                // One that was stopped is its no more, though what ran in it may not have ended.
-                None => match vm.earlier_ended(key).await {
-                    Err(err) => Some(format!("what ran in an Isolated VM of its own may run still ({err})")),
-                    // (Last, for what came meanwhile.)
-                    Ok(()) => there(),
-                },
-                why => why,
-            }
+    let (vm, key) = (&node.shared.vm, thread.as_str());
+    // First, for it may wait a while: whatever comes meanwhile is seen by the rest, and what
+    // waits for nothing is asked last. (A VM of its own that was stopped is its no more,
+    // though what ran in it may not have ended.)
+    let why = if let Err(err) = vm.earlier_ended(key).await {
+        Some(format!("what ran in an Isolated VM of its own may run still ({err})"))
+    } else if crate::checkpoints::a_vm_writes_in_other(node, tree, thread).await {
+        Some("an Isolated VM writes in it, or may".to_owned())
+    } else {
+        match crate::retention::others_work_in(node.store(), data, thread) {
+            Err(err) => Some(format!("the other threads could not be read ({err})")),
+            Ok(true) => Some("another thread works in its folder".to_owned()),
+            Ok(false) if crate::retention::real_dir(data, &format!("threads/{thread}")).is_none() => Some("its folder is not the node's own".to_owned()),
+            Ok(false) => vm.id_for(key).map(|_| "its own Isolated VM is there still".to_owned()),
         }
     };
     if let Some(why) = why {
@@ -9146,6 +9146,54 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// An isolated thread's turn on the machine does not start while a process of the VM it had,
+    /// stopped for it, has not ended: that writes where the turn would work. The thread is kept
+    /// in until then, and its next turn asks again. One that never had a VM is not held back.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_turn_starts_on_the_machine_while_the_threads_stopped_vm_may_run_still() {
+        let Some(python) = crate::vm::linux::tests::python() else {
+            eprintln!("SKIPPED: python3 is not here");
+            return;
+        };
+        let place = crate::node::test_node::Place::new("out-runs-still");
+        let store = Store::open(&place.data().join("node.sqlite3")).unwrap();
+        let [row, beside] = ["was-in", "beside"].map(|name| place.thread(&store, name, None));
+        drop(store);
+        place.vm_left_for(&row.thread, "vm-1");
+        let node = place.node().await;
+        for row in [&row, &beside] {
+            crate::node::test_node::chat_in_engine(&node, &row.chat, &place.work()).await;
+        }
+        let (vm, key) = (&node.shared.vm, row.thread.as_str());
+        assert_eq!(vm.id_for(key).as_deref(), Some("vm-1"), "the premise");
+        let dir = crate::vm::image::instances_dir(&place.data()).join("vm-1");
+        let mut vmm = crate::vm::linux::tests::one_that_is_ending(&python, &dir);
+        std::fs::write(dir.join(crate::vm::linux::VMM_PID), format!("{}\n", vmm.id())).unwrap();
+
+        // The one that stops it, and the next, which finds it stopped.
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let refused = start(&node, machine_turn(&row), None).await.map(drop);
+            held.push((refused, vm.id_for(key), vm.is_kept_in(key), node.engine.has_process(&row.chat)));
+        }
+        let other = start(&node, machine_turn(&beside), None).await.map(drop);
+        let runs = vmm.try_wait().unwrap().is_none();
+        let _ = vmm.kill();
+        let _ = vmm.wait();
+        assert!(runs, "the premise");
+        for (refused, bound, kept_in, up) in held {
+            let refused = refused.expect_err("its turn began while a process of its VM may write where it works");
+            assert!(refused.to_string().starts_with("the turn is to run on this machine, and ") && refused.to_string().contains("has not ended yet"), "{refused:#}");
+            assert!(bound.is_none() && kept_in && !up);
+        }
+        other.unwrap();
+
+        start(&node, machine_turn(&row), None).await.unwrap();
+        assert!(!vm.is_kept_in(key), "it was not let out");
+        node.engine.shutdown().await;
+    }
+
     /// A process the engine stopped waiting for is still up: the thread is not
     /// taken for one that runs nothing on the machine.
     #[test]
@@ -11275,6 +11323,94 @@ mod tests {
         assert!(tree.symlink_metadata().is_err() && !dir.exists());
         assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
         assert!(crate::vm::isolated_keys_at(&place.data()).unwrap().is_empty(), "it was let out");
+        node.engine.shutdown().await;
+    }
+
+    /// A thread let out while a process of the VM it had has not ended (as an older node did)
+    /// is in a VM no more, but that process may write in its worktree: removed, it leaves that
+    /// to the sweep, and no git runs there. Once it has ended the worktree goes.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_let_out_of_a_vm_that_may_run_still_leaves_its_worktree_as_it_is_removed() {
+        let Some(python) = crate::vm::linux::tests::python().filter(|_| git_in(&std::env::temp_dir(), &["--version"]).0) else {
+            eprintln!("SKIPPED: git or python3 is not here");
+            return;
+        };
+        let place = crate::node::test_node::Place::new("let-out-runs-still");
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let (row, tree) = at.thread(&repo, "").await;
+        std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+        place.vm_left_for(&row.thread, "vm-1");
+        let node = place.node().await;
+        let vm = &node.shared.vm;
+        let dir = crate::vm::image::instances_dir(&place.data()).join("vm-1");
+        let mut vmm = crate::vm::linux::tests::one_that_is_ending(&python, &dir);
+        std::fs::write(dir.join(crate::vm::linux::VMM_PID), format!("{}\n", vmm.id())).unwrap();
+        let sweep = async || {
+            let host = crate::retention::NodeHost(node.clone());
+            tokio::task::spawn_blocking(move || crate::retention::sweep(&host, &crate::retention::Config::default(), std::time::SystemTime::now()).worktrees).await.unwrap()
+        };
+        let stopped = vm.stop_for_good(row.thread.as_str()).await.unwrap();
+        vm.let_out(row.thread.as_str()).unwrap();
+        let out = !vm.is_kept_in(row.thread.as_str()) && vm.id_for(row.thread.as_str()).is_none();
+
+        archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: true }).await.unwrap();
+        let stayed = tree.join("page.ts").is_file();
+        let deferred = node.store().deferred_worktree_removals().unwrap();
+        let runs = vmm.try_wait().unwrap().is_none();
+        let _ = vmm.kill();
+        let _ = vmm.wait();
+        assert!(stopped && out && runs, "the premise");
+        assert!(stayed, "it went while a process of its VM may write in it");
+        assert_eq!(deferred, std::slice::from_ref(&row.thread));
+
+        // (As the node does each minute.)
+        vm.remove_leftovers();
+        assert_eq!(sweep().await, 1);
+        assert!(tree.symlink_metadata().is_err() && !dir.exists());
+        assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// What its stopped VM left is waited for before the rest is looked at: a thread that comes
+    /// to work in the worktree meanwhile keeps it there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_that_comes_as_a_removed_ones_vm_is_waited_for_keeps_the_worktree() {
+        let Some(python) = crate::vm::linux::tests::python().filter(|_| git_in(&std::env::temp_dir(), &["--version"]).0) else {
+            eprintln!("SKIPPED: git or python3 is not here");
+            return;
+        };
+        let place = crate::node::test_node::Place::new("removed-joined");
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let (row, tree) = at.thread(&repo, "").await;
+        place.vm_left_for(&row.thread, "vm-1");
+        let node = place.node().await;
+        let dir = crate::vm::image::instances_dir(&place.data()).join("vm-1");
+        let mut vmm = crate::vm::linux::tests::one_that_is_ending(&python, &dir);
+        std::fs::write(dir.join(crate::vm::linux::VMM_PID), format!("{}\n", vmm.id())).unwrap();
+        let stopped = node.shared.vm.stop_for_good(row.thread.as_str()).await.unwrap();
+
+        let removing = {
+            let (node, thread, tree) = (node.clone(), row.thread.clone(), tree.clone());
+            tokio::spawn(async move { remove_walled_worktree(&node, &thread, &tree).await })
+        };
+        // (Waited for up to two seconds.)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let waited = !removing.is_finished();
+        let other = ThreadRow { thread: node.new_id(), chat: uuid::Uuid::new_v4().to_string(), folder: tree.join("src").to_string_lossy().into_owned(), ..thread_on("claude-code", None, None) };
+        at.store.add_thread(&other).unwrap();
+        let _ = vmm.kill();
+        let _ = vmm.wait();
+        let gone = removing.await.unwrap();
+        assert!(stopped && waited, "the premise");
+        assert!(!gone && tree.join("page.ts").is_file(), "it went from under a thread that works in it");
+
+        at.store.forget_thread(&other.thread).unwrap();
+        assert!(remove_walled_worktree(&node, &row.thread, &tree).await, "with none in it");
+        assert!(tree.symlink_metadata().is_err());
         node.engine.shutdown().await;
     }
 

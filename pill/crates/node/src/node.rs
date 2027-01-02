@@ -2088,12 +2088,16 @@ impl Shared {
     /// Which of `threads` (all of the store's, read at once) run in an Isolated
     /// VM or under a thread that does, or cannot be told to
     /// ([`Shared::isolated_or_under_isolated`], an error taken as isolated):
-    /// what is kept of the VMs is read once for all, and the store not asked. An
-    /// error where which threads are kept in one does not read.
+    /// what is kept of the VMs is read once for all, and the store not asked. So
+    /// does one that was let out while a VM of its is here still, in which
+    /// something may run ([`crate::vm::VmManager::left_keys`]). An error where
+    /// which threads are kept in one, or whose a VM here is, does not read.
     pub(crate) fn isolated_among(&self, threads: &[ThreadLine]) -> std::io::Result<HashSet<ThreadId>> {
         // (In this order: a thread is kept in before it has a VM.)
         let mut direct = crate::vm::isolated_keys_at(&self.config.data)?;
         direct.extend(self.vm.live_keys());
+        // (Last: one that is stopped meanwhile is left before it is no more live.)
+        direct.extend(self.vm.left_keys().ok_or_else(|| std::io::Error::other("whose an Isolated VM that is here still is could not be read"))?);
         Ok(isolated_among_with(threads, &direct))
     }
 
@@ -4976,6 +4980,31 @@ mod tests {
         std::fs::remove_dir_all(&kept).unwrap();
         std::fs::write(&kept, "").unwrap();
         assert!(shared.isolated_among(&lines).is_err());
+    }
+
+    /// So is one that was let out, or was never kept in as far as is known, while a VM of its is
+    /// here still, loaded or not: something may run in it. None is told where whose one is does
+    /// not read.
+    #[test]
+    fn all_threads_at_once_are_told_by_the_vms_left_here_too() {
+        let place = test_node::Place::new("among-left");
+        let shared = place.shared();
+        let [had_vm, beside] = ["had-vm", "beside"].map(|name| place.thread(&shared.store, name, None));
+        let helper = place.thread(&shared.store, "helper", Some(&had_vm));
+        let lines = shared.store.thread_folders_and_parents().unwrap();
+        assert_eq!(shared.isolated_among(&lines).unwrap(), HashSet::new(), "none was ever here");
+        // (After the node opened: it never loaded this one.)
+        place.vm_left_for(&had_vm.thread, "vm-1");
+        shared.vm.let_out(had_vm.thread.as_str()).unwrap();
+        assert!(shared.vm.live_keys().is_empty() && !shared.vm.is_kept_in(had_vm.thread.as_str()), "the premise");
+        assert_eq!(shared.isolated_among(&lines).unwrap(), HashSet::from([had_vm.thread, helper.thread]), "{}", beside.thread);
+
+        #[cfg(target_os = "linux")]
+        if let Some(unread) = crate::vm::linux::tests::unreadable(&crate::vm::image::meta_path(&place.data(), "vm-1")) {
+            assert!(shared.isolated_among(&lines).is_err());
+            drop(unread);
+            assert!(shared.isolated_among(&lines).is_ok());
+        }
     }
 
     /// No run starts where the thread asked for or the one that asks is kept

@@ -1674,7 +1674,7 @@ pub(crate) mod tests {
     /// file's closing: a child another test is starting has a copy of the file until it execs,
     /// and the lease would last as long.
     #[cfg(target_os = "linux")]
-    pub(in crate::vm) struct Unreadable(std::fs::File);
+    pub(crate) struct Unreadable(std::fs::File);
 
     #[cfg(target_os = "linux")]
     impl Drop for Unreadable {
@@ -1689,7 +1689,7 @@ pub(crate) mod tests {
     /// this gives is dropped (or for lease-break-time, 45 s): a disk's error may do the
     /// same. `None` where the file system knows no leases.
     #[cfg(target_os = "linux")]
-    pub(in crate::vm) fn unreadable(path: &Path) -> Option<Unreadable> {
+    pub(crate) fn unreadable(path: &Path) -> Option<Unreadable> {
         use std::os::fd::AsRawFd;
         /// `F_SETSIG` (asm-generic/fcntl.h).
         const SETSIG: libc::c_int = 10;
