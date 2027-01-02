@@ -131,9 +131,12 @@ function movedTo(at: number, was: Listed, now: Listed, ways: readonly Way[]): nu
     while (gone.has(k) && !words?.has(k)) k--;
     const to = fewer ? kept.indexOf(at) : kept[at]!;
     // Words taken in would show. It says what it said and holds the changes it held, so the one before it was deleted
-    // whole, not joined to it: not this way.
+    // whole, not joined to it: not this way. Nor is the other then believed for fitting alone.
     const [i, j] = fewer ? [at, to] : [to, at];
-    if (to >= 0 && gone.has(k) && long.says(i) === short.says(j) && long.holds?.(i) === short.holds?.(j)) continue;
+    if (to >= 0 && gone.has(k) && long.says(i) === short.says(j) && long.holds?.(i) === short.holds?.(j)) {
+      unsure = true;
+      continue;
+    }
     places.add(to < 0 || gone.has(k) ? null : to);
   }
   if (places.size > 1 || places.has(null)) return null;

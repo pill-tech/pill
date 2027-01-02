@@ -103,6 +103,20 @@ describe("an open box goes with its paragraph, or its cell", () => {
       assert.deepEqual(bothWays(lead + one + two + para(said("After")), () => docxOf(`${lead}${two}${para(said("After"))}${section(11906, 16838)}`, Buffer.alloc(0), true), at, at - 1), [{ block: at - 1 }, { block: at }]);
     });
 
+  test("words put in then struck above it, rejected: the box is never on the paragraph below its own", () => {
+    const body = marked("ins", `<w:ins ${by()}>${del("x")}</w:ins>`) + para(said("Cap")) + marked("del", said("Words")) + para(said("After")) + para(said("End"));
+    assert.deepEqual(bothWays(body, reject, 1, 0), [null, null]);
+  });
+
+  // Two changes come as one: a paragraph deleted outright above the box, and the mark of the one below it settled.
+  for (const [its, other] of [["del", "ins"], ["ins", "del"]])
+    test(`one deleted outright above (${its}) and the mark below settled (${other}), in one step: never on the paragraph below its own`, () => {
+      const [fee, own, after] = [para(said("Fee")), para(said("Cap ")), para(said("After"))];
+      const body = fee + marked(its, said("Cap")) + own + marked(other, said("Payment is due")) + after;
+      const left = docxOf(`${fee}${own}${para(said("Payment is due"))}${after}${section(11906, 16838)}`, Buffer.alloc(0), true);
+      assert.deepEqual(bothWays(body, () => left, 2, 1), [null, null]);
+    });
+
   test("an empty struck paragraph's box never goes to one put in after it, another struck one being kept between tables", () => {
     const body = plain + gone() + plain + marked("del", "") + marked("ins", ins("New")) + para(said("After"));
     assert.deepEqual(bothWays(body, accept, 3, 3), [null, null]);
