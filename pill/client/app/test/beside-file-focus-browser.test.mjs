@@ -360,10 +360,10 @@ test("an empty thread drawn with its file already over it, nothing known to have
   }
 });
 
-test("a tablet with a trackpad, a finger still its first pointer: the empty thread's message box never takes the focus on its own, but has it once a file nothing is known to have opened goes, quietly", async (t) => {
+test("a tablet with a trackpad, a finger still its first pointer: the empty thread's message box never takes the focus on its own, but has it once a file nothing is known to have opened goes, quietly", async () => {
   const had = [app, T];
-  // Its pointers are its own Chrome's (`TRACKPAD_FLAGS`), on a hub of its own.
-  app = await openApp({ width: PORTRAIT.width, height: PORTRAIT.height, threads: 1, chrome: TRACKPAD_FLAGS, signal: t.signal });
+  // Its pointers are its own Chrome's (`TRACKPAD_FLAGS`), on a hub of its own. The file's signal, not the test's: `app` is what the next test uses.
+  app = await openApp({ width: PORTRAIT.width, height: PORTRAIT.height, threads: 1, chrome: TRACKPAD_FLAGS, signal: stop.signal });
   try {
     T = (await ownThread(app, "Beside a file, with a trackpad")).id;
     const device = { ...PORTRAIT, touch: false };

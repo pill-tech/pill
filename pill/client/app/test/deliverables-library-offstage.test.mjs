@@ -725,16 +725,16 @@ test("a tab put away settles nothing of where its frames run", async () => {
 const SHELL_PAGE = /const PAGE: &str = r#"([^]*?)"#;/.exec(readFileSync(resolve(HERE, "../../../desktop/src/offstage.rs"), "utf8"))?.[1];
 const TOKEN = "0123456789abcdef0123456789abcdef";
 
-/** A hidden view on `code`: `ask` is answered as the script answers, `said` is all it has said. */
+/** A hidden view on `code`: `ask` is answered as the script answers, `sent` is all it has sent the shell. */
 async function shellView(code) {
   const p = await browser.newPage();
-  const said = [];
+  const sent = [];
   const waiting = new Map();
   let ready;
   const up = new Promise((ok) => (ready = ok));
   await p.exposeFunction("toShell", (text) => {
     const told = JSON.parse(text);
-    said.push(told);
+    sent.push(told);
     if (told.t === "ready") ready();
     waiting.get(told.n)?.(told);
   });
@@ -744,7 +744,7 @@ async function shellView(code) {
   await soon("the view's script", 10_000, up);
   let n = 0;
   const post = (token, asked) => p.evaluate(([t, a]) => window.pillOffstage(t, a), [token, asked]);
-  return { p, said, post, ask: (q) => soon(q.t, 10_000, new Promise((ok, no) => (waiting.set(++n, ok), post(TOKEN, { ...q, n }).catch(no)))) };
+  return { p, sent, post, ask: (q) => soon(q.t, 10_000, new Promise((ok, no) => (waiting.set(++n, ok), post(TOKEN, { ...q, n }).catch(no)))) };
 }
 
 /** The app's page in a shell that has such a view: the desktop app's, or a phone's by its name. `asked`: what it was asked, by name. */
@@ -798,7 +798,7 @@ test("in a shell with a view for it, a file is drawn there and not in a frame, i
   assert.ok(asked.filter((a) => a.name === "paint" && a.across !== 8).length >= 2);
   assert.deepEqual(asked.slice(0, 2).map((a) => [a.name, a.as ?? a.across]), [["open", "drawing"], ["paint", 8]], "it painted before it had a file");
   assert.deepEqual([...new Set(asked.filter((a) => a.name === "open").map((a) => a.as))].sort(), ["drawing", "site"]);
-  assert.ok(view().said.every((m) => m.type === "pill-offstage-native" && m.token === TOKEN));
+  assert.ok(view().sent.every((m) => m.type === "pill-offstage-native" && m.token === TOKEN));
   await view().p.close();
   await p.close();
 });
@@ -823,7 +823,7 @@ test("the script in the shell's page hands over the points it drew, and hears th
   assert.equal(await p.evaluate(() => window.apart()), true);
   const { code } = view();
   const v = await shellView(code);
-  assert.deepEqual(v.said.map((m) => [m.n, m.t]), [[0, "ready"]]);
+  assert.deepEqual(v.sent.map((m) => [m.n, m.t]), [[0, "ready"]]);
   assert.deepEqual(await v.p.evaluate((token) => [typeof window.offstageToken, typeof window.offstageNative, document.scripts.length, document.documentElement.outerHTML.includes(token), String(window.pillOffstage).includes(token)].join(), TOKEN), "undefined,undefined,0,false,false", "the token is nowhere a file could reach");
   // Words and boxes in a <foreignObject> too: a browser that holds such points back would give none.
   const inside = '<div style="position:absolute;left:400px;top:0;width:360px;height:500px;background:rgb(200,40,40)"></div>';
@@ -847,10 +847,10 @@ test("the script in the shell's page hands over the points it drew, and hears th
   const long = `${"a".repeat(219)}\u{1F680} and more`;
   const cut = await v.ask({ t: "open", as: "site", text: `<!doctype html><title>${long}</title><p>${long}</p>`, side: 0 });
   assert.deepEqual([cut.title, cut.blurb], [`${"a".repeat(219)}\uFFFD`, `${"a".repeat(219)}\uFFFD`]);
-  const before = v.said.length;
+  const before = v.sent.length;
   await v.post("another", { t: "open", as: "site", text: page, side: 0, n: 99 });
   assert.equal((await v.ask({ t: "spin", ms: 1 })).t, "failed", "it has no thread to be told of");
-  assert.equal(v.said.length, before + 1, "and who has not its token is not answered");
+  assert.equal(v.sent.length, before + 1, "and who has not its token is not answered");
   assert.equal((await v.ask({ t: "open", as: "drawing", text: "no drawing", side: 760 })).drawn, false);
   assert.equal((await v.ask({ t: "paint", across: 9, down: 9, x: 0, y: 0, w: 9, h: 9 })).t, "failed");
   for (const q of [v.p, view().p, p]) await q.close();
