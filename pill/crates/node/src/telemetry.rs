@@ -856,6 +856,7 @@ impl SystemCollector {
             return None;
         }
         let used = self.system.used_memory().min(total);
+        #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_mut))]
         let mut memory = MemoryTelemetry { used_bytes: used, total_bytes: total, used_pct: pct_of(used, total), ..MemoryTelemetry::default() };
         #[cfg(target_os = "linux")]
         if let Some((_, breakdown)) = std::fs::read_to_string("/proc/meminfo").ok().as_deref().and_then(parse_meminfo) {
