@@ -476,6 +476,41 @@ fn a_setting_asked_on_a_routines_turn_stays_its_own_on_the_members_later_yes() {
     the_runs(&mut w, &gates_set(&yes), &poster, "a setting the member's later yes applied");
 }
 
+/// A pinned page's change with where its words may have come from: held
+/// with the hub's tags, and the run's once the member's later yes applies
+/// it, tags and all.
+#[test]
+fn a_held_page_write_with_retention_sources_stays_the_runs_on_the_members_later_yes() {
+    let (mut w, o) = world("held-write-sources");
+    let tags = vec![RetentionSource { integration_id: "google-workspace".into(), profile_id: None, at: w.now }];
+    let write = |body: &str, expected_version: Option<u32>, retention_sources: Vec<RetentionSource>| {
+        Command::WikiWrite(WikiWrite {
+            project: Some(o.ops.clone()),
+            slug: "plan".into(),
+            title: Some("Plan".into()),
+            summary: Some("The plan".into()),
+            body: body.into(),
+            change_summary: "Figures added".into(),
+            expected_version,
+            retention_sources,
+            ..WikiWrite::default()
+        })
+    };
+    w.ok(w.member(), write("The plan.", None, Vec::new()));
+    w.ok(w.member(), Command::WikiPin(WikiPin { project: Some(o.ops.clone()), slug: "plan".into(), pinned: true, ..Default::default() }));
+    let (shared, poster) = on_a_routines_turn(&mut w, &o.ops);
+    let ask = asks(&mut w, &shared, write("The plan, with figures.", Some(1), tags.clone()));
+    assert_eq!(ask.from_routine.as_ref(), Some(&poster), "the ask keeps the routine");
+    assert_eq!(kept_setting(&w, &ask.id).retention_sources(), vec![&tags], "and the hub's tags");
+    its_turn_ends(&mut w, &shared);
+
+    let yes = w.ok(w.member(), say_yes(&ask));
+    let page = w.store.all::<WikiPage>().unwrap().into_iter().find(|p| p.slug == "plan").unwrap();
+    assert_eq!((page.body.as_str(), &page.retention_sources), ("The plan, with figures.", &tags));
+    let marks = [one(&yes, EventKind::WikiWritten), one(&yes, EventKind::SettingChanged)];
+    the_runs(&mut w, &marks, &poster, "a held page's change the member's later yes applied");
+}
+
 // ------------- 2. a person's ask, the assistant's yes on a routine's turn
 
 #[test]

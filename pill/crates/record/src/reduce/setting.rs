@@ -325,12 +325,11 @@ pub(crate) fn member_approved_job_routine(ctx: &Ctx, id: &str, job: &JobStart) -
 /// The routine whose run a setting the hub finishes on the member's yes is
 /// (`setting-approved:<ask>:<part>`, from `finish_held`, sent again as
 /// him): any but a job, which [`member_approved_job_routine`] settles. Only
-/// for a part that asks for this very setting and was said yes to; the
-/// fields only the hub fills in (`pill_proto::hub_filled`) may differ from
-/// those the ask kept, and nothing else. The routine whose run raised the
-/// ask ([`super::routine::ask_routine_provenance`]), or whose run the yes
-/// was given on ([`super::routine::approval_routine`]), so what it does
-/// stays that run's (invariant 9). None for anything else the member sends.
+/// for a part that asks for this very setting and was said yes to
+/// ([`same_as_kept`]). The routine whose run raised the ask
+/// ([`super::routine::ask_routine_provenance`]), or whose run the yes was
+/// given on ([`super::routine::approval_routine`]), so what it does stays
+/// that run's (invariant 9). None for anything else the member sends.
 pub(crate) fn member_approved_setting_routine(ctx: &Ctx, id: &str, command: &Command) -> R<Option<RoutineId>> {
     let Some((ask, part)) = id.strip_prefix("setting-approved:").and_then(|rest| rest.rsplit_once(':')) else {
         return Ok(None);
@@ -347,9 +346,7 @@ pub(crate) fn member_approved_setting_routine(ctx: &Ctx, id: &str, command: &Com
     let Some(kept) = change(&slot.spec) else {
         return Ok(None);
     };
-    let refilled = || kept.name() == command.name() && !pill_proto::hub_filled(command.name()).is_empty() && matches!((strip_hub_filled(kept), strip_hub_filled(command)), (Some(a), Some(b)) if a == b);
-    let asked = kept == command || refilled();
-    if !asked {
+    if !same_as_kept(kept, command) {
         return Ok(None);
     }
     if let Some(routine) = super::routine::ask_routine_provenance(ctx, &ask)? {
@@ -364,6 +361,15 @@ pub(crate) fn member_approved_setting_routine(ctx: &Ctx, id: &str, command: &Com
     // a key given on a routine's turn keeps the change that run's however
     // the hub finishes it (invariant 9).
     answered_routine(ctx, &ask)
+}
+
+/// Whether `command` is the setting an ask kept: the same as its caller
+/// sent it (`Command::as_sent`, which leaves out the hub's own word, where
+/// its words may have come from too), or but for the fields only the hub
+/// fills in (`pill_proto::hub_filled`). Nothing else may differ.
+fn same_as_kept(kept: &Command, command: &Command) -> bool {
+    let refilled = || kept.name() == command.name() && !pill_proto::hub_filled(command.name()).is_empty() && matches!((strip_hub_filled(kept), strip_hub_filled(command)), (Some(a), Some(b)) if a == b);
+    kept.as_sent() == command.as_sent() || refilled()
 }
 
 /// A command as JSON without what only the hub fills in, so a setting the
@@ -9120,6 +9126,27 @@ mod tests {
         ] {
             assert_eq!(on_one_line(title), shown, "{title:?}");
         }
+    }
+
+    /// A held write is the one its ask kept whatever the hub says since of
+    /// where its words may have come from, though `hub_filled` names no
+    /// field of it; one that differs in anything its caller said is not. No
+    /// command with `retention_sources` is the hub's to finish today
+    /// (`pill_proto::hub_finishes`): the record applies a held `wiki.write`
+    /// itself, so this is checked here and not through an approved ask.
+    #[test]
+    fn a_held_write_is_the_kept_one_whatever_its_retention_sources() {
+        let source = |id: &str, at| pill_proto::RetentionSource { integration_id: id.into(), profile_id: None, at };
+        let write = |body: &str, sources: Vec<pill_proto::RetentionSource>| Command::WikiWrite(WikiWrite { slug: "plan".into(), body: body.into(), expected_version: Some(1), retention_sources: sources, ..WikiWrite::default() });
+        assert!(pill_proto::hub_filled("wiki.write").is_empty());
+        let kept = write("The plan", vec![source("google-workspace", 5)]);
+        for since in [Vec::new(), vec![source("google-workspace", 5)], vec![source("google-workspace", 5), source("another", 9)]] {
+            assert!(same_as_kept(&kept, &write("The plan", since.clone())), "{since:?}");
+            assert!(!same_as_kept(&kept, &write("Another plan", since.clone())), "{since:?}");
+        }
+        let token = |multi, digest: &str| Command::NodeJoinToken(NodeJoinToken { multi, expires: None, max_uses: None, digest: digest.into() });
+        assert!(same_as_kept(&token(false, ""), &token(false, "sha256:07")), "its digest is the hub's");
+        assert!(!same_as_kept(&token(false, ""), &token(true, "sha256:07")));
     }
 
     /// `rule.mark` is asked of the member on every turn that carries no

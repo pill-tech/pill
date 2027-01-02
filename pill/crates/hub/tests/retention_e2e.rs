@@ -314,6 +314,39 @@ async fn a_disconnect_purges_a_tainted_threads_items_asks_and_pages() {
     assert!(hub.transcripts.retention_jobs().iter().all(|job| job.page_blobs.is_empty() && job.kept_files.is_empty()), "nothing left owed");
 }
 
+/// A thread's `item_update` carries the hub's tags, and its item only what
+/// it wrote: the title sent as it was beside a cleared body tags nothing
+/// and is not purged; new words do, and go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tainted_threads_item_update_tags_its_item_only_by_new_words() {
+    async fn item(hub: &pill_hub::Hub, id: &str) -> pill_proto::Item {
+        let items: Vec<pill_proto::Item> = hub.record.read(|store| store.all::<pill_proto::Item>()).await.unwrap();
+        items.into_iter().find(|i| i.id.as_str() == id).unwrap_or_else(|| panic!("no {id}"))
+    }
+    let mut w = world("retention-e2e-item-update").await;
+    let reader = w.thread("Read the drive");
+    let mut filed = |title: &str| {
+        let filed = w.member.done("item.file", json!({ "thread": reader.as_str(), "title": title, "body": "The first draft.", "auto_dispatch": false }));
+        filed["output"]["item"].as_str().unwrap_or_else(|| panic!("{filed}")).to_owned()
+    };
+    let (cleared, written) = (filed("Plover seating plan"), filed("Plover menu"));
+    w.hub.transcripts.taint(&reader, GWS, None, Some("drive_search"), T0);
+
+    call(&w.hub, &reader, 1, "item_update", json!({ "item": cleared, "title": "Plover seating plan", "body": "" })).await.unwrap_or_else(|e| panic!("{e}"));
+    call(&w.hub, &reader, 2, "item_update", json!({ "item": written, "title": "Plover menu", "body": "Zephyrine menu from the drive." })).await.unwrap_or_else(|e| panic!("{e}"));
+    let row = item(&w.hub, &cleared).await;
+    assert!(row.body.is_empty() && row.retention_sources.is_empty(), "no new words: {row:?}");
+    let row = item(&w.hub, &written).await;
+    assert_eq!(row.retention_sources, vec![RetentionSource { integration_id: GWS.into(), profile_id: None, at: T0 }], "the hub's tag: {row:?}");
+
+    let scope = Scope::whole(GWS);
+    let catalog = pill_hub::integrations::Catalog::of([workspace_entry()]);
+    let done = purge(&w.hub.way, &scope, Matcher::for_scope(&workspace_entry(), &scope, &catalog), RetentionSpan::default(), false).await.unwrap();
+    assert!(done.record, "{done}");
+    assert_eq!(item(&w.hub, &cleared).await.title, "Plover seating plan", "a title it left as it was stays");
+    assert_eq!(item(&w.hub, &written).await.body, REDACTED_RECORD_TEXT);
+}
+
 /// A hub stopped after the record let go of a purge's page versions and
 /// asks, before it let go of what it keeps of them: the job kept what it
 /// owed, so it lets go of them when it runs again, though the record has

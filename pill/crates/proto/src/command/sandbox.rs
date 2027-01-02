@@ -1677,8 +1677,9 @@ impl Command {
 
     /// The command as its caller sent it: what the hub fills in before the
     /// record sees it (a token's digest, a plugin's fields and name, what a
-    /// plugin said, where its words may have come from) left out. A command told again is the same command
-    /// whether or not the hub filled it in again.
+    /// plugin said, where its words may have come from) left out. A command
+    /// told again is the same command whether or not the hub filled it in
+    /// again.
     pub fn as_sent(&self) -> std::borrow::Cow<'_, Command> {
         use std::borrow::Cow;
         let mut sent = match self {

@@ -2361,6 +2361,32 @@ fn a_writes_retention_sources_are_taken_out_as_sent() {
     assert!(Command::HubIntegrationGrantsExpire(Default::default()).retention_sources().is_empty(), "one that never says");
 }
 
+/// As an older record hashed a write, its `retention_sources` are still in
+/// and what else the hub fills in is out, each told apart from the other.
+#[test]
+fn a_writes_retention_sources_alone_stay_as_an_older_record_hashed_it() {
+    let tags = vec![crate::RetentionSource { integration_id: "dev.pill.google-workspace".into(), profile_id: None, at: 5 }];
+    let file: crate::assistant::AttachmentMeta =
+        serde_json::from_value(serde_json::json!({ "id": "att_01ARZ3NDEKTSV4RRFFQ69G5F01", "sha256": "00", "size": 1, "mime": "text/plain", "name": "notes.txt", "class": "text", "path": "/uploads/notes.txt" })).unwrap();
+    let withdraw = |kept_files: &[crate::assistant::AttachmentMeta], retention_sources: &[crate::RetentionSource]| {
+        Command::AskWithdraw(AskWithdraw {
+            retention_sources: retention_sources.to_vec(),
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: kept_files.to_vec(),
+            ask: "ask_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(),
+            note: "Not now.".into(),
+        })
+    };
+    let kept = [file];
+    let filled = withdraw(&kept, &tags);
+    assert_eq!(*filled.as_sent(), withdraw(&[], &[]), "both the hub's: out as sent");
+    assert_eq!(filled.as_sent_with_retention_sources(), Some(withdraw(&[], &tags)), "its tags stay, the files the hub kept do not");
+    let untagged = withdraw(&kept, &[]);
+    assert_eq!((untagged.as_sent().into_owned(), untagged.as_sent_with_retention_sources()), (withdraw(&[], &[]), None), "no tags: the same either way");
+}
+
 /// Where the hub pinned a profile's secrets step is its own: taken out as
 /// sent, so a call told again once the profile has moved is still that
 /// call. All the caller said stays.
