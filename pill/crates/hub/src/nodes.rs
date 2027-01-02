@@ -5418,6 +5418,15 @@ impl Inner {
         row.is_ok_and(|row| row.is_none_or(|row| !lives_elsewhere(&row, node)))
     }
 
+    /// Whether a move demoted this copy: a node's pieces are the hub's it
+    /// moved to from then on. None is written or acknowledged here, though
+    /// the nodes' lines stay open until [`Nodes::hub_moved`] closes them: a
+    /// node keeps a piece nobody acknowledged, and sends it to that hub.
+    /// Acknowledged here, it may be let go before that hub ever has it.
+    fn demoted(&self) -> bool {
+        self.record.get().is_some_and(crate::record::Record::is_demoted)
+    }
+
     /// Takes nothing of `frame`, of a thread whose work the record says
     /// `node`, an Agent-Managed server, does not take, or (`unread`) that it
     /// could not be asked of. A piece is acknowledged where it is refused,
@@ -5988,6 +5997,10 @@ impl Inner {
         };
         if let Some(thread) = as_thread {
             let refuses = self.server_refuses(node, thread).await;
+            // Before a refusal, which acknowledges a piece.
+            if matches!(frame, NodeFrame::Entry(_)) && self.demoted() {
+                return None;
+            }
             if !matches!(refuses, Ok(false)) {
                 self.turn_away(node, frame, refuses.is_err());
                 return None;
@@ -6024,6 +6037,12 @@ impl Inner {
                 // write, nor the runner.
                 let room = self.transcripts.room().await;
                 let may_claim = !by_link && self.may_claim(node, &piece.thread).await;
+                // Again, as a move may have demoted this copy while the piece
+                // waited above. Nothing is waited for from here until it is
+                // taken, and what its being taken acknowledges.
+                if self.demoted() {
+                    return None;
+                }
                 let taken = {
                     // Before the piece is taken, and so every thread held;
                     // told as it is, ahead of its write and the runner.
@@ -12588,6 +12607,105 @@ mod silent_cut_tests {
         assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&alone), Some(&1), "its last words are heard");
+        world.end().await;
+    }
+
+    /// Demotes `world`'s hub as a move does, what it does of that by itself
+    /// ended first ([`World::quiet_hub`]): the nodes' lines stay open, as
+    /// they do until [`Nodes::hub_moved`].
+    async fn demote(world: &World) {
+        let start: Command = serde_json::from_value(serde_json::json!({ "name": "workspace.move_hub", "args": { "dest": { "kind": "new", "mode": "standalone" }, "digest": format!("sha256:{}", "ab".repeat(32)) } })).unwrap();
+        world.hub.record.apply(Envelope::new("move", Actor::Member { member: world.owner.clone() }, start)).await.unwrap();
+        let demoted = Command::HubDemoted(pill_proto::command::HubDemoted { to: "a new machine".into(), export_id: "e1".into() });
+        world.hub.record.hub("demoted:e1", demoted).await.unwrap();
+        assert!(world.hub.record.is_demoted());
+    }
+
+    /// `itm_01MBA916F0ZBCHR22M2PMZBAEK`: a piece that comes once a move
+    /// demoted this copy, its node's line not closed yet, is neither written
+    /// nor acknowledged here, so its node keeps it for the hub it moved to:
+    /// the next of a thread, one of a thread held nowhere, one sent again, one
+    /// past a gap, one of a dropped thread, and one a server is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_that_comes_once_this_copy_is_demoted_is_neither_written_nor_acknowledged() {
+        let mut world = World::start("demoted-piece").await;
+        let (_, attached) = project_with_thread(&world, "Shop").await;
+        let server = server_of(&world, &attached).await;
+        world.quiet_hub().await;
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let mut ids = pill_proto::IdGen::new();
+        let (thread, fresh, dropped): (ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
+        let (line, _line_rx) = inner.outbox.line();
+        let acks = line.acks.clone();
+        assert!(inner.outbox.put(&node, 1, line).installed());
+        let (line, _server_rx) = inner.outbox.line();
+        let server_acks = line.acks.clone();
+        assert!(inner.outbox.put(&server, 1, line).installed());
+        inner.note_managed(&server, ManagedMark::AgentManaged(None));
+        let sends = |node: &NodeId, thread: &ThreadId, seq: u64| {
+            let NodeFrame::Entry(piece) = ahead_of(thread) else { unreachable!() };
+            let frame = NodeFrame::Entry(pill_proto::wire::EntryFrame { seq, block: seq, ..piece });
+            let (inner, node) = (inner.clone(), node.clone());
+            async move {
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), frame, false, false).await, None);
+                inner.transcripts.flush().await;
+            }
+        };
+        let comes = |thread: &ThreadId, seq: u64| sends(&node, thread, seq);
+        let acked = || acks.take().into_iter().map(|ack| (ack.thread, ack.seq)).collect::<Vec<_>>();
+        let written = |thread: &ThreadId| inner.transcripts.view(thread).map(|view| view.last_seq);
+
+        // The hub still: what would be acknowledged for good is.
+        comes(&thread, 1).await;
+        assert_eq!((written(&thread), acked()), (Some(1), vec![(thread.clone(), 1)]));
+        comes(&thread, 1).await;
+        assert_eq!(acked(), [(thread.clone(), 1)], "sent again");
+        comes(&dropped, 1).await;
+        inner.transcripts.forget(&dropped);
+        let _ = acked();
+        comes(&dropped, 2).await;
+        assert_eq!(acked(), [(dropped.clone(), 2)], "of a dropped thread");
+        sends(&server, &fresh, 1).await;
+        assert_eq!(server_acks.take().len(), 1, "refused of a server");
+
+        demote(&world).await;
+        for (of, seq) in [(&thread, 2), (&fresh, 1), (&thread, 1), (&thread, 50), (&dropped, 3)] {
+            comes(of, seq).await;
+            assert!(acked().is_empty(), "piece {seq} of {of}");
+        }
+        assert_eq!((written(&thread), written(&fresh)), (Some(1), None), "nothing more is written");
+        sends(&server, &fresh, 2).await;
+        assert!(server_acks.take().is_empty(), "refused of a server");
+
+        assert_eq!((inner.outbox.connection(&node), inner.outbox.connection(&server)), (Some(1), Some(1)), "their lines were open all the while");
+        world.end().await;
+    }
+
+    /// As above, of a piece that came while this copy was the hub still, and
+    /// waited for room to be written as it was demoted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_waiting_for_room_as_this_copy_is_demoted_is_neither_written_nor_acknowledged() {
+        let mut world = World::start("demoted-waiting-piece").await;
+        world.quiet_hub().await;
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let (line, _line_rx) = inner.outbox.line();
+        let acks = line.acks.clone();
+        assert!(inner.outbox.put(&node, 1, line).installed());
+        let NodeFrame::Entry(piece) = ahead_of(&thread) else { unreachable!() };
+        let frame = NodeFrame::Entry(pill_proto::wire::EntryFrame { seq: 1, ..piece });
+
+        let full = inner.transcripts.fill_room();
+        let sent = SentCatalogs::default();
+        let mut taking = Box::pin(inner.take_frame(&node, &sent, Some(1), frame, false, false));
+        assert!(futures_util::poll!(taking.as_mut()).is_pending(), "it waits for room");
+        demote(&world).await;
+        drop(full);
+        assert_eq!(taking.await, None);
+        inner.transcripts.flush().await;
+        assert!(inner.transcripts.view(&thread).is_none(), "never taken");
+        assert!(acks.take().is_empty());
+        assert_eq!(inner.outbox.connection(&node), Some(1), "its line was open all the while");
         world.end().await;
     }
 
