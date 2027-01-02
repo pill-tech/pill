@@ -30,7 +30,7 @@
 //!   harness's own), and a wait's `timeout_ms` running out, are told to the
 //!   record (`hub.delegation`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
 use std::rc::Rc;
@@ -965,12 +965,14 @@ enum Tok {
     Sum(String),
     /// An output redirect to a file: the next word is its target.
     Out,
-    /// Another redirect taking a word (`<`, `2>`, `<<<`): skipped.
+    /// What it is to read instead (`<`, `<<<`): the next word says.
+    In,
+    /// Another redirect taking a word (`2>`): skipped.
     Skip,
     /// The `<<` of a here-document, in the command it feeds.
     Feeds,
-    /// A here-document's body, at the end of its `<<`'s line: after what
-    /// else stands on it.
+    /// The body of the first [`Tok::Feeds`] still without one, at the end of
+    /// its line: after what else stands on it.
     Here(String),
 }
 
@@ -1029,7 +1031,11 @@ impl Lexer {
     }
 
     /// Past the variable here, marked in the word ([`VAR`]) with its name in
-    /// braces; a `${…}` is left to be read on from its brace.
+    /// braces. Within double quotes a `${…}` is left to be read on from its
+    /// brace; outside them it is taken whole, as written, and to the end where
+    /// it never closes: a `>` or a space in it is no redirect and ends no word.
+    /// So a script that is itself one (`bash -c "${y:-echo x > /a.md}"`) names
+    /// nothing: whether the shell runs what is in it turns on `y`.
     fn variable(&mut self, quoted: bool) {
         self.word.push(VAR);
         if quoted {
@@ -1042,11 +1048,15 @@ impl Lexer {
             self.word.extend(&self.chars[self.at..end]);
             self.word.push('}');
             self.at = end;
+        } else if !quoted {
+            let end = closing(&self.chars, self.at - 1, false, &mut self.looked_index).unwrap_or(self.chars.len());
+            self.word.extend(&self.chars[self.at..end]);
+            self.at = end;
         }
     }
 
     fn closing(&mut self, open: usize) -> Option<usize> {
-        closing(&self.chars, open, &mut self.looked_index)
+        closing(&self.chars, open, true, &mut self.looked_index)
     }
 
     /// Past the arithmetic command that opens here (`((…))`), if one does and
@@ -1216,7 +1226,7 @@ impl Lexer {
                     lx.flush();
                     if lx.peek(1) == Some('<') {
                         if lx.peek(2) == Some('<') {
-                            lx.toks.push(Tok::Skip);
+                            lx.toks.push(Tok::In);
                             lx.at += 3;
                         } else {
                             lx.at += 2;
@@ -1228,7 +1238,7 @@ impl Lexer {
                             }
                         }
                     } else {
-                        lx.toks.push(Tok::Skip);
+                        lx.toks.push(Tok::In);
                         lx.at += 1;
                         if lx.peek(0) == Some('&') {
                             lx.at += 1;
@@ -1330,12 +1340,13 @@ impl Lexer {
     }
 }
 
-/// Past what closes the parenthesis at `open`, or the `${…}` in double quotes
-/// that begins there, if anything does: quotes (and a `$(…)` in them, with
-/// quotes of its own), `${…}`, comments and here-documents aside. All of
-/// `chars` where a here-document's end is not known, or cannot come. In one
-/// pass, but for what [`quotes_in_braces`] has `looked` ahead through.
-fn closing(chars: &[char], open: usize, looked: &mut usize) -> Option<usize> {
+/// Past what closes the parenthesis at `open`, or the `${…}` that begins
+/// there (`quoted`: in double quotes), if anything does: quotes (and a `$(…)`
+/// in them, with quotes of its own), `${…}`, comments and here-documents
+/// aside. All of `chars` where a here-document's end is not known, or does not
+/// come. In one pass, but for what [`quotes_in_braces`] has `looked` ahead
+/// through.
+fn closing(chars: &[char], open: usize, quoted: bool, looked: &mut usize) -> Option<usize> {
     #[derive(Clone, Copy, PartialEq)]
     enum In {
         /// Commands, and where in `heredocs` those begin that their next
@@ -1374,7 +1385,8 @@ fn closing(chars: &[char], open: usize, looked: &mut usize) -> Option<usize> {
                 at += 1;
             }
             '$' if next == Some('{') => {
-                within.push(In::Braces { plain: matches!(now, None | Some(In::Quotes | In::Braces { plain: true })) && !quotes_in_braces(chars, at + 2, looked) });
+                let text = now.map_or(quoted, |now| matches!(now, In::Quotes | In::Braces { plain: true }));
+                within.push(In::Braces { plain: text && !quotes_in_braces(chars, at + 2, looked) });
                 at += 1;
             }
             _ if now == Some(In::Quotes) => {}
@@ -1432,12 +1444,8 @@ fn closing(chars: &[char], open: usize, looked: &mut usize) -> Option<usize> {
                 at += 1;
                 let Some(In::Parens { from, .. }) = now else { continue };
                 for (delimiter, strip) in heredocs.drain(from..) {
-                    if delimiter.contains(&'\n') {
-                        // No one line is it: all the rest is the body.
-                        return Some(chars.len());
-                    }
                     loop {
-                        let line = chars.get(at..)?;
+                        let line = &chars[at..];
                         let end = line.iter().position(|&c| c == '\n');
                         let line = &line[..end.unwrap_or(line.len())];
                         let tabs = if strip { line.iter().take_while(|c| **c == '\t').count() } else { 0 };
@@ -1447,7 +1455,10 @@ fn closing(chars: &[char], open: usize, looked: &mut usize) -> Option<usize> {
                             at += tabs + delimiter.len();
                             break;
                         }
-                        at += end? + 1;
+                        // With no line after it, or none that could be it (a
+                        // delimiter of two), all the rest is the body.
+                        let Some(end) = end.filter(|_| !delimiter.contains(&'\n')) else { return Some(chars.len()) };
+                        at += end + 1;
                         if after.is_some_and(<[char]>::is_empty) {
                             break;
                         }
@@ -1524,7 +1535,8 @@ fn quotes_in_braces(chars: &[char], from: usize, looked: &mut usize) -> bool {
 
 /// Past the here-document's `-` and delimiter at `at`, right after its `<<`,
 /// and that added to those `waiting`, with whether its lines' tabs are
-/// stripped; None where [`delimiter`] gives none.
+/// stripped; None where [`delimiter`] gives none, or none stands there, which
+/// no shell reads on from.
 fn here(chars: &[char], at: &mut usize, waiting: &mut Vec<(Vec<char>, bool)>) -> Option<()> {
     let strip = chars.get(*at) == Some(&'-');
     *at += usize::from(strip);
@@ -1536,10 +1548,8 @@ fn here(chars: &[char], at: &mut usize, waiting: &mut Vec<(Vec<char>, bool)>) ->
         };
     }
     let from = *at;
-    let delimiter = delimiter(chars, at)?;
-    if *at > from {
-        waiting.push((delimiter, strip));
-    }
+    let delimiter = delimiter(chars, at).filter(|_| *at > from)?;
+    waiting.push((delimiter, strip));
     Some(())
 }
 
@@ -1624,8 +1634,11 @@ struct Simple {
     here: Vec<String>,
     sums: Vec<String>,
     /// Whether a redirect stands in it, which makes it a command with no
-    /// word too. A here-document's body alone may be an earlier one's.
+    /// word too.
     redirected: bool,
+    /// Whether it reads something else than a here-document or a pipe: the
+    /// last it is told to (`sh <<EOF </dev/null`), but in zsh, which reads all.
+    reads: bool,
     before: Sep,
     after: Sep,
     /// Whether commands that `&&` and `||` may join begin with it: not with
@@ -1646,6 +1659,9 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
     let mut all: Vec<Part> = Vec::new();
     let mut now = Simple { begins: true, ..Simple::default() };
     let mut toks = toks.into_iter().peekable();
+    // Where in `all` each command stands, or will, whose here-document's body
+    // is still to come.
+    let mut fed: VecDeque<usize> = VecDeque::new();
     let end = |all: &mut Vec<Part>, now: &mut Simple, after: Sep| {
         let mut done = std::mem::take(now);
         done.after = after;
@@ -1662,12 +1678,20 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
                     now.outs.push(target);
                 }
             }
-            Tok::Skip => {
+            Tok::In | Tok::Skip => {
                 now.redirected = true;
+                now.reads |= matches!(tok, Tok::In);
                 toks.next_if(|tok| matches!(tok, Tok::Word(_)));
             }
-            Tok::Feeds => now.redirected = true,
-            Tok::Here(body) => now.here.push(body),
+            Tok::Feeds => {
+                now.redirected = true;
+                now.reads = false;
+                fed.push_back(all.len());
+            }
+            Tok::Here(body) => match fed.pop_front().and_then(|at| all.get_mut(at)) {
+                Some(Part::Simple(earlier)) => earlier.here.push(body),
+                _ => now.here.push(body),
+            },
             Tok::Sum(sum) => now.sums.push(sum),
             // A new line right after `&&`, `||` or `|`: what they join goes on.
             Tok::Sep(Sep::Then) if matches!(now.before, Sep::And | Sep::Or | Sep::Pipe) && now.words.is_empty() && now.sums.is_empty() && !now.redirected => {}
@@ -1798,6 +1822,8 @@ struct Frame {
     /// join last in it began with.
     made: usize,
     list: usize,
+    /// What is printed in it ([`Shell::printed`]).
+    printed: Vec<String>,
 }
 
 /// What a function's body sets beside the variables known in it.
@@ -1827,6 +1853,10 @@ struct Shell {
     subshells: usize,
     /// Whether what opens next is a function's body.
     defines: bool,
+    /// The here-documents that what was just read prints, as far as is known:
+    /// a command that does not read one as its script is taken to pass it on
+    /// (`cat <<EOF | sh`), and so is what it stands in (`{ cat <<EOF; } | sh`).
+    printed: Vec<String>,
 }
 
 impl Shell {
@@ -1858,7 +1888,7 @@ impl Shell {
             // Read where it is made; run where it is called.
             self.vars = self.vars.unknown_within();
         }
-        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made, list: made });
+        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made, list: made, printed: std::mem::take(&mut self.printed) });
     }
 
     /// Leaves what was opened last, `after` standing after it: the folder
@@ -1874,7 +1904,11 @@ impl Shell {
             }
             _ => Vec::new(),
         };
-        let frame = self.open.pop()?;
+        let mut frame = self.open.pop()?;
+        if frame.body.is_none() {
+            // A function prints where it is called.
+            gather(&mut self.printed, std::mem::take(&mut frame.printed));
+        }
         let (cwd, mut vars) = frame.entered.unwrap_or_else(|| (None, self.vars.unknown_within()));
         let entered = (cwd.clone(), if frame.body.is_some() { Vars::unknown() } else { vars.clone() });
         let folder = if cwd == self.cwd { cwd.clone() } else { None };
@@ -1955,6 +1989,24 @@ impl Shell {
         self.list();
     }
 
+    /// The here-documents `simple` was fed and did not read go on to what its
+    /// output does, unless that is a file: the next command, by a pipe, else
+    /// what it stands in, for the outermost [`SUBSHELLS_MOST`].
+    fn pass_on(&mut self, simple: &mut Simple) {
+        gather(&mut self.printed, std::mem::take(&mut simple.here));
+        if !simple.outs.is_empty() {
+            self.printed.clear();
+        }
+        // What only stands before a `(` hands them to that subshell.
+        let opens = simple.before == Sep::Pipe && simple.words.is_empty() && simple.sums.is_empty() && !simple.redirected;
+        if simple.after != Sep::Pipe && !opens {
+            let printed = std::mem::take(&mut self.printed);
+            if let Some(frame) = self.open.iter_mut().take(SUBSHELLS_MOST).last() {
+                gather(&mut frame.printed, printed);
+            }
+        }
+    }
+
     /// Commands that `&&` and `||` may join begin here.
     fn list(&mut self) {
         let made = self.function().map_or(0, |body| body.made.len());
@@ -2031,6 +2083,16 @@ impl Shell {
     }
 }
 
+/// Adds `more` to `all`, copying nothing into an empty one: a pipe of many
+/// commands hands on as many here-documents in linear time.
+fn gather(all: &mut Vec<String>, mut more: Vec<String>) {
+    if all.is_empty() {
+        *all = more;
+    } else {
+        all.append(&mut more);
+    }
+}
+
 fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWrites) {
     let mut shell = Shell { cwd: start.map(Rc::from), ..Shell::default() };
     for part in parts(Lexer::lex(command)) {
@@ -2040,13 +2102,23 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
             Part::Open => shell.enter(Kind::Subshell, Sep::Then),
             Part::Close => shell.close(),
             Part::Defines => shell.defines = true,
-            Part::Simple(simple) => {
+            Part::Simple(mut simple) => {
+                if simple.before == Sep::Pipe {
+                    let printed = std::mem::take(&mut shell.printed);
+                    if simple.here.is_empty() {
+                        simple.here = printed;
+                    }
+                }
+                if simple.reads {
+                    simple.here.clear();
+                }
                 // A function's body goes on with what its name stands in,
                 // on a line of its own too.
                 if simple.begins && !shell.defines {
                     shell.list();
                 }
-                written_by_one(&simple, &mut shell, depth, out);
+                written_by_one(&mut simple, &mut shell, depth, out);
+                shell.pass_on(&mut simple);
                 if simple.after == Sep::Apart {
                     shell.listed_apart();
                 }
@@ -2060,8 +2132,9 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
 }
 
 /// [`written_by`] of one simple command, and of the shell's own words before
-/// it (`if`, `{`, `done`…), which open and close what is around it.
-fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut ExecWrites) {
+/// it (`if`, `{`, `done`…), which open and close what is around it. Takes the
+/// here-documents it reads as its script.
+fn written_by_one(simple: &mut Simple, shell: &mut Shell, depth: usize, out: &mut ExecWrites) {
     let words = &simple.words;
     if shell.kind() == Some(Kind::Case { pattern: true }) && words.first().is_none_or(|word| word != "esac") {
         return;
@@ -2105,13 +2178,18 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
         at += 1;
     }
     let said = &words[at.min(words.len())..];
-    // A count is a whole body too (`f() ((1))`), as is a lone redirect.
-    if !said.is_empty() || !simple.sums.is_empty() || simple.redirected {
+    // A redirect of a function's body of no word (`f() ((1)) >a`) writes where
+    // it is called, if it is.
+    let defined = shell.defines && said.is_empty();
+    // A count is a whole body too (`f() ((1))`). A lone redirect is not taken
+    // for one: zsh has the body follow it (`f() </dev/null (…)`), and bash
+    // takes neither.
+    if !said.is_empty() || !simple.sums.is_empty() {
         shell.defines = false;
     }
     simple.sums.iter().for_each(|sum| shell.vars.count(sum));
     said.iter().chain(&simple.outs).for_each(|word| shell.vars.count_in(word));
-    for target in &simple.outs {
+    for target in simple.outs.iter().filter(|_| !defined) {
         let (cwd, vars) = left.as_ref().map_or((&shell.cwd, &shell.vars), |(cwd, vars)| (cwd, vars));
         let target = vars.expand(target, &mut out.expanded);
         out.target(&target, cwd.as_deref());
@@ -2155,7 +2233,7 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
         "sed" | "gsed" => sed_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
         "cp" | "mv" => copy_destination(args).into_iter().for_each(|file| out.target(&file, cwd.as_deref())),
         "apply_patch" | "applypatch" => {
-            for patch in args.iter().chain(simple.here.iter()) {
+            for patch in args.iter().chain(&std::mem::take(&mut simple.here)) {
                 patch_files(patch).iter().for_each(|file| out.target(file, cwd.as_deref()));
             }
         }
@@ -2164,16 +2242,17 @@ fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut Ex
                 if let Some(script) = shell_script(args) {
                     written_by(script, cwd.as_deref(), depth + 1, out);
                 } else if shell_flags_only(args) {
-                    for body in &simple.here {
-                        written_by(body, cwd.as_deref(), depth + 1, out);
+                    for body in std::mem::take(&mut simple.here) {
+                        written_by(&body, cwd.as_deref(), depth + 1, out);
                     }
                 }
             }
         }
         "perl" if perl_in_place(args) => perl_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
         _ => {
-            if let Some(scripts) = inline_scripts(name, args, &simple.here) {
-                for script in scripts {
+            if let Some((scripts, fed)) = inline_scripts(name, args) {
+                let here = if fed { std::mem::take(&mut simple.here) } else { Vec::new() };
+                for script in scripts.into_iter().chain(here.iter().map(String::as_str)) {
                     script_writes(script).iter().for_each(|file| out.target(file, cwd.as_deref()));
                 }
             }
@@ -2382,9 +2461,9 @@ fn copy_destination(args: &[String]) -> Vec<String> {
 }
 
 /// The inline scripts an interpreter (`python…`, `node`, `ruby`, `perl`)
-/// is given: its `-c`/`-e` code, else a here-document it reads (no script
-/// file, or `-`). None for another program.
-fn inline_scripts<'a>(name: &str, args: &'a [String], here: &'a [String]) -> Option<Vec<&'a str>> {
+/// is given: its `-c`/`-e` code, and whether it reads what it is fed as one
+/// instead (no code nor script file, or `-`). None for another program.
+fn inline_scripts<'a>(name: &str, args: &'a [String]) -> Option<(Vec<&'a str>, bool)> {
     let flags: &[&str] = if name.starts_with("python") {
         &["-c"]
     } else {
@@ -2434,10 +2513,8 @@ fn inline_scripts<'a>(name: &str, args: &'a [String], here: &'a [String]) -> Opt
         }
         at += 1;
     }
-    if scripts.is_empty() && !file_given {
-        scripts.extend(here.iter().map(String::as_str));
-    }
-    Some(scripts)
+    let fed = scripts.is_empty() && !file_given;
+    Some((scripts, fed))
 }
 
 /// The files an inline script plainly writes, only when it says it writes
