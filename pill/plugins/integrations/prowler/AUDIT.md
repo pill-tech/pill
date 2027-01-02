@@ -103,6 +103,8 @@ With `PROWLER_SKIP_OUTBOUND_HOST_CHECK` set (pill never sets it), `iac` also pas
 
 Single profile, `xdg_env`. Prowler keeps no state of its own; reports go to `--output-directory` (default `./output` under the working folder). Cloud credentials are the machine's own (AWS profiles and SSO, Azure CLI, gcloud, kubeconfig and so on), so the setup note asks for a read-only audit role.
 
+Since 2027-01-02 a call from another machine or a sandbox keeps its cache folder alone from one call to the next, for the vulnerability database of the Trivy it runs (Helpers, above), and no run on this machine reads it. Trivy is led there by `TRIVY_CACHE_DIR` (`profiles.extra_dir_envs`, `cache/trivy`), which both providers pass on: on macOS it asks nothing of `XDG_CACHE_HOME`, and would use `~/Library/Caches/trivy`. Every other folder it is given is the run's own, empty and gone with it, so it leaves no Trivy plugin or setting for a later run on the machine itself. The node's first start that does this moves what it finds in the profile, all but that `cache` folder, to `integrations/set-aside/prowler-<id>` in its data, and never deletes it; a folder with no file in it is deleted instead.
+
 ## Advisories
 
 - OSV (`PyPI` / `prowler` @ `5.55.0`): none (`{}` from `/v1/query`).

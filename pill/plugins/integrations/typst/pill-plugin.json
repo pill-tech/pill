@@ -50,7 +50,10 @@
   "profiles": {
     "multi_profile": false,
     "isolation": "xdg_env",
-    "default_profile": "default"
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "TYPST_PACKAGE_CACHE_PATH": "cache/typst/packages"
+    }
   },
   "auth": {
     "flow": "none"

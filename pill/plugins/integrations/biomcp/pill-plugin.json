@@ -145,7 +145,8 @@
       "1.0 dropped `--json`, `--no-cache`, `discover`, `batch`, `enrich`, `study` analysis and `chart`: use `search ENTITY`, `get ENTITY ID...` and `biomcp help ENTITY`.",
       "`sync <bundle>` fetches a whole dataset into the profile's cache (`gtr` is 252 MB): run it only when the task needs it.",
       "`--save PATH` (article PDFs and supplements, trial documents) writes a file on the machine that keeps this integration; `article pdf` fetches from the publisher's own host, which is not listed here, and is refused behind a proxy.",
-      "Sources that need a key (OncoKB, NCI trials, AlphaGenome) stay off: no key is set, and `key`, `serve`, `run`, `skill install` and `--config` are blocked."
+      "Sources that need a key (OncoKB, NCI trials, AlphaGenome) stay off: no key is set, and `key`, `serve`, `run`, `skill install` and `--config` are blocked.",
+      "Searches, lists and notes saved with --save-as or `saved` stay for threads on the machine that keeps this integration: a call from another machine or a sandbox sees none of them, and what it saves ends with it."
     ]
   },
   "permissions": {

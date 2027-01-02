@@ -833,7 +833,10 @@
   "profiles": {
     "multi_profile": false,
     "isolation": "xdg_env",
-    "default_profile": "default"
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "TRIVY_CACHE_DIR": "cache/trivy"
+    }
   },
   "auth": {
     "flow": "none"

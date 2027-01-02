@@ -10,8 +10,10 @@
 //!   downloaded, the packages `bun` installs for a script by itself
 //!   (`.bun/install/cache`), a browser or a compiler a tool fetched. A folder a
 //!   manifest puts in the cache (`profiles.extra_dir_envs`, `cache/…`) is in
-//!   this one too. A call from elsewhere keeps the profile's `cache`, or its
-//!   run's own where it is kept apart.
+//!   this one too. A call from elsewhere keeps the profile's `cache`; where it
+//!   is kept apart, that alone ([`between_calls`]) or its run's own. When Pill's
+//!   paced readers last asked their source is carried between the two
+//!   ([`pacing`]).
 //! - **Off Unix, its `TMPDIR`** (on Unix it is elsewhere, [`short_dirs`]).
 //!
 //! Git's global config is not here but the run's own, gone with it
@@ -29,37 +31,7 @@ use super::*;
 pub(crate) const LOCAL_STATE: &str = "local";
 
 /// The cache in a profile's folder here, and in the profile's own.
-const CACHE: &str = "cache";
-
-/// The integrations, by catalog id, whose runs on this machine share the cache
-/// of the calls from elsewhere, by the program they all are ([`PACED_PROGRAM`]).
-/// It keeps there, for every process, when it last asked its source and for how
-/// long it must not: two caches would ask a public register twice as often as it
-/// allows. Pill's own, it runs nothing from its cache: what a call from
-/// elsewhere leaves there is a wrong answer to this machine at worst, never code.
-/// This node's own list, never a manifest's word.
-const SHARED_CACHE: &[&str] = &[
-    "australia-legislation",
-    "canada-laws",
-    "eur-lex",
-    "european-law",
-    "gleif",
-    "japan-laws",
-    "korea-law",
-    "taiwan-laws",
-    "uk-legislation",
-    "uruguay-impo",
-    "women-business-law",
-];
-
-/// The program of every one in [`SHARED_CACHE`].
-const PACED_PROGRAM: &str = "pill-legal";
-
-/// Whether the runs of `run`'s profile on this machine keep its own cache
-/// ([`SHARED_CACHE`]).
-fn shares_cache(run: &IntegrationRunSpec) -> bool {
-    run.program == PACED_PROGRAM && SHARED_CACHE.contains(&run.integration_id.trim())
-}
+pub(super) const CACHE: &str = "cache";
 
 /// Where what is kept here of `profile` is: made by [`make`] alone.
 pub(super) fn dir(data: &Path, integration: &str, profile: &str) -> Result<PathBuf, String> {
@@ -80,26 +52,23 @@ pub(super) fn make(data: &Path, integration: &str, profile: &str) -> Result<Path
 }
 
 /// The cache a run from this machine has in `local` ([`make`]), made private.
-/// None where it keeps its profile's ([`SHARED_CACHE`]).
-pub(super) fn cache(run: &IntegrationRunSpec, local: &Path) -> Result<Option<PathBuf>, String> {
-    if shares_cache(run) {
-        return Ok(None);
-    }
+pub(super) fn cache(local: &Path) -> Result<PathBuf, String> {
     let cache = local.join(CACHE);
     private_dir(&cache)?;
-    Ok(Some(cache))
+    Ok(cache)
 }
 
 /// The folder `sub` of a run's own (`profiles.extra_dir_envs`), made with its
-/// parents: in `cache` where that is the run's ([`cache`]) and `sub` is the
-/// profile's cache or in it, in any case, as some disks have it; else in `base`.
-pub(super) fn run_dir(base: &Path, cache: Option<&Path>, sub: &str) -> Result<PathBuf, String> {
+/// parents: in `cache` where the run's is not in `base` ([`cache`], or what its
+/// calls from elsewhere keep, [`between_calls`]) and `sub` is the profile's cache
+/// or in it, in any case, as some disks have it; else in `base`.
+pub(super) fn run_dir(base: &OwnFolder, cache: Option<&OwnFolder>, sub: &str) -> Result<PathBuf, String> {
     profile_subdir_check(sub)?;
     let (first, rest) = sub.split_once('/').map_or((sub, None), |(first, rest)| (first, Some(rest)));
     match (cache.filter(|_| first.eq_ignore_ascii_case(CACHE)), rest) {
-        (Some(cache), None) => Ok(cache.to_path_buf()),
-        (Some(cache), Some(rest)) => private_dirs_under(cache, rest),
-        (None, _) => private_dirs_under(base, sub),
+        (Some(cache), None) => Ok(cache.path.clone()),
+        (Some(cache), Some(rest)) => Ok(cache.make(rest)?.path),
+        (None, _) => Ok(base.make(sub)?.path),
     }
 }
 
@@ -333,6 +302,7 @@ echo done
         for folder in [&base, &cache] {
             std::fs::create_dir(folder).unwrap();
         }
+        let run_dir = |base: &Path, cache: Option<&Path>, sub: &str| super::run_dir(&OwnFolder::at(base).unwrap(), cache.map(|cache| OwnFolder::at(cache).unwrap()).as_ref(), sub);
         for (sub, at) in [("cache", ""), ("cache/edgar", "edgar"), ("Cache/Ex/deep", "Ex/deep")] {
             assert_eq!(run_dir(&base, Some(&cache), sub).unwrap(), if at.is_empty() { cache.clone() } else { cache.join(at) }, "{sub}");
             assert_eq!(run_dir(&base, None, sub).unwrap(), base.join(sub), "{sub}: a call from elsewhere");
@@ -344,41 +314,6 @@ echo done
             assert!(run_dir(&base, Some(&cache), sub).is_err(), "{sub}");
         }
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Pill's own paced readers alone keep one cache for both, by their id and
-    /// their program together.
-    #[test]
-    fn only_pills_own_paced_programs_share_a_cache_with_calls_from_elsewhere() {
-        let dir = scratch("shared");
-        let runner = runner(&dir, PACED_PROGRAM, "#!/bin/sh\n");
-        crate::test_files::write_executable(&runner.bin().join("ex-tool"), "#!/bin/sh\n");
-        let cache = |id: &str, program: &str| runner.prepare(&IntegrationRunSpec { integration_id: id.into(), ..spec(program, &[]) }, &[], false, false).unwrap().env[XDG_CACHE_HOME].clone();
-        for id in SHARED_CACHE {
-            assert_eq!(Path::new(&cache(id, PACED_PROGRAM)), runner.profile_dir(id, "work").unwrap().join(CACHE), "{id}");
-            assert_eq!(Path::new(&cache(id, "ex-tool")), super::dir(&runner.data, id, "work").unwrap().join(CACHE), "{id}: another program");
-        }
-        assert_eq!(Path::new(&cache("example", PACED_PROGRAM)), super::dir(&runner.data, "example", "work").unwrap().join(CACHE), "another integration");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// [`SHARED_CACHE`] is every built-in integration that runs Pill's paced
-    /// reader and nothing else, each with no sign-in.
-    #[test]
-    fn the_shared_caches_are_those_of_pills_paced_reader() {
-        let folder = crate::test_files::source("../../plugins/integrations");
-        let mut ids: Vec<String> = std::fs::read_dir(folder)
-            .unwrap()
-            .filter_map(|entry| std::fs::read(entry.unwrap().path().join("pill-plugin.json")).ok())
-            .map(|text| serde_json::from_slice::<Value>(&text).unwrap())
-            .filter(|manifest| manifest["runtime"]["command"] == PACED_PROGRAM)
-            .map(|manifest| {
-                assert_eq!(manifest["auth"]["flow"], "none", "{}", manifest["id"]);
-                manifest["id"].as_str().unwrap().trim_start_matches("dev.pill.").to_owned()
-            })
-            .collect();
-        ids.sort_unstable();
-        assert_eq!(ids, SHARED_CACHE);
     }
 
     /// What is kept here goes with its profile, another's never, and never

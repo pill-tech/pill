@@ -2209,6 +2209,11 @@ pub enum RunFolder {
 /// its tool keeps files beside it ([`RunFolder::Profile`]).
 pub const PROFILE_RUN_FOLDER: &str = "work";
 
+/// The folder in a profile's own that holds all a tool's calls from elsewhere
+/// keep between them, laid out as the profile's, where this machine's own runs
+/// would load from the profile's what such a call left there.
+pub const PROFILE_ELSEWHERE: &str = "elsewhere";
+
 /// The longest a [`RunFolder::Thread`]'s `within` may be, in bytes.
 pub const RUN_FOLDER_WITHIN_MOST: usize = 1024;
 
@@ -7328,7 +7333,7 @@ pub fn autoload_named(path: &str) -> Option<&'static str> {
 
 /// The names a profile's folder keeps for itself, never a file a manifest
 /// names in it.
-pub const PROFILE_OWN_NAMES: &[&str] = &["secrets.json", "config", "data", "cache", "state", "tmp", "tmp-elsewhere", "run", "home", "tokens", PROFILE_RUN_FOLDER];
+pub const PROFILE_OWN_NAMES: &[&str] = &["secrets.json", "config", "data", "cache", "state", "tmp", "tmp-elsewhere", "run", "home", "tokens", PROFILE_RUN_FOLDER, PROFILE_ELSEWHERE];
 
 /// A file of the profile's own a variable points at (`profiles.file_envs`):
 /// [`profile_subdir_check`], never one of the profile's own files or

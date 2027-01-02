@@ -43,6 +43,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
   - `--save`, at Read-only: writes an article PDF, a supplement or a trial document to a path the caller names. The pinned build refuses `--sav`, `--out`, `--output` and `-o`.
 - Gone since `0.9.3`, so no longer blocked: `mcp`, `serve-http`, `update` and `uninstall` are unknown commands, and 1.0 has no self-update at all.
 - Left allowed: `search`, `get`, the entity commands, `sync` (whole datasets into the profile's own cache), `store clean`, `saved` and `--save-as` (named searches, lists and notes in the profile's own data folder), `health`, `source`, `schema`, `version`, `help` and `mcp-config` (prints a client's configuration).
+- **Called from another machine or a sandbox** (since 2027-01-02): on macOS and Linux such a call keeps its cache folder alone from one call to the next (the datasets `sync` downloads), and no run on this machine reads it. On Windows it keeps nothing: BioMCP takes its cache from `%LOCALAPPDATA%` alone there, a folder of the run's own, and no variable of its own names another, so each such call downloads again what it needs. Its settings, saved searches, lists and notes are in folders of the run's own, empty and gone with it, so it finds none saved on the machine and keeps none. BioMCP sends its requests, keys among them, through a proxy its `config.json` names: one put there was used by the next run (tested on Linux). The node's first start that does this moves what it finds in the profile, all but that `cache` folder, to `integrations/set-aside/biomcp-<id>` in its data, and never deletes it; a folder with no file in it is deleted instead. Save again the searches, lists and notes you need.
 - One hidden first word, `__pdf-read`, is the program starting itself to read a PDF under limits. It reads standard input alone, and a call from elsewhere may run it: it is the program's own binary.
 
 ## What 1.0 breaks for a caller
@@ -74,7 +75,7 @@ From the release notes and upstream's `docs/upgrade.md`. `quick_examples` and `s
 
 - `auth.flow: none`. Run with no key set, `get gene`, `search trial`, `search article`, `search variant`, `search drug`, `search disease` and `search study` all answered `complete`, and `health` ran.
 - Optional keys are read from `NCBI_API_KEY`, `S2_API_KEY`, `OPENFDA_API_KEY`, `ONCOKB_TOKEN`, `NCI_API_KEY`, `ALPHAGENOME_API_KEY` and `ORCID_ACCESS_TOKEN`. Pill passes none, and the base-URL overrides of `0.9.3` are gone.
-- Profiles: `xdg_env`, `multi_profile: false`. Its folders are `$XDG_CONFIG_HOME/biomcp`, `$XDG_CACHE_HOME/biomcp` and `$XDG_DATA_HOME/biomcp` on macOS as on Linux (`crates/biomcp/src/paths.rs`), so on a Mac it now stays in the profile's own folders too. On Windows it uses `%APPDATA%` and `%LOCALAPPDATA%`. The reply cache is capped at 2 GiB.
+- Profiles: `xdg_env`, `multi_profile: false`. Its folders are `$XDG_CONFIG_HOME/biomcp`, `$XDG_CACHE_HOME/biomcp` and `$XDG_DATA_HOME/biomcp` on macOS as on Linux (`crates/biomcp/src/paths.rs`), so on a Mac it now stays in the profile's own folders too. On Windows it uses `%APPDATA%` and `%LOCALAPPDATA%` alone, which Pill points into the run's own home: the profile's for a run on this machine, and one gone with the run for a call from elsewhere. The reply cache is capped at 2 GiB.
 
 ## Calls from elsewhere
 

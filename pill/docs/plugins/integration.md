@@ -1136,8 +1136,9 @@ elsewhere reads or writes: a runtime runs code from its cache without looking
 at it again. Each lasts from one run to the next and goes with the profile. So
 a tool downloads what it caches once for each, and nothing one caches is there
 for the other: keep what both need (a sign-in, a setting) in the config or
-data folder. Pill's own law readers alone keep one cache for both, for the
-pace they hold to. There is nothing to ask for in a manifest.
+data folder. Of Pill's own law readers' two the node carries when each source
+was last asked from one to the other before a run, and nothing else. There is
+nothing to ask for in a manifest.
 
 `isolate_home` (`true` or `false`, left out `false`) gives each profile a
 `HOME` of its own on macOS too: its own `0700` `home` folder, as every
@@ -3894,10 +3895,12 @@ notes that only what the script prints goes on.
   put it). A call from elsewhere can still change those for later runs of
   its profile, but for the tools of the list below.
 
-  The node keeps its own short list of built-in CLIs this is closed for
-  (no sign-in, and nothing their calls need from an earlier one): from
+  The node keeps its own list of built-in CLIs this is closed for (every one
+  with no sign-in, and those whose sign-in it can bring in by itself): from
   elsewhere, every folder such a tool is given is the run's own, empty and
-  gone with it, with `extra_dir_envs`, `file_envs`, `config_dir_env`,
+  gone with it, but for one some of them keep from one such call to the next
+  (their cache, `work` or `elsewhere` in the profile), which no run on this
+  machine may be pointed at, with `extra_dir_envs`, `file_envs`, `config_dir_env`,
   `config_dir_flag` and `{profile_dir}` at the same places in it. No
   manifest can ask for it. `SECURITY.md` names them.
 - **A call from elsewhere names no host path.** The hub, before it sends

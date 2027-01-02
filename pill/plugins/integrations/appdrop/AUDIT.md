@@ -114,6 +114,7 @@ None. The manifest declares no triggers (see [Why no trigger](#why-no-trigger));
 
 Single profile. `APPDROP_HOME` is the profile's own folder; nothing is read from or written to `~/.appdrop`.
 
+Since 2027-01-02 a call from another machine or a sandbox has one of its own, in the profile's `elsewhere` folder with its other folders, kept from one such call to the next. `account.json` names the server AppDrop sends its requests to, and `drops.json` the key of each link, so a run on this machine never reads what such a call wrote (by reading the source, not run). A link made on this machine is so updated or removed from this machine alone, and one made from elsewhere from elsewhere. The node's first start that does this moves what it finds in the profile, `drops.json` and `account.json` among it, to `integrations/set-aside/appdrop-<id>` in its data, and never deletes it; a folder with no file in it is deleted instead. To go on updating a link made before, copy `drops.json` back once you have looked at it: nothing says which call wrote it.
 ## Advisories
 
 OSV query for `npm:appdrop@0.14.1` on 2026-12-19: no known vulnerabilities. OSV is the only advisory source: the upstream repository is not public, so it has no GitHub security advisories to read. The daily audit still asks for them, and counts them if the repository opens.

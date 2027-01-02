@@ -68,7 +68,9 @@ None. The manifest declares no triggers; both listeners upstream has (`--serve` 
 
 ## Profiles
 
-Single profile. The offline databases live under `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`, else `os.UserCacheDir()` (`docs/offline-mode.md`): the profile's XDG cache folder on Linux, but `~/Library/Caches` on **macOS**, shared with the node user's own OSV-Scanner. Nothing else is kept between runs.
+Single profile. The offline databases live under `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`, else `os.UserCacheDir()` (`docs/offline-mode.md`): the profile's XDG cache folder on Linux, but `~/Library/Caches` on macOS. So the manifest sets that variable (`profiles.extra_dir_envs`) to the profile's `cache` on both, where it is on Linux by default, and no run shares the node user's own OSV-Scanner's. What was downloaded there is downloaded once more. Nothing else is kept between runs.
+
+Since 2027-01-02 a call from another machine or a sandbox keeps its databases in the profile's `cache` folder, which no run on this machine reads, and every other folder it is given is the run's own, empty and gone with it. An emptied database makes a vulnerable project look clean (nine findings became none, tested with the pinned version on Linux), so what such a call leaves can mislead only others like it. The node's first start that does this moves what it finds in the profile, all but that `cache` folder, to `integrations/set-aside/osv-scanner-<id>` in its data, and never deletes it; a folder with no file in it is deleted instead.
 
 ## Advisories
 

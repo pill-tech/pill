@@ -45,7 +45,9 @@ None. The manifest declares no triggers, and no subcommand it allows opens an in
 
 ## Profiles
 
-Single profile. The cache (vulnerability DB) is `os.UserCacheDir()/trivy` (`pkg/cache/dir.go` `DefaultDir()`): the profile's XDG cache folder on Linux, but `~/Library/Caches/trivy` on **macOS**, shared with the node user's own Trivy.
+Single profile. The cache (vulnerability DB) is `os.UserCacheDir()/trivy` (`pkg/cache/dir.go` `DefaultDir()`): the profile's XDG cache folder on Linux, but on macOS and Windows a folder `XDG_CACHE_HOME` says nothing of. So the manifest names it on every system, with `TRIVY_CACHE_DIR` (`profiles.extra_dir_envs`, `cache/trivy`; the same folder as Linux's own default), and no run shares `~/Library/Caches/trivy` with the node user's own Trivy any more. What was downloaded there is downloaded once more.
+
+Since 2027-01-02 a call from another machine or a sandbox keeps that cache folder alone from one call to the next (its database is over a gigabyte), in the profile's `cache`, and no run on this machine reads it: theirs is another. Every other folder it is given is the run's own, empty and gone with it. Trivy loads plugins from `$XDG_DATA_HOME/.trivy/plugins`, in the profile's `data`: one that such a call put there was run, unconfined, by a later `trivy` on the machine itself, and built-in checks removed from a shared cache turned five findings into none (both tested with the pinned version on Linux). Such a call can still leave a wrong database or checks for the next ones from elsewhere, which are confined as it is. The node's first start that does this moves what it finds in the profile, all but that `cache` folder, to `integrations/set-aside/trivy-<id>` in its data, and never deletes it; a folder with no file in it is deleted instead. Plugins are among what is moved.
 
 ## Advisories
 
@@ -87,7 +89,7 @@ Left to Standard: `kubernetes` / `k8s` (deploys a node-collector job into the cl
 `module` and the experimental `vm`. Trivy's flag parser takes no abbreviated long flag. A one-letter flag's value goes in its
 own word (`-f json`): attached, its letters read as flags (`-fjson` holds `-o`).
 
-The first scan still downloads the vulnerability database into the profile's own cache. Where it follows `XDG_CACHE_HOME` (Linux), scans run on this machine and calls from elsewhere each have their own, so it is downloaded once for each.
+The first scan still downloads the vulnerability database into the profile's own cache. Scans run on this machine and calls from elsewhere each have their own, so it is downloaded once for each.
 
 ## Windows (added 2026-12-27)
 

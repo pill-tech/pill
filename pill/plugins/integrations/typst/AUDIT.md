@@ -54,7 +54,8 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
 
 - `permissions.network`: `packages.typst.org`. Only to download `@preview/…` packages a document imports, each named with an exact version in the document.
 - `auth.flow: none`. Nothing to sign in to.
-- Profiles: `xdg_env`, `multi_profile: false`. One profile. On Linux the package cache is the profile's own XDG cache folder. On macOS (`~/Library/Caches/typst`) and Windows (`%LOCALAPPDATA%\typst`) Typst uses the system cache folder, which every profile shares; it only holds downloaded `@preview` packages.
+- Profiles: `xdg_env`, `multi_profile: false`. One profile. The package cache is in the profile's own cache folder on every system: Typst follows `XDG_CACHE_HOME` on Linux alone, so the manifest names the folder with `TYPST_PACKAGE_CACHE_PATH` (`profiles.extra_dir_envs`, `cache/typst/packages`, where it is on Linux by default). It only holds downloaded `@preview` packages. On macOS it was `~/Library/Caches/typst`, shared with the member's own Typst: what was downloaded there is downloaded once more.
+- Since 2027-01-02 a call from another machine or a sandbox keeps its package cache alone from one call to the next, in the profile's `cache` folder, and no run on this machine reads it. Every other folder it is given is the run's own, empty and gone with it: Typst takes local packages from its data folder and never checks a cached one again, and a package put in either was used by the next run (tested on Linux). The node's first start that does this moves what it finds in the profile, all but that `cache` folder, to `integrations/set-aside/typst-<id>` in its data, and never deletes it; a folder with no file in it is deleted instead.
 
 ## Validation
 

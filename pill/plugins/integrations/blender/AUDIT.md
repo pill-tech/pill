@@ -72,6 +72,7 @@ Refused at every level, before anything starts:
 
 - Nothing to sign in to (`auth.flow: none`).
 - One profile per node (`multi_profile: false`), kept apart by XDG and `BAKU_RUNTIME_DIR`.
+- **Called from another machine or a sandbox** (since 2027-01-02): such a call has empty folders of its own in place of the profile's, gone with the run. It never reached a session kept open here, nor started one: a call from elsewhere on Linux may make no Unix socket, which is how `ba` speaks to its daemon (tested with the pinned version). What needs no session still works from there (`guide`, `describe`, `commands`, `version`). Before, such a call could turn extensions off in Baku's config folder for the machine's own runs (tested), or name an extension project there. The node's first start that does this moves what it finds in the profile, Baku's settings and sessions among it, to `integrations/set-aside/blender-<id>` in its data, and never deletes it; a folder with no file in it is deleted instead. A session open at that moment is no longer found by later runs.
 - Linux needs the X11 and OpenGL client libraries stock Blender needs (`libX11`, `libXext`, `libSM`, `libICE`, `libGL`), even headless. Its `.tar.zst` is decompressed by the node itself (`ruzstd`), so no external `zstd` is needed. GPU rendering needs the NVIDIA driver on Linux, Metal on macOS.
 
 ## Catalog

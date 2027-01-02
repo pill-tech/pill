@@ -150,7 +150,8 @@
     "safety_notes": [
       "Read-only runs only verify, inspect and download signatures; signing, attesting, uploading and key making need Standard, and clean, copy, load and initialize need Admin.",
       "Keyless signing always uses the one-time-code (device) sign-in: no browser is opened and nothing listens on the machine. It publishes the signer's identity to the public Rekor log; never sign keyless without the member's consent.",
-      "Never pass --insecure-ignore-tlog or --insecure-ignore-sct when verifying something the member relies on: they skip transparency checks."
+      "Never pass --insecure-ignore-tlog or --insecure-ignore-sct when verifying something the member relies on: they skip transparency checks.",
+      "cosign login and initialize last only from a thread on the machine that keeps this integration: a call from another machine or a sandbox uses a copy of its registry sign-ins, and what it changes ends with it."
     ]
   },
   "permissions": {

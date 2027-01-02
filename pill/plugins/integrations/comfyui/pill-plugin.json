@@ -328,9 +328,10 @@
     "safety_notes": [
       "Workflows run on the member's ComfyUI server and use its GPU. run --allow-spend lets partner nodes spend the member's Comfy credits: pass it only when the member asked for that model.",
       "upload sends local files to the ComfyUI server's input folder; workflow delete and save --replace change the server's saved workflows; free unloads its models.",
-      "Always pass an absolute download --out-dir: without it, outputs go to a project's outputs folder found from the working folder, else the outputs folder of comfy-cli's default_project_dir setting (shared with the member's own comfy-cli on macOS and Windows), else ./outputs, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends. download fetches the URLs saved in the job's record.",
+      "Always pass an absolute download --out-dir: without it, outputs go to a project's outputs folder found from the working folder, else the outputs folder of comfy-cli's default_project_dir setting (shared with the member's own comfy-cli on macOS), else ./outputs, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends. download fetches the URLs saved in the job's record.",
       "Templates come from the Comfy-Org/workflow_templates main branch on GitHub, and may need custom nodes or models the server does not have. Check them with templates check first.",
-      "Pill never installs, launches, stops or updates ComfyUI or its custom nodes, and never signs in to Comfy Cloud: those commands are blocked."
+      "Pill never installs, launches, stops or updates ComfyUI or its custom nodes, and never signs in to Comfy Cloud: those commands are blocked.",
+      "Follow a job from where it was started: a call from another machine or a sandbox sees only jobs such calls started, and a thread on the machine that keeps this integration only its own."
     ]
   },
   "permissions": {

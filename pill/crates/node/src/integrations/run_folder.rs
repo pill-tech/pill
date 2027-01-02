@@ -10,8 +10,9 @@
 //!   links are followed and what they lead to is held inside the thread's own
 //!   and out of pill's integrations (profiles, secrets, other runs).
 //! - **One the profile keeps** ([`RunFolder::Profile`]), on a call from
-//!   elsewhere alone: inside the profile's folder, which that call's sandbox
-//!   may write already. Never for a run from this machine, which nothing
+//!   elsewhere alone: inside the profile's folder, and granted to that call's
+//!   sandbox with it, or by itself where the tool is kept from the rest
+//!   ([`between_calls`]). Never for a run from this machine, which nothing
 //!   confines and which would start among what a confined one left there.
 //! - **The kubeconfig** ([`host_kubeconfig`]) is this module's own list, never
 //!   a manifest's word: no integration asks for a file of the person's.

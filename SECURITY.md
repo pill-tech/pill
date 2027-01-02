@@ -1157,29 +1157,35 @@ that keeps it runs every such call held in its OS's own sandbox, and refuses it 
 cannot hold it there (it never runs one unconfined, and the hub says which machines can).
 
 - **Its files.** It runs in an empty folder made for that call alone (MLflow, which keeps its store
-  where it starts, in one its profile keeps), with a second one beside it for what Pill points it at,
-  so nothing the caller gives it is taken for a setting. It writes only those two, its profile's and a
-  private temporary one, and reads none of pill's data, your home folder or other volumes. The
+  where it starts, in one such calls alone keep), with a second one beside it for what Pill points
+  it at, so nothing the caller gives it is taken for a setting. It writes only those two, its
+  profile's and a private temporary one, and reads none of pill's data, your home folder or other
+  volumes. The
   temporary one (in `/var/tmp/pill-<your user id>`, yours alone) is never the one this machine's own
   runs of the profile use. It is part of Pill's own data as much as the profile is: no agent's file tools
   list, read, search or change anything in it, and no sandbox job takes it or writes there. No word
   of the caller's may name a path outside its folder.
 - **The profile's folder, kept from it.** A tool run later on the machine itself, where nothing
   confines it, may load code, settings or templates from its profile's folder. So a call from
-  elsewhere of a CLI that needs nothing an earlier call left there, or only its sign-in, gets empty
-  folders of its own in place of it, its temporary one too, all gone with the call. What its
-  manifest points it at in the profile (`extra_dir_envs`, `file_envs`, `config_dir_env`, a config
-  flag) is in those, laid out the same; a file Pill writes for it before each run (Figma Code
+  elsewhere of a CLI with nothing to sign in to, or whose sign-in can be given to it by itself, gets
+  empty folders of its own in place of it, its temporary one too, all gone with the call (but what
+  such calls keep for each other, below). What its manifest points it at in the profile
+  (`extra_dir_envs`, `file_envs`, `config_dir_env`, a config flag) is in those, laid out the same; a
+  file Pill writes for it before each run (Figma Code
   Connect's `home/.env`) is written there too, and it is refused if its manifest would still lead it
-  to the profile's. There are 69: actionlint, Adeu, Agent Browser, Alibaba Cloud, auto-editor, AWS,
-  Azure, Beancount, Betterleaks, Bruno, CadQuery, CiteURL, Cloudflare, Conftest, Cosign, diff-pdf,
-  Docker, DuckDB, Excalidraw, FFmpeg, Figma Code Connect, Foundry, GitHub, GitLab, glTF Transform,
-  Helm, Heroku, hledger, Hugging Face, ImageMagick, Jupyter, KiCad, kubectl, Lean, Lighthouse,
-  Linode, marimo, MediaInfo, Mustang, NCBI Datasets, Netlify, NotesMD, OCRmyPDF, OPA, OpenBao,
-  OpenColorIO, Opengrep, OpenTimelineIO, OpenTofu, Pandoc, pdfcpu, Playwright, qpdf, Quarto, Resend,
-  samtools, Sanity, ScanCode, SeqKit, Shopify, Squawk, Tailscale, Tesseract, Vercel, VHS,
-  whisper.cpp, WordPress, YARA-X and zizmor. Most with a sign-in have it in the node's own secrets,
-  outside that folder. Ten are given a copy of what you set up in the profile, never a program:
+  to the profile's. There are 90: actionlint, Adeu, Agent Browser, Alibaba Cloud, AppDrop,
+  Australian Legislation, auto-editor, AWS, Azure, Baku (Blender), Beancount, Betterleaks, BioMCP,
+  Bruno, CadQuery, Canada Federal Laws, CiteURL, Cloudflare, Comfy CLI, Conftest, Cosign, diff-pdf,
+  Docker, DuckDB, EUR-Lex, European National Law, Excalidraw, FFmpeg, Figma Code Connect, Foundry,
+  GitHub, GitLab, GLEIF, glTF Transform, Helm, Heroku, hledger, Hugging Face, ImageMagick, Japan
+  e-Gov Laws, Jupyter, KiCad, Korea National Law, kubectl, Lean, Lighthouse, Linode, marimo,
+  MediaInfo, MLflow, Mustang, NCBI Datasets, Netlify, NotesMD, OCRmyPDF, OPA, OpenBao, OpenColorIO,
+  Opengrep, OpenTimelineIO, OpenTofu, OSV-Scanner, Pandoc, pdfcpu, Playwright, Prowler, qpdf,
+  Quarto, Resend, samtools, Sanity, ScanCode, SeqKit, Shopify, Squawk, Tailscale, Taiwan Laws &
+  Regulations, Tectonic, Tesseract, Trivy, Typst, UK Legislation, Uruguay IMPO, Vercel, VHS,
+  whisper.cpp, Women Business and the Law, WordPress, YARA-X and zizmor. Most with a sign-in have it
+  in the node's own secrets, outside that folder. Ten are given a copy of what you set up in the
+  profile, never a program:
   Cosign its registry sign-ins (`config.json`), pdfcpu its settings, fonts and certificates (up to
   64 MiB), and GitHub, Heroku and Netlify the file they are signed in by (GitHub's `hosts.yml`,
   Heroku's netrc and account name, Netlify's `config.json`), which none of their calls renews, none
@@ -1197,9 +1203,9 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   have to be run again (and Cloudflare may end a sign-in renewed twice with one token: its
   AUDIT.md). So what a call from elsewhere keeps in one (an answer saved by `gh api --cache`) ends
   with it. Each is a plain file of the profile's own: a link on the way or in its place, a hard
-  link, or a folder where a file belongs refuses the call. What earlier calls could have left in
-  such a folder is moved out
-  of every run's way once, as the node first starts with the tool on this list (and again once an
+  link, a folder where a file belongs, or a file where a folder does refuses the call. What earlier
+  calls could have left in such a folder is moved out of every run's way once, as the node first
+  starts with the tool on this list (and again once an
   update that did it is past its trial): whole, to `integrations/set-aside/<tool>-<id>` in the
   node's data, where no run looks. Of GitHub's, Heroku's, Netlify's and those five's the files they
   are signed in by stay, if they are plain ones. Heroku's and Netlify's stay as they were, not
@@ -1228,24 +1234,46 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   plugin's sign-in under that home folder): take back only what you know you made, and delete the
   rest. Removing the profile deletes its part of it too. Jupyter's is deleted instead, and what will
   not be deleted is moved to `integrations/left-behind`. Agent Browser's stays.
+- **What calls from elsewhere keep for each other.** Of those, 20 would break, or download the same
+  again each time, with nothing from one call to the next, so one folder in the profile is theirs
+  alone: each such call may write it, and no run on the machine itself is pointed at it (one whose
+  manifest would is refused). It is the cache of BioMCP, OSV-Scanner, Prowler, Tectonic, Trivy,
+  Typst and Pill's own law and company register readers (`cache`); MLflow's store (`work`); and all
+  the folders of AppDrop and ComfyUI, whose later calls ask after what an earlier one made
+  (`elsewhere`). OSV-Scanner, Tectonic, Trivy (Prowler's too) and Typst ask for their cache by
+  another name on macOS and Windows, so their manifests name that folder on every system; BioMCP
+  cannot be told on Windows, where its calls from elsewhere keep nothing. Pill makes and opens every
+  folder of these in the one before it and never through a link, as such a call may have left one in
+  a folder's place. Everything else these calls are given is empty and gone with them. So what one
+  leaves there (an emptied database of vulnerabilities, a TeX class, a job's address) can mislead
+  the next call from elsewhere, which is confined like it, and never a run on the machine: a job or
+  a link made on one side is not known to the other. What was in such a profile before is moved to
+  `integrations/set-aside` as above, but for that folder; all of AppDrop's, ComfyUI's and Blender's
+  is. Blender keeps nothing between such calls: none could ever reach or start the session its
+  commands work in on Linux.
+- **How often a public register is asked.** Pill's law and company register readers wait a set time
+  between two requests to one source, and no longer share the cache that says when the last one was.
+  So before each run the node carries two times for each host the manifest names, when it was last
+  asked and until when it said not to be, from one cache to the other, the later of each: no other
+  word of the file, never through a link, a pipe or a hard link, and no time further off than the
+  reader itself would write. Two things are left. A run on the machine and a call from elsewhere at
+  the very same time do not see each other's requests until their next run, and a call from
+  elsewhere can make the machine's own runs wait, or be refused, for up to an hour at a time, and
+  again for as long as such calls are made.
 - **What still shares it.** Every other CLI's call from elsewhere may write in its profile's folder:
   those with a sign-in or an account of theirs that are still to be moved (Google Cloud,
-  DigitalOcean, Railway and the like), and those with downloads or state their calls share (Trivy's
-  databases, Tectonic's TeX packages, MLflow's store, the law libraries' caches and the like). A
-  plugin or setting such a call managed to leave there could be used by a later run on the
-  machine itself. What holds it back is that the call runs only the tool's own program, with the
-  words Pill checks. To close it for one of these, turn off "Other machines and sandboxes" on its
-  connection.
+  DigitalOcean, Railway and the like). A plugin or setting such a call managed to leave there could
+  be used by a later run on the machine itself. What holds it back is that the call runs only the
+  tool's own program, with the words Pill checks. To close it for one of these, turn off "Other
+  machines and sandboxes" on its connection.
 - **Its cache.** This machine's own runs of a tool, its sign-ins and its checks never use a cache a
   call from elsewhere could have written. A runtime keeps programs and modules in its cache and runs
   them later without checking them again, so these runs have one of their own (`XDG_CACHE_HOME`, and
   Deno's `DENO_DIR`), in `integrations/local` in the node's data, which no call from elsewhere reads
   or writes. It goes with the profile. A tool used both ways downloads what it caches (Trivy's
-  databases, Tectonic's TeX packages) once for each. Two things stay shared. Pill's own law and
-  company register readers keep one cache for both, since it holds when each public source was last
-  asked: a call from elsewhere could make one wait or answer wrongly, never run anything. And a tool
-  that keeps its cache somewhere other than the folder it is told to (Contabo's, in `~/.cache`) keeps
-  it in the profile's home folder where it has one.
+  databases, Tectonic's TeX packages) once for each. A tool that keeps its cache somewhere other
+  than the folder it is told to (Contabo's, in `~/.cache`) keeps it in the profile's home folder
+  where it has one, which both use.
 - **Git's global config.** No run, from elsewhere or not, reads or writes yours, or one kept in its
   profile's folder: each has an empty one of its own (`GIT_CONFIG_GLOBAL`), gone when it ends. It is
   never in the folder the run works in, where a repository it clones could bring one.

@@ -98,7 +98,10 @@
   "profiles": {
     "multi_profile": false,
     "isolation": "xdg_env",
-    "default_profile": "default"
+    "default_profile": "default",
+    "extra_dir_envs": {
+      "TECTONIC_CACHE_DIR": "cache/tectonic"
+    }
   },
   "auth": {
     "flow": "none"
