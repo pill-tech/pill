@@ -7,7 +7,8 @@
 //   A full Chrome has a Back of its own on that swipe, which loads the page before this one; `chrome-headless-shell`
 //   (sync/bench/chrome.sh) has none, so only a full Chrome shows the swipe held from it (`swipeBack.ts`, `stay`):
 //   `npm run test:full-chrome` runs this file in one;
-// - the same Back of Chrome's begun past the edge, or over a sheet: held too (`browserBack`), and a list still scrolls;
+// - the same Back of Chrome's begun past the edge, over a sheet or over a field no words are typed in: held too
+//   (`browserBack`), and a list still scrolls, by a touch that began sideways too;
 // - a tablet, whose sidebar is on screen already: the edge's mark alone, no pane moved, and Back as it is let go.
 //
 //   CHROME=… node --test test/swipe-back-parity-browser.test.mjs      (needs target/release/pill-hub)
@@ -194,6 +195,86 @@ test("on a phone's root a full Chrome's own Back is held past the edge and over 
     for (const x of [6, 60, 150]) {
       await stays("the More sheet", x, y);
       assert.ok(await app.run(`!!(${SHEET})`), `from ${x}px: the sheet is still open`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("on a phone's root a full Chrome's own Back is held over a field too, but for one typed in, and a touch begun sideways then turned down the list scrolls it", { skip }, async (ctx) => {
+  const { app, touch, swipe, go } = await phoneApp(ctx, { height: 600 });
+  try {
+    const SETTINGS = { project: null, screen: { kind: "settings-page" } };
+    await go({ project: null, screen: { kind: "needs" } }, `!!document.querySelector('.main.mbi h1')`);
+    await go(SETTINGS, `!!document.querySelector('.us-root')`);
+
+    // Begun sideways far enough to be held (24px), then up the list: let go of, so the list scrolls.
+    const TOP = `Math.max(0, ...[...document.querySelectorAll('.app.r27 *')].map((e) => e.scrollTop))`;
+    const hash = await app.run(`(window.__same = true, location.hash)`);
+    assert.equal(await app.run(TOP), 0, "the list at its top");
+    await touch("touchStart", 100, 480);
+    for (let i = 1; i <= 3; i++) {
+      await touch("touchMove", 100 + 8 * i, 480);
+      await sleep(16);
+    }
+    for (let i = 1; i <= 12; i++) {
+      await touch("touchMove", 124, 480 - 20 * i);
+      await sleep(16);
+    }
+    await touch("touchEnd");
+    await app.until(`${TOP} > 40`, 3_000);
+    assert.deepEqual(await app.run(`({ hash: location.hash, same: window.__same === true })`), { hash, same: true }, "and the page is still this one");
+
+    // One of each field over the root, in a scroller that keeps its overscroll to itself as the app's own do. Each
+    // tells how many of a finger's moves were held from the browser.
+    await app.run(`(() => {
+      const box = document.createElement("div");
+      box.id = "fields";
+      box.style.cssText = "position:fixed;inset:0;z-index:2147483647;overflow:auto;overscroll-behavior:contain;background:#fff";
+      const row = (html) => '<div style="height:60px">' + html + "</div>";
+      const wide = 'style="display:block;box-sizing:border-box;width:100%;height:50px;margin:0"';
+      box.innerHTML = [
+        '<input id="f-checkbox" type="checkbox" checked ' + wide + ">",
+        '<input id="f-radio" type="radio" checked ' + wide + ">",
+        '<input id="f-button" type="button" value="Press" ' + wide + ">",
+        '<select id="f-select" ' + wide + "><option>One</option><option>Two</option></select>",
+        '<input id="f-empty" type="text" ' + wide + ">",
+        '<input id="f-text" type="text" value="some words" ' + wide + ">",
+        '<textarea id="f-textarea" ' + wide + ">some words</textarea>",
+        '<div id="f-editable" contenteditable="true" ' + wide + ">some words</div>",
+      ].map(row).join("");
+      document.body.append(box);
+      window.__moves = [];
+      window.addEventListener("touchmove", (e) => window.__moves.push(e.defaultPrevented));
+      return true;
+    })()`);
+    /** The middle of a field, given the focus or with none anywhere. */
+    const at = async (id, focused) => {
+      const r = await app.run(`(() => { const f = document.getElementById(${J(id)}); document.activeElement?.blur?.(); if (${focused}) f.focus({ preventScroll: true }); window.__moves.length = 0; const b = f.getBoundingClientRect(); return { y: Math.round(b.top + b.height / 2), on: document.activeElement === f }; })()`);
+      assert.equal(r.on, focused, `${id}: ${focused ? "has" : "has not"} the focus`);
+      return r.y;
+    };
+    const held = async (id, focused) => {
+      const name = `${id}${focused ? ", focused" : ""}`;
+      await swipe(150, await at(id, focused), 200);
+      await sleep(600);
+      assert.deepEqual(await app.run(`({ hash: location.hash, same: window.__same === true, there: !!document.getElementById("fields"), moves: window.__moves.length > 0, held: window.__moves.every(Boolean) })`), { hash, same: true, there: true, moves: true, held: true }, `${name}: the page is still this one`);
+    };
+    for (const id of ["f-checkbox", "f-radio", "f-button", "f-select", "f-empty"]) await held(id, true);
+    for (const id of ["f-checkbox", "f-text", "f-textarea", "f-editable"]) await held(id, false);
+    // Typed in, with words in it: the finger is its caret's, so no move is held, and a full Chrome may go Back on it. Told
+    // before the finger lifts, and the touch then taken away, so it never does here.
+    for (const id of ["f-text", "f-textarea", "f-editable"]) {
+      const y = await at(id, true);
+      await touch("touchStart", 150, y);
+      for (let i = 1; i <= 5; i++) {
+        await touch("touchMove", 150 + 20 * i, y);
+        await sleep(16);
+      }
+      const moves = await app.run(`window.__moves.slice()`);
+      await app.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+      assert.ok(moves.length > 0 && moves.every((x) => !x), `${id}, focused with words: left to the browser (${J(moves)})`);
+      await sleep(600);
     }
   } finally {
     await app.close();

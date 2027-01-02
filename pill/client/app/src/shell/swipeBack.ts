@@ -27,13 +27,15 @@
 // alone, Chrome reads it as its own Back and loads the page before this one, whatever `overscroll-behavior` says. Chrome
 // takes that Back anywhere on the screen, not the edge alone, and over a sheet or a field too. So where Back goes nowhere
 // in such a browser (`browserBack`), any other sideways move toward Back is held from it as well, unless something under
-// the finger moves by it (`takesSideways`); one that turns out aslant is let go of, and scrolls.
+// the finger moves by it (`takesSideways`) or a page zoomed in pans by it (`pansSideways`); one that turns out aslant is
+// let go of, and scrolls.
 
 import type { PlatformKind } from "../platform/types";
 import { turns } from "../turns";
 import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, lightLeftRow, markSwipeBackCommitted } from "./spatialTransition";
 import { lessMotion } from "../appearance/motion";
 import { refusesLate, touchMoves } from "./touchMoves";
+import { TYPED_INPUT_TYPES } from "./typing";
 
 const SVG = "http://www.w3.org/2000/svg";
 /** How near the left edge a swipe may begin. */
@@ -52,6 +54,8 @@ export const NATIVE_BACK = "pillNativeBack";
 const OVERLAYS = 'dialog[open], [aria-modal="true"], [role="alertdialog"], [role="menu"], [data-slot="menu-content"]';
 /** A field being typed in (as `viewport.ts` and `Composer.tsx` read one). */
 const FIELDS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+/** Words typed in as they stand: every field of `FIELDS` but an `<input>`, whose type says (`takesWords`), and a `<select>`. */
+const WORDS = 'textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
 /** Where a touch is never a swipe back: a field or a slider, a row whose actions are open, anything that says so. */
 const KEEPS_TOUCH = `${FIELDS}, [role="slider"], [data-sw="open"], [data-no-swipe-back]`;
 /** How long after a system Back's Escape an overlay still on screen is taken as one Escape does not close. */
@@ -240,6 +244,9 @@ function roomFor(el: Element, way: 1 | -1, rtl: boolean): boolean {
   return way > 0 ? left > from + 1 : left < to - 1;
 }
 
+/** Whether a field holds words with a caret in them: a box to tick, a button, a colour or a `<select>` has a value and no caret. */
+const takesWords = (el: Element): boolean => !!el.matches?.(WORDS) || (!!el.matches?.("input") && TYPED_INPUT_TYPES.has((el as HTMLInputElement).type));
+
 /**
  * Whether something the touch landed in (`chain`, innermost first) moves by a finger going right (`way` 1) or left (-1):
  * a slider, a field being typed in with words in it (the finger moves its caret), or a strip with more to scroll that way.
@@ -248,11 +255,18 @@ function roomFor(el: Element, way: 1 | -1, rtl: boolean): boolean {
 export function takesSideways(chain: readonly Element[], way: 1 | -1, rtl: boolean, doc: Pick<Document, "activeElement">, view: Pick<Window, "getComputedStyle"> | null): boolean {
   return chain.some((el) => {
     if (el.matches?.(SLIDES)) return true;
-    if (el.matches?.(FIELDS) && el.contains?.(doc.activeElement) && ((el as HTMLInputElement).value ?? el.textContent)) return true;
+    if (takesWords(el) && el.contains?.(doc.activeElement) && ((el as HTMLInputElement).value ?? el.textContent)) return true;
     if (!widerThanBox(el)) return false;
     const style = styleOf(el, view);
     return overflowScrolls(style) && roomFor(el, way, style.direction ? style.direction === "rtl" : rtl);
   });
+}
+
+/** Whether a page zoomed in has more of itself past the edge a finger going right (`way` 1) or left (-1) pans from, past a rounded pixel. */
+function pansSideways(way: 1 | -1, doc: Document, view: Window | null): boolean {
+  const seen = view?.visualViewport;
+  if (!seen || !(seen.scale > 1)) return false;
+  return way > 0 ? seen.offsetLeft > 1 : seen.offsetLeft + seen.width < doc.documentElement.clientWidth - 1;
 }
 
 /** Whether a sideways move is too far down or up to be a browser's Back, which wants about two across for each one down. */
@@ -802,7 +816,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       // Rightward is a browser's Back; in a page that reads right to left leftward is held too, as the app's own is there.
       const back = way > 0 || g.rtl;
       const picking = () => e.timeStamp - g.t > HELD_PRESS_MS && doc.getSelection?.()?.isCollapsed === false;
-      if (!back || read === "scroll" || picking() || takesSideways(g.chain, way, g.rtl, doc, view)) return unguard();
+      if (!back || read === "scroll" || picking() || pansSideways(way, doc, view) || takesSideways(g.chain, way, g.rtl, doc, view)) return unguard();
       g.on = true;
     }
     // A scroll begun askew: the page's again.

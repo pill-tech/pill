@@ -437,7 +437,7 @@ test("swipe back: where Back goes nowhere, a browser's own Back is held anywhere
   assert.deepEqual(heldFrom(sheet, 10, [60, 120, 200]), [true, true, true], "a sheet over the root, from the edge");
   assert.deepEqual(heldFrom(sheet, 150, [200, 260, 340]), [true, true, true], "and from further in");
   const field = browserRoot();
-  assert.deepEqual(heldFrom(field, 10, [60, 120, 200], { target: inPage("input", { closest: () => ({}), value: "words", contains: () => false }) }), [true, true, true], "a field not typed in");
+  assert.deepEqual(heldFrom(field, 10, [60, 120, 200], { target: inPage("input", { closest: () => ({}), type: "text", value: "words", contains: () => false }) }), [true, true, true], "a field not typed in");
   for (const page of [far, sheet, field]) {
     assert.deepEqual(page.said, { back: 0, haptics: 0 });
     assert.equal(page.doc.body.children.length, 0, "no mark drawn");
@@ -458,7 +458,7 @@ test("swipe back: held from the browser only where Back goes nowhere, and never 
   free(browserRoot(), 150, [200, 260, 340], strip(60), "a strip with more to scroll that way");
   assert.deepEqual(heldFrom(browserRoot(), 150, [200, 260, 340], strip(0)), [true, true, true], "one at its start");
   const words = (left, on = false) => {
-    const el = inPage("input", { left, wide: 900, overflowX: "clip", value: "words", contains: (x) => x === el });
+    const el = inPage("input", { left, wide: 900, overflowX: "clip", type: "text", value: "words", contains: (x) => x === el });
     const page = browserRoot();
     if (on) page.doc.activeElement = el;
     return [page, el];
@@ -496,6 +496,56 @@ test("swipe back: held from the browser only where Back goes nowhere, and never 
     return e.defaultPrevented;
   });
   assert.deepEqual(at, [true, false, false]);
+});
+
+test("swipe back: with the focus in it, only a field of words with a caret is left to the browser; a box, a button or a select is held", () => {
+  const EDITABLE = '[contenteditable]:not([contenteditable="false"])';
+  const held = (is, props, focused = true) => {
+    const el = inPage(is, { contains: (x) => x === el, ...props });
+    const page = browserRoot();
+    if (focused) page.doc.activeElement = el;
+    return heldFrom(page, 150, [200, 260, 340], { target: el });
+  };
+  const all = [true, true, true];
+  const none = [false, false, false];
+  for (const type of ["text", "search", "email", "url", "tel", "number", "password"]) {
+    assert.deepEqual(held("input", { type, value: "12" }), none, `${type}: its caret`);
+    assert.deepEqual(held("input", { type, value: "" }), all, `${type} with nothing in it: no caret to move`);
+    assert.deepEqual(held("input", { type, value: "12" }, false), all, `${type} not typed in`);
+  }
+  for (const type of ["checkbox", "radio", "button", "submit", "reset", "image", "color", "file", "date", "time"]) {
+    assert.deepEqual(held("input", { type, value: "on" }), all, `${type}: a value and no caret`);
+  }
+  assert.deepEqual(held("select", { type: "select-one", value: "a" }), all, "a select");
+  assert.deepEqual(held("textarea", { type: "textarea", value: "words" }), none, "a textarea");
+  assert.deepEqual(held("textarea", { type: "textarea", value: "" }), all, "an empty one");
+  for (const is of [EDITABLE, '[role="textbox"]']) {
+    assert.deepEqual(held(is, { textContent: "words" }), none, is);
+    assert.deepEqual(held(is, { textContent: "" }), all, `${is}, empty`);
+  }
+});
+
+test("swipe back: a page zoomed in pans under the finger while it has more that way, and is held at its edge", () => {
+  /** A 390px page zoomed to `scale`, its left `offsetLeft` out of view. */
+  const zoomed = (scale, offsetLeft, rtl = false) => {
+    const page = browserRoot({ rtl });
+    page.doc.documentElement = { ...page.doc.documentElement, clientWidth: 390 };
+    page.doc.defaultView.visualViewport = { scale, offsetLeft, width: 390 / scale };
+    return page;
+  };
+  const right = (page) => heldFrom(page, 150, [200, 260, 340]);
+  const left = (page) => heldFrom(page, 300, [250, 180, 100]);
+  const all = [true, true, true];
+  const none = [false, false, false];
+  assert.deepEqual(right(zoomed(2, 100)), none, "more to the left: the finger pans to it");
+  assert.deepEqual(right(zoomed(2, 195)), none, "from its right edge too");
+  assert.deepEqual(right(zoomed(2, 0)), all, "at its left edge: nothing to pan to, so the browser's Back is held");
+  assert.deepEqual(right(zoomed(2, 0.6)), all, "a rounded pixel is no room");
+  assert.deepEqual(right(zoomed(1, 0)), all, "not zoomed");
+  // Right to left, leftward is held too: it pans until the page's right edge.
+  assert.deepEqual(left(zoomed(2, 100, true)), none, "leftward, more to the right");
+  assert.deepEqual(left(zoomed(2, 195, true)), all, "leftward at its right edge");
+  assert.deepEqual(right(zoomed(2, 195, true)), none, "and rightward from there");
 });
 
 test("swipe back: a strip scrolled sideways keeps a rightward move as its own scroll back", () => {
