@@ -1176,6 +1176,47 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     assert.equal(await promptOpen(), false);
   });
 
+  // waves/active #106339 Minor 1: no answer is not the hub saying its draft was sent.
+  test("a reply kept back stays so when asking again fails: What changes? stays open, and the next read of its file asks once more", async () => {
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } });
+    await then(`(window.__asked = [], window.__mute = true, window.__tellDrafts.del_a([], 6))`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d"]);
+    assert.equal(await promptOpen(), true, "the read failed: it stays");
+    await then(`window.__tellDrafts.del_a([])`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d", "dnt_d"], "never answered: asked again, once a read");
+    assert.equal(await promptOpen(), true);
+    await then(`(window.__mute = false, window.__tellDrafts.del_a([]))`);
+    await then(`window.__tellDrafts.del_a([])`);
+    assert.deepEqual(await page.run(`window.__asked.length`), 3, "answered, still a draft: not asked until a note changes");
+    assert.equal(await promptOpen(), true);
+    await then(`(window.__mute = true, window.__draftNotes = [], window.__tellDrafts.del_a([], 7))`);
+    assert.equal(await promptOpen(), true, "sent elsewhere, the hub not heard");
+    await then(`(window.__mute = false, window.__tellDrafts.del_a([]))`);
+    assert.equal(await promptOpen(), false, "heard: its reply can go");
+    assert.deepEqual(await answersShown(), ["Send notes", "Approve"]);
+
+    // A file whose view has not told.
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, away: true } } });
+    await then(`(window.__mute = true, window.__draftNotes = [], window.__changed("del_a"))`);
+    assert.equal(await promptOpen(), true);
+    await then(`(window.__mute = false, window.__changed("del_a"))`);
+    assert.equal(await promptOpen(), false);
+  });
+
+  test("a reply kept back stays so when asking again takes too long, and is asked about at the next read of its file", async () => {
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } });
+    await then(`(window.__asked = [], window.__draftNotes = [], window.__gate = new Promise(() => {}), window.__tellDrafts.del_a([], 6))`);
+    await then(`window.__tellDrafts.del_a([])`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d"], "on its way: not asked twice");
+    // Past the wait for an answer (`GONE_READ_MS`).
+    await page.run(`(window.__past = false, setTimeout(() => (window.__past = true), 5_200), true)`);
+    await page.until(`window.__past`, 10_000);
+    assert.equal(await promptOpen(), true, "no answer in time: it stays");
+    await then(`(window.__gate = null, window.__tellDrafts.del_a([]))`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d", "dnt_d"]);
+    assert.equal(await promptOpen(), false);
+  });
+
   test("its draft sent while the press was asking about it: asked again as What changes? opens, not left waiting", async () => {
     await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } })}), true)`);
     await page.until(`!!document.querySelector(".akp-answers .btn.pri")`);

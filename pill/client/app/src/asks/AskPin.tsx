@@ -26,7 +26,7 @@ import { toast } from "../kit/Toast";
 import { listAllNotes, onDeliverableChanged, readPins, sendDeliverableCommand } from "../deliverables/hubBridge";
 import { DeliverableView, type DeliverableLoaded } from "../deliverables/DeliverableView";
 import { queuedReplies, repliesGoing, repliesNamedSince, repliesToSend, takeBatchReplies } from "../deliverables/replyQueue";
-import { dropGoneReplies } from "../deliverables/goneReplies";
+import { askGoneReplies, dropGoneReplies } from "../deliverables/goneReplies";
 import { readStartFacts } from "../deliverables/readStartFacts";
 import { OWN_DRAFTS_MOST, ownDrafts } from "../deliverables/startFacts";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
@@ -643,10 +643,10 @@ export function AskPin(props: {
   const notesAt = (): ReadonlyMap<string, string> => new Map(pins().map((p) => [p.deliverable, ((rev) => (rev === undefined ? `again ${again()}` : `rev ${rev}`))(loaded().get(p.deliverable)?.notesRev)]));
   /**
    * Those the hub was asked about for the prompt open now, or that the send it opened after kept back, each with where
-   * its file's notes stood then (`notesAt`).
+   * its file's notes stood then (`notesAt`); undefined, one kept back whose last asking got no answer.
    */
   let repliesAsked = new Map<string, string | undefined>();
-  /** Those of them that can go: not on a draft, or the hub could not say. */
+  /** Those of them that can go: not on a draft, or the hub could not say of one it had never said was. */
   const [repliesCleared, setRepliesCleared] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
   /** What is known to go with the answer: the drafts, the ask's own notes, and the replies cleared. */
   const sendableNotes = createMemo(() => totalNotes() - countedReplies().filter((r) => !repliesCleared().has(r.key)).length);
@@ -662,14 +662,19 @@ export function AskPin(props: {
       const asked = repliesAsked;
       // One kept back is asked about again only once its file's notes changed: its draft may have been sent elsewhere.
       const fresh = counted.filter((r) => !asked.has(r.key) || (!cleared.has(r.key) && asked.get(r.key) !== at.get(r.deliverable)));
+      const keptBack = new Set(fresh.filter((r) => asked.has(r.key)).map((r) => r.key));
       for (const r of fresh) asked.set(r.key, at.get(r.deliverable));
       for (const id of new Set(fresh.map((r) => r.deliverable))) {
         const mine = fresh.filter((r) => r.deliverable === id);
         const here = new Set([...untrack(() => queuedReplies(id)).keys()].filter((note) => !mine.some((r) => r.note === note)));
-        void dropGoneReplies(id, here).then((drafts) => {
+        void askGoneReplies(id, here).then(({ drafts, unanswered }) => {
           // Opened again since: what that send kept back stands.
           if (asked !== repliesAsked) return;
-          const go = mine.filter((r) => !drafts.has(r.note) && asked.has(r.key));
+          // One kept back stays so when the hub gave no answer, and is asked about again the next time its file is read,
+          // unless it already was since.
+          const unsure = mine.filter((r) => keptBack.has(r.key) && unanswered.has(r.note));
+          for (const r of unsure) if (asked.has(r.key) && asked.get(r.key) === at.get(id)) asked.set(r.key, undefined);
+          const go = mine.filter((r) => !drafts.has(r.note) && !unsure.includes(r) && asked.has(r.key));
           if (go.length) setRepliesCleared((was) => new Set([...was, ...go.map((r) => r.key)]));
         });
       }

@@ -105,6 +105,36 @@ describe("dropGoneReplies", () => {
   });
 });
 
+// waves/active #106339 Minor 1: an ask's screen that knew a note was a draft never takes silence for its having been sent.
+describe("askGoneReplies", () => {
+  const said = async (...a) => {
+    const { drafts, unanswered } = await gone.askGoneReplies(D, ...a);
+    return [[...drafts], [...unanswered]];
+  };
+
+  test("a note the hub named, a draft or not, or said is gone, is answered", async () => {
+    hub(["dnt_sent", "dnt_draft"], {}, ["dnt_draft"]);
+    assert.deepEqual(await said(), [[], []], "nothing waiting");
+    await wait(["dnt_sent", "Goes"], ["dnt_draft", "Waits"], ["dnt_gone", "Lost"], [OPT, "Not named yet"]);
+    assert.deepEqual(await said(), [["dnt_draft"], []]);
+  });
+
+  test("a read refused, late, or that cannot say is no answer, apart from those that were answered", async () => {
+    await wait(["dnt_x", "Kept"], ["dnt_draft", "Waits"]);
+    for (const read of [
+      async () => Promise.reject(new Error("offline")),
+      () => new Promise(() => {}),
+      async () => null,
+      async () => ({}),
+      async () => ({ notes: [{ id: "dnt_1" }], more: true }),
+    ]) {
+      hub([], { notes: (_id, a) => (a.note === "dnt_x" ? read() : Promise.resolve({ notes: [{ id: a.note, batch_state: "draft" }], more: false })) });
+      assert.deepEqual(await said(undefined, 30), [["dnt_draft"], ["dnt_x"]]);
+      assert.equal(waiting().length, 2);
+    }
+  });
+});
+
 describe("repliesToSend", () => {
   test("every waiting reply but those on the drafts that go with it, or on one the hub has not named yet", async () => {
     await wait(["dnt_d", "Waits"], [OPT, "Waits too"], ["dnt_1", "Goes"], ["dnt_2", "Goes"]);
