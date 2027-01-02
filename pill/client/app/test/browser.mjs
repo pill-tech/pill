@@ -10,8 +10,10 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evalInSession, exceptionSaid, wordsSaid } from "./eval-in-session.mjs";
+import { pageScripts } from "./page-scripts.mjs";
 
 export { evalInSession, exceptionSaid, saidSince, snippetOf, throwDescribed, wordsSaid } from "./eval-in-session.mjs";
+export { pageScripts } from "./page-scripts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -168,37 +170,6 @@ export function asSent(method, params) {
   const screen = params.width > 0 && params.height > 0 && params.screenWidth === undefined && params.screenHeight === undefined;
   if (!params.deviceScaleFactor && !screen) return params;
   return { ...params, ...(params.deviceScaleFactor ? { deviceScaleFactor: 0 } : {}), ...(screen ? { screenWidth: params.width, screenHeight: params.height } : {}) };
-}
-
-/**
- * A page's own scripts (`Page.addScriptToEvaluateOnNewDocument`), kept for its next tab: Chrome holds them by the tab, so
- * a `renew`ed one starts with none, and a walk that stood something in before it waited for ever on what was never put
- * there (layout-lint's Memory step, `__mem`, at its first mouse width after a finger's). `send` is `app.send`'s, on the
- * tab `session()` names; `again` adds what is still held to that tab, in the order it was added. A script is known to
- * its caller by a name of its own (`kept-1`): Chrome numbers them anew in each tab, so its own would name another there.
- */
-export function pageScripts(send, session) {
-  const held = new Map();
-  let n = 0;
-  const add = async (params) => (await send("Page.addScriptToEvaluateOnNewDocument", params, session())).identifier;
-  return {
-    async send(method, params) {
-      if (method === "Page.addScriptToEvaluateOnNewDocument") {
-        const now = await add(params);
-        const identifier = `kept-${++n}`;
-        held.set(identifier, { params, now });
-        return { identifier };
-      }
-      const script = method === "Page.removeScriptToEvaluateOnNewDocument" ? held.get(params?.identifier) : undefined;
-      if (!script) return send(method, params, session());
-      const answer = await send(method, { identifier: script.now }, session());
-      held.delete(params.identifier);
-      return answer;
-    },
-    async again() {
-      for (const script of held.values()) script.now = await add(script.params);
-    },
-  };
 }
 
 /**
