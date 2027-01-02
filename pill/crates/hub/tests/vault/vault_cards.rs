@@ -1133,10 +1133,10 @@ async fn a_card_is_not_filled_as_a_move_copies_the_hub() {
     h.send("workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } })).await.unwrap();
     let to = h.data.parent().unwrap().join("snapshot");
     pill_hub::mobility::export(&h.hub.record, &h.hub.keys, None, &h.data, &to, &h.member(), std::time::Duration::from_secs(5)).await.unwrap();
-    // The copy left behind is paused for good: the thread is refused before
-    // its fill is looked at.
+    // The copy left behind serves no thread's token: the socket refuses the
+    // call before any tool runs, so no fill is looked at.
     let said = refused(&mut worker, &ask, on);
-    assert!(said.contains("held from new work"), "{said}");
+    assert!(said.contains("that token is no running thread's"), "{said}");
     assert_eq!((used(&h.data), used(&to)), (vec![2], vec![2]), "as many here as there");
     h.hub.stop().await;
 }
