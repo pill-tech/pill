@@ -16,6 +16,8 @@ export type RequestComposerProps = {
   /** The field, handed out as it mounts (`on`) and goes: the one in view takes the caret. */
   area: (el: HTMLTextAreaElement, on: boolean) => void;
   onText: (v: string, spoken: boolean) => void;
+  /** Its mic, by id, is in use: recording, writing down, or saying why no words came. False again after, and as it goes. */
+  onVoice?: (mic: string, on: boolean) => void;
   onCancel: () => void;
   onSend: (e: MouseEvent) => void;
 };

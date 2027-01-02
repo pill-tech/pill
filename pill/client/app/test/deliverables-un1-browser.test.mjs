@@ -622,6 +622,7 @@ describe("#19158 UN-1: one Notes drawer and Send updates to thread, in Chrome", 
 const ASK_ENTRY = `import { createSignal } from "solid-js";
 import { render } from "@solidjs/web";
 import { AskPin } from ${J(resolve(SRC, "asks/AskPin.tsx"))};
+import { pressCounts } from ${J(resolve(SRC, "asks/focusQueue.ts"))};
 import { clearReplies, queueReply, queuedReplies, renameQueuedReply, takeBatchReplies } from ${J(resolve(SRC, "deliverables/replyQueue.ts"))};
 
 let rev = 0;
@@ -642,11 +643,13 @@ function mount(o: any) {
   w.__draftNotes = o.drafts ?? [];
   w.__mute = !!o.mute;
   w.__asked = [];
+  w.__gate = null;
+  w.__voice = null;
   // rename: [file, stand-in, name], the hub naming a draft just added as it is first asked about a note.
   w.__onAsk = o.rename ? () => renameQueuedReply(...(o.rename as [string, string, string])) : null;
   const el = document.createElement("div");
   document.body.append(el);
-  const log = { carried: [] as any[] };
+  const log = { carried: [] as any[], held: [] as string[] };
   let carry: any = null;
   // sync: the ask's row told again at a new revision, all else on it the same. extra: the ask's own notes, moved.
   const [row, setRow] = createSignal(rev);
@@ -661,8 +664,9 @@ function mount(o: any) {
         verdict
         part={o.part}
         extraNotes={extra()}
-        composer={o.part ? (p: any) => <textarea class="t-changes" value={p.text} ref={(f: any) => p.area(f, true)} onInput={(e: any) => p.onText(e.currentTarget.value, false)} /> : undefined}
-        onAnswer={(_e: MouseEvent, v: "yes" | "no") => void carry?.run(v).then((ok: boolean) => log.carried.push({ v, ok, at: performance.now() }))}
+        composer={o.part ? (p: any) => ((w.__voice = (mic: string, on: boolean) => p.onVoice?.(mic, on)), (<textarea class="t-changes" value={p.text} ref={(f: any) => p.area(f, true)} onInput={(e: any) => p.onText(e.currentTarget.value, false)} />)) : undefined}
+        // As the ask's screen takes a press: only one its buttons had stood still for.
+        onAnswer={(_e: MouseEvent, v: "yes" | "no") => void (pressCounts("ask:ask_1", performance.now()) ? carry?.run(v).then((ok: boolean) => log.carried.push({ v, ok, at: performance.now() })) : log.held.push(v))}
         onCarry={(c: any) => (carry = c)}
       />
     ),
@@ -678,7 +682,7 @@ const free = (id: string) => {
   t.done(false);
   return ids;
 };
-(window as any).__t = { mount, free, queued: (id: string) => [...queuedReplies(id)] };
+(window as any).__t = { mount, free, counts: () => pressCounts("ask:ask_1", performance.now()), queued: (id: string) => [...queuedReplies(id)] };
 (window as any).__ready = true;
 `;
 
@@ -706,12 +710,20 @@ export const listNotes = async (_id: string, a: any) => {
   w.__onAsk?.();
   w.__onAsk = null;
   if (w.__mute) throw new Error("offline");
-  return { notes: w.__goneNotes.includes(a.note) ? [] : [{ id: a.note, batch_state: w.__draftNotes.includes(a.note) ? "draft" : "sent" }], more: false };
+  const said = { notes: w.__goneNotes.includes(a.note) ? [] : [{ id: a.note, batch_state: w.__draftNotes.includes(a.note) ? "draft" : "sent" }], more: false };
+  // What the hub said as it was asked, on its way for as long as the case holds it.
+  if (w.__gate) await w.__gate;
+  return said;
 };
 export const getDeliverable = async (id: string) => ({ deliverable: { id, name: id, archived: false }, head: null, proposed: [] });
 export const listRevisions = async () => ({ revisions: [] });
 export const hubHoldsEdits = () => true;
-export const onDeliverableChanged = (_id: string, _fn: () => void) => () => {};
+const heard = new Map<string, Set<() => void>>();
+export const onDeliverableChanged = (id: string, fn: () => void) => {
+  heard.set(id, (heard.get(id) ?? new Set()).add(fn));
+  return () => void heard.get(id)?.delete(fn);
+};
+(window as any).__changed = (id: string) => [...(heard.get(id) ?? [])].forEach((fn) => fn());
 export async function sendDeliverableCommand(name: string, args: any) {
   // As the hub: one reply on no note, or on a draft, refuses the whole answer.
   for (const r of args.replies ?? []) {
@@ -740,7 +752,7 @@ export function DeliverableView(props: any) {
   const check: any = () => st.why;
   const rev1 = { id: "rev_1", deliverable: id, seq: 1, state: "committed", parents: [], actor: AGENT, summary: "", created_at: 0, byte_size: 1 };
   const tell = (head: any, revisions: any[], edits: any = f.edits ?? null) =>
-    props.onLoaded?.({ deliverable: { id, name: id }, revision: rev1, head, revisions, drafts: (f.draftIds ?? []).length, draftIds: f.draftIds ?? [], edits });
+    props.onLoaded?.({ deliverable: { id, name: id }, revision: rev1, head, revisions, drafts: (f.draftIds ?? []).length, draftIds: f.draftIds ?? [], notesRev: f.notesRev, edits });
   if (f.settleMs === "never") check.settle = () => new Promise(() => {});
   else if (f.settleMs !== undefined) {
     check.settle = () =>
@@ -764,9 +776,10 @@ export function DeliverableView(props: any) {
   props.saveCheck?.(check);
   onCleanup(() => props.saveCheck?.(null));
   if (!f.away) queueMicrotask(() => tell(rev1, [rev1]));
-  // The view reads its notes again and tells these drafts.
-  (w.__tellDrafts ??= {})[id] = (draftIds: string[]) => {
+  // The view reads its notes again and tells these drafts, its newest note at \`notesRev\` (left out, as it was).
+  (w.__tellDrafts ??= {})[id] = (draftIds: string[], notesRev = f.notesRev) => {
     f.draftIds = draftIds;
+    f.notesRev = notesRev;
     tell(rev1, [rev1]);
   };
   return <div class="t-file" data-id={id}>{id}</div>;
@@ -794,6 +807,8 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     await page.until(`document.querySelectorAll(".t-file").length === ${o.pins.length} && !!document.querySelector(${J(btn)})`);
     // Every file told what it holds (`onLoaded`, a microtask after mount).
     await page.run(`new Promise((r) => setTimeout(r, 30))`);
+    // The ask has stood still since a case before closed its What changes? for what arrived.
+    await page.until(`__t.counts()`, 5_000);
     const label = await page.run(`document.querySelector(${J(btn)}).textContent.trim()`);
     const pressedAt = await page.run(`(document.querySelector(${J(btn)}).click(), performance.now())`);
     await page.until(`__m.log.carried.length === 1`, 20_000);
@@ -1077,9 +1092,102 @@ describe("Ask Focus: the held edits go with an answer only once every pinned fil
     await then(`window.__tellDrafts.del_a(["dnt_d"])`);
     assert.equal(await promptOpen(), false, "1 counted before and after, and now it can go");
     assert.deepEqual(await answersShown(), ["Send notes", "Approve"]);
+    await page.until(`__t.counts()`, 5_000);
     await then(`document.querySelector(".akp-answers .btn.pri").click()`);
     await page.until(`__m.log.carried.length === 2`);
     assert.deepEqual(await page.run(`window.__calls.map((c) => c.args)`), [{ ask: "ask_1", attached_note_ids: ["dnt_d"] }], "the draft goes, its reply waits");
+  });
+
+  // waves/active #105807 m2: the answers come under the pointer by themselves, so they are guarded as an ask that moved.
+  test("closed by what arrived, the answers drawn in its place take no press until they have stood a moment", async () => {
+    await answer(OVER_HELD);
+    await page.run(`(__m.reply("del_a", "dnt_1", "Yes"), true)`);
+    // Pressed in the very task that finds them drawn: the tap was on its way to Request changes.
+    const at = await page.run(`(async () => {
+      const end = performance.now() + 5000;
+      while (document.querySelector(".akp-answers .t-changes") && performance.now() < end) await new Promise((r) => setTimeout(r, 0));
+      const counts = __t.counts();
+      for (const b of document.querySelectorAll(".akp-answers .btn")) b.click();
+      return { counts, open: !!document.querySelector(".akp-answers .t-changes") };
+    })()`);
+    assert.deepEqual(at, { counts: false, open: false });
+    await page.run(`new Promise((r) => setTimeout(r, 60))`);
+    assert.deepEqual(await page.run(`[__m.log.held, __m.log.carried.length, window.__calls]`), [["no", "yes"], 1, []], "neither answer went");
+    await page.until(`__t.counts()`, 5_000);
+    await then(`document.querySelector(".akp-answers .btn.pri").click()`);
+    await page.until(`__m.log.carried.length === 2`);
+    assert.deepEqual(await page.run(`window.__calls.map((c) => c.args)`), [{ ask: "ask_1", attached_note_ids: [], replies: [{ note: "dnt_1", body: "Yes" }] }], "Send notes, once it has stood");
+  });
+
+  // waves/active #105807 m3.
+  test("what arrives while What changes?'s mic is in use closes it only once every mic rests, and never with words in it", async () => {
+    await answer(OVER_HELD);
+    await then(`window.__voice("mic_1", true)`);
+    await then(`window.__voice("mic_2", true)`);
+    await then(`__m.reply("del_a", "dnt_1", "Yes")`);
+    assert.equal(await promptOpen(), true, "recording: it stays");
+    await then(`__m.sync()`);
+    await then(`window.__voice("mic_2", false)`);
+    assert.equal(await promptOpen(), true, "one mic still on");
+    await then(`window.__voice("mic_1", false)`);
+    assert.equal(await promptOpen(), false, "no words came of it: what arrived takes over");
+    assert.deepEqual(await answersShown(), ["Send notes (2)", "Approve"]);
+
+    await answer(OVER_HELD);
+    await then(`window.__voice("mic_1", true)`);
+    await then(`__m.reply("del_a", "dnt_1", "Yes")`);
+    // The words land, then the mic rests.
+    await then(`((f) => { f.value = "Shorter"; f.dispatchEvent(new InputEvent("input", { bubbles: true })); window.__voice("mic_1", false); })(document.querySelector(".akp-answers .t-changes"))`);
+    assert.equal(await page.run(`document.querySelector(".akp-answers .t-changes")?.value ?? null`), "Shorter");
+
+    // Nothing arrived meanwhile: the mic resting closes nothing.
+    await answer(OVER_HELD);
+    await then(`window.__voice("mic_1", true)`);
+    await then(`window.__voice("mic_1", false)`);
+    assert.equal(await promptOpen(), true);
+  });
+
+  // waves/active #105807 m1: kept back at the press, or as it arrived; its draft then sent on another device.
+  test("a reply kept back is asked about again once its file's notes changed, and never at a read that found nothing new", async () => {
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } });
+    await then(`window.__asked = []`);
+    await then(`window.__tellDrafts.del_a([])`);
+    await then(`window.__tellDrafts.del_a([])`);
+    await then(`__m.sync()`);
+    assert.deepEqual(await page.run(`window.__asked`), [], "read again, nothing changed: the hub is not asked");
+    await then(`window.__tellDrafts.del_a([], 6)`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d"], "a note changed: once");
+    assert.equal(await promptOpen(), true, "still a draft");
+    await then(`window.__tellDrafts.del_a([])`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d"]);
+    await then(`(window.__draftNotes = [], window.__tellDrafts.del_a([], 7))`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d", "dnt_d"]);
+    assert.equal(await promptOpen(), false, "sent elsewhere: its reply can go");
+    assert.deepEqual(await answersShown(), ["Send notes", "Approve"]);
+  });
+
+  test("a file whose view has not told: a reply kept back is asked about again once the file is said changed", async () => {
+    await answer({ ...OVER_HELD, files: { del_a: { why: null, away: true } } });
+    await then(`window.__asked = []`);
+    await then(`__m.sync()`);
+    assert.deepEqual(await page.run(`[window.__asked, !!document.querySelector(".akp-answers .t-changes")]`), [[], true]);
+    await then(`(window.__draftNotes = [], window.__changed("del_a"))`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d"]);
+    assert.equal(await promptOpen(), false);
+  });
+
+  test("its draft sent while the press was asking about it: asked again as What changes? opens, not left waiting", async () => {
+    await page.run(`(window.__m?.dispose(), window.__m = __t.mount(${J({ ...OVER_HELD, files: { del_a: { why: null, notesRev: 5 } } })}), true)`);
+    await page.until(`!!document.querySelector(".akp-answers .btn.pri")`);
+    await page.until(`__t.counts()`, 5_000);
+    await then(`null`);
+    await then(`(window.__gate = new Promise((r) => (window.__open = r)), document.querySelector(".akp-answers .btn.pri").click())`);
+    assert.deepEqual(await page.run(`window.__asked`), ["dnt_d"]);
+    await then(`(window.__draftNotes = [], window.__tellDrafts.del_a([], 6), window.__gate = null, window.__open())`);
+    await page.until(`__m.log.carried.length === 1`);
+    await then(`null`);
+    assert.deepEqual(await page.run(`[__m.log.carried[0].ok, window.__asked]`), ["prompted", ["dnt_d", "dnt_d"]]);
+    assert.equal(await promptOpen(), false);
   });
 
   test("a reply the send skips for its stand-in is never counted: Request changes asks what to change at the press", async () => {
@@ -1251,6 +1359,8 @@ import { ModelContext } from ${J(resolve(SRC, "model.ts"))};
 import { brief } from ${J(resolve(SRC, "route.ts"))};
 import { flushDeliverableCarry } from ${J(resolve(SRC, "deliverables/carry.ts"))};
 import { clearReplies, queueReply, queuedReplies } from ${J(resolve(SRC, "deliverables/replyQueue.ts"))};
+import { notifyDeliverableChanged } from ${J(resolve(SRC, "deliverables/deliverableBus.ts"))};
+import { phase, stage } from ${J(resolve(SRC, "dictation/record.ts"))};
 
 const w = window as any;
 const AGENT = { kind: "thread", thread: "thr_agent" };
@@ -1268,7 +1378,7 @@ w.__read = async (name: string, args: any = {}) => {
   if (name === "deliverables.pins") return { subject: args, deliverables: [pinned], pins: [] };
   if (name === "deliverables.get") return { deliverable, head, proposed: [], proposed_count: 0, notes: { open: 1, resolved: 0, drafts: 0 } };
   if (name === "deliverables.revisions") return { deliverable: "del_v", head_revision: "rev_1", revisions: [head] };
-  if (name === "deliverables.notes") return { deliverable: "del_v", notes: w.__notes.filter((n: any) => (!args.note || n.id === args.note) && (!args.batch_state || n.batch_state === args.batch_state) && (!args.status || n.status === args.status)), more: false, ...(args.include_replies ? { include_replies: true } : {}) };
+  if (name === "deliverables.notes") return { deliverable: "del_v", notes: w.__notes.filter((n: any) => (args.note ? n.id === args.note : !w.__unlisted?.includes(n.id)) && (!args.batch_state || n.batch_state === args.batch_state) && (!args.status || n.status === args.status)), more: false, ...(args.include_replies ? { include_replies: true } : {}) };
   throw new Error("the machine is away");
 };
 w.__send = (name: string, args: any) => {
@@ -1300,6 +1410,11 @@ w.__t = {
   queued: () => [...queuedReplies("del_v")],
   brief: () => { const b: any = brief(); return b && { facts: b.facts, carry: b.deliverableCarry ?? null }; },
   start: () => flushDeliverableCarry((brief() as any).deliverableCarry, "thr_new"),
+  /** A note as the hub holds it now, unread here until something reads again (\`changed\`). */
+  put: (id: string, over: any) => void (w.__notes = [...w.__notes.filter((n: any) => n.id !== id), { ...note(id), ...over }]),
+  changed: () => notifyDeliverableChanged("del_v"),
+  stage,
+  phase: () => phase(),
 };
 w.__ready = true;
 `;
@@ -1345,6 +1460,57 @@ describe("an ask's screen and a notice's, mounted, with a reply on a note discar
     assert.deepEqual(await page.run(`({ felt: __felt, sent: __sent, queued: __t.queued() })`), { felt: ["warning"], sent: [], queued: [["dnt_here", "Round them."]] });
   });
 
+  const SEND_NOTES = `[...window.__m.el.querySelectorAll(".akp-answers button")].find((b) => /^Send notes/.test(b.textContent.trim()))`;
+  const FIELD = `window.__m.el.querySelector(".akp-answers.is-req textarea")`;
+  const MIC = `window.__m.el.querySelector(".akp-answers.is-req [data-mic]").dataset.mic`;
+  /** What changes? open and empty, as a press on Send notes for a reply on a note discarded elsewhere opens it. */
+  const prompted = async () => {
+    await page.run(`(__t.stage(null), true)`);
+    await mount("ask", { notes: ["dnt_here"] });
+    await read();
+    await page.run(`(__t.queue("dnt_gone", "Lost"), true)`);
+    await page.until(`!!${SEND_NOTES}`);
+    await page.run(`(${SEND_NOTES}.click(), true)`);
+    await page.until(`!!${FIELD}`);
+    await page.run(`__sleep(50)`);
+  };
+
+  // waves/active #105807 m3 and m2, on the ask's own screen: its composer, its mic, its press guard.
+  test("Ask Focus: a reply arriving while What changes? records never ends the recording; the mic at rest, it takes over, its answers guarded", async () => {
+    await prompted();
+    assert.equal(await page.run(`__t.stage("recording", ${MIC}, { since: Date.now() })`), true);
+    await page.run(`(__t.queue("dnt_here", "Round them."), __sleep(150))`);
+    assert.deepEqual(await page.run(`[!!${FIELD}, __t.phase()]`), [true, "recording"], "still recording");
+    await page.run(`(__t.stage("working", ${MIC}), __sleep(50))`);
+    assert.equal(await page.run(`!!${FIELD}`), true, "writing it down");
+    await page.run(`(__t.stage(null, ${MIC}, { text: "Shorter" }), __sleep(100))`);
+    assert.equal(await page.run(`${FIELD}?.value ?? null`), "Shorter", "its words stay, and What changes? with them");
+
+    // Why nothing came is read before anything takes over.
+    await prompted();
+    await page.run(`(__t.stage("recording", ${MIC}, { since: Date.now() }), __t.queue("dnt_here", "Round them."), __sleep(100))`);
+    await page.run(`(__t.stage(null, ${MIC}, { said: "Nothing heard" }), __sleep(100))`);
+    assert.match(await page.run(`${FIELD} ? window.__m.el.querySelector(".akp-answers").textContent : ""`), /Nothing heard/);
+
+    // Cancelled with nothing said: what arrived takes over, and a press already on its way answers nothing.
+    await prompted();
+    await page.run(`(__t.stage("recording", ${MIC}, { since: Date.now() }), __t.queue("dnt_here", "Round them."), __sleep(100))`);
+    const closed = await page.run(`(async () => {
+      __t.stage(null, ${MIC});
+      const end = performance.now() + 5000;
+      while (${FIELD} && performance.now() < end) await new Promise((r) => setTimeout(r, 0));
+      const send = ${SEND_NOTES};
+      send?.click();
+      return [!!${FIELD}, !!send];
+    })()`);
+    assert.deepEqual(closed, [false, true]);
+    await page.run(`__sleep(700)`);
+    assert.deepEqual(await page.run(`__sent`), [], "the press on its way sent nothing");
+    await page.run(`(${SEND_NOTES}.click(), true)`);
+    await page.until(`__sent.some((c) => c.name === "deliverable.answer_review")`);
+    assert.deepEqual(await page.run(`__sent.find((c) => c.name === "deliverable.answer_review").args.replies`), [{ note: "dnt_here", body: "Round them." }]);
+  });
+
   // waves/active #57968 Minor 4: the parts this relies on are tested alone above; here, the notice's own screen.
   test("Notice Focus: opened with it, the file's read lets it go; written since, Start thread neither counts nor sends it", async () => {
     await mount("notice", { notes: ["dnt_here"], replies: [["dnt_gone", "Lost"], ["dnt_here", "Round them."]] });
@@ -1387,6 +1553,49 @@ describe("an ask's screen and a notice's, mounted, with a reply on a note discar
     const one = JSON.parse(await page.until(`!__t.brief().carry.hasQueuedReplies && JSON.stringify(__t.brief())`));
     assert.deepEqual(one.facts.find(([k]) => k === "Notes"), ["Notes", "1 draft"]);
     assert.deepEqual(one.carry, { deliverable: "del_v", draftIds: ["dnt_d"] });
+  });
+});
+
+// waves/active #105807 m1, whole: the real file view, its bytes drawn, tells the ask its notes changed as it reads again.
+describe("an ask's screen whose pinned file is drawn, its reply's draft sent on another device, in Chrome", () => {
+  test("What changes? stays over a read that found nothing new, and closes once the view reads that the note changed", async () => {
+    const h = await harness({
+      entry: SCREEN_ENTRY,
+      stubs: {
+        "sync.ts": SCREEN_SYNC,
+        "platform/haptics.ts": SCREEN_HAPTICS,
+        "deliverables/hubBridge.ts": `export * from ${J(resolve(SRC, "deliverables/hubBridge.ts"))};
+export const fileAddressOf = async () => ({ url: "data:text/markdown,Plan", local: false, crossOrigin: false });
+`,
+      },
+    });
+    try {
+      const { page } = h;
+      const SEND = `[...window.__m.el.querySelectorAll(".akp-answers button")].find((b) => /^Send notes/.test(b.textContent.trim()))`;
+      const FIELD = `window.__m.el.querySelector(".akp-answers.is-req textarea")`;
+      const asked = () => page.run(`window.__reads.filter((r) => r.args.note === "dnt_d").length`);
+      await page.run(`(window.__m = __t.mount("ask", { notes: ["dnt_here"] }), true)`);
+      await page.until(`window.__reads.some((r) => r.name === "deliverables.notes" && r.args.batch_state === "draft")`);
+      await page.run(`__sleep(400)`);
+      // A draft of someone's the lists read here do not hold, as one made since the last read is not held.
+      await page.run(`(window.__unlisted = ["dnt_d"], __t.put("dnt_d", { batch_state: "draft", rev: 2 }), __t.queue("dnt_d", "Waits"), true)`);
+      await page.until(`!!${SEND}`);
+      await page.run(`(${SEND}.click(), true)`);
+      await page.until(`!!${FIELD}`);
+      await page.run(`__sleep(50)`);
+      const once = await asked();
+      const views = await page.run(`window.__reads.filter((r) => r.name === "deliverables.get").length`);
+      await page.run(`(__t.changed(), true)`);
+      await page.until(`window.__reads.filter((r) => r.name === "deliverables.get").length > ${views}`);
+      await page.run(`__sleep(200)`);
+      assert.equal(await page.run(`!!${FIELD}`), true);
+      // The view asks once whether the note it does not hold is there (`dropGoneReplies`); the ask adds nothing to it.
+      assert.equal(await asked(), once + 1, "nothing changed: the ask asks nothing of its own");
+      await page.run(`(window.__unlisted = [], __t.put("dnt_d", { rev: 3 }), __t.changed(), true)`);
+      await page.until(`!${FIELD} && !!${SEND}`, 5_000);
+    } finally {
+      await h.close();
+    }
   });
 });
 

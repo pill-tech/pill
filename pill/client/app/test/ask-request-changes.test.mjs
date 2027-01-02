@@ -105,7 +105,8 @@ test("the wiring: AskView hands the pin its part, AskPin asks first, the bar and
   // A request too old to open again takes its words, still held as sent, with it: before notes take over, too.
   const letGo = pin.indexOf('if (recalled && "letGo" in recalled) hold(ask, part, { note: undefined, dictated: undefined });');
   assert.ok(letGo > 0 && letGo < pin.indexOf("if (noted) {", letGo - 400), "let go before Send notes can carry them");
-  assert.match(pin, /if \(arrived && untrack\(requesting\) && !untrack\(reqText\)\.trim\(\)\) dropRequest\(ask, part\);/, "notes arriving take over only an empty composer");
+  assert.match(pin, /if \(arrived && !voiced && untrack\(requesting\) && !untrack\(reqText\)\.trim\(\)\) \{\s+moved\(\[`ask:\$\{ask\}`\]\);\s+dropRequest\(ask, part\);/, "notes arriving take over only an empty composer whose mic rests, and the answers drawn in its place are guarded");
+  assert.match(read("asks/Questions.tsx"), /props\.onVoice\?\.\(voice\.mic, on\);/, "the composer tells the pin while its mic is in use");
   assert.match(pin, /shouldPromptForChanges\(\{ notes: totalNotes\(\), hasComment: commentHeld\(heldOf\(props\.ask, props\.part\)\), composerOpen: requesting\(\) \}\)/);
   // The field above its buttons: a stray second tap lands in it.
   const bar = read("asks/Questions.tsx");
@@ -471,6 +472,8 @@ test("Request changes asks what changes first: pinned inline, Escape and Cancel,
     await app.until(`!!${nc1}.querySelector('.akp-req textarea')`, 5_000);
     await notePage(app, nc1, "Say which week.");
     await app.until(`!${nc1}.querySelector('.akp-req') && ${J(J(["*Send notes", "Approve"]))} === JSON.stringify(${pinButtons(nc1)})`, 10_000);
+    // The answers came under the pointer by themselves: they take a press once they have stood a moment (`focusQueue.ts`).
+    await sleep(600);
     await app.run(clickText(nc1, ".akp-answers > button", "Send notes"));
     const sn = await answerOf(n1.ask);
     assert.deepEqual(sn.value, { kind: "no" }, "Send notes, one tap");

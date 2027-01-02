@@ -123,6 +123,8 @@ export interface DeliverableLoaded {
   drafts: number;
   /** The member's own drafts' ids, for an answer that carries them (`deliverable.answer_review`). */
   draftIds: readonly string[];
+  /** The newest row revision among the notes read: another one only once a note changed, never at a read again alone. */
+  notesRev?: number;
   /** The member's edits the file's thread has not been sent yet (`#19158` 2.3), for a host's own send. */
   edits: UnreturnedEditsSummary | null;
 }
@@ -916,7 +918,8 @@ export function DeliverableView(props: DeliverableViewProps) {
     const r = untrack(record);
     if (!r || !props.onLoaded) return;
     const drafts = ownDrafts(untrack(notes), me());
-    props.onLoaded({ deliverable: r, revision: untrack(shown), head: untrack(head), revisions: untrack(revisions), drafts: drafts.length, draftIds: drafts.map((d) => d.id), edits: untrack(edits) });
+    const notesRev = untrack(notes).reduce((most, n) => Math.max(most, n.rev ?? 0), 0);
+    props.onLoaded({ deliverable: r, revision: untrack(shown), head: untrack(head), revisions: untrack(revisions), drafts: drafts.length, draftIds: drafts.map((d) => d.id), notesRev, edits: untrack(edits) });
   };
   createEffect(
     () => [notes(), revisions(), head(), edits()] as const,

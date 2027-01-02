@@ -985,6 +985,12 @@ export function RequestComposer(props: RequestComposerProps): JSX.Element {
   let send: HTMLButtonElement | undefined;
   const voice = useVoiceHost();
   onCleanup(() => field && props.area(field, false));
+  // Told while its mic is in use, so notes arriving never close it under a recording (`AskPin`).
+  const voiced = createMemo(() => voice.on() || !!voice.notice());
+  createEffect(voiced, (on) => {
+    props.onVoice?.(voice.mic, on);
+  });
+  onCleanup(() => props.onVoice?.(voice.mic, false));
   const grow = (el: HTMLTextAreaElement) => {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;

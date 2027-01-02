@@ -39,6 +39,7 @@ import { PINS_SLOW_MS, SETTLE_PINS_MS, approvalCheck, askPinModel, askPinsWords,
 import { letFocusGo, PinFrame } from "./PinFrame";
 import { heldNow, heldOf, hold } from "./held";
 import { commentHeld } from "./commentFold";
+import { moved } from "./focusQueue";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { PinsFailed, PinsWait } from "./PinsWait";
 import { hubMap } from "../shell/hubMap";
@@ -453,6 +454,7 @@ export function AskPin(props: {
       // Meanwhile the replies on drafts discarded elsewhere leave the queue: the hub refuses the whole answer for one.
       // Asked here once for every file, loaded or not, so a file's own read below never asks again.
       const named = pins().map((p) => [p.deliverable, repliesNamedSince(p.deliverable)] as const);
+      const askedAt = notesAt();
       const checked = Promise.all(pins().map(async (p) => [p.deliverable, await dropGoneReplies(p.deliverable)] as const));
       const files = await pinCarries(
         pins().map((p) => p.deliverable),
@@ -497,7 +499,7 @@ export function AskPin(props: {
         // change first, as `press` does with no notes, never a no that says nothing.
         if (verdict === "no" && noted && !carries && props.part !== undefined && prompts() && shouldPromptForChanges({ notes: Math.max(0, props.extraNotes ?? 0), hasComment: commentHeld(heldOf(props.ask, props.part)), composerOpen: requesting() })) {
           for (const r of replies) r.done(false);
-          openRequest();
+          openRequest(askedAt);
           return "prompted";
         }
         if (carries) {
@@ -593,6 +595,16 @@ export function AskPin(props: {
   /** Its words as typed or spoken: held on the part only as the request goes, so Cancel never leaves them on Approve. */
   const [reqText, setReqText] = createSignal("", { ownedWrite: true });
   const [reqDictated, setReqDictated] = createSignal(false, { ownedWrite: true });
+  /** What changes?'s mics in use (`onVoice`), by id: one field is drawn inline, and one in the overlay's foot. */
+  const [reqMics, setReqMics] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  const onVoice = (mic: string, on: boolean) =>
+    setReqMics((was) => {
+      if (was.has(mic) === on) return was;
+      const next = new Set(was);
+      if (on) next.add(mic);
+      else next.delete(mic);
+      return next;
+    });
   /** What Changes?'s fields as drawn (inline, in the overlay's foot): the one in view takes the caret. */
   const reqAreas = new Set<HTMLTextAreaElement>();
   const inView = (el: HTMLElement) => el.isConnected && el.getClientRects().length > 0 && !el.closest("[inert]");
@@ -624,23 +636,33 @@ export function AskPin(props: {
    * and kept back by the send. So while What changes? is open, one is an arrival only once the hub says it can go.
    */
   const countedReplies = () => pins().flatMap((p) => repliesGoing(p.deliverable, draftsOn(p)).map((note) => ({ deliverable: p.deliverable, note, key: `${p.deliverable}\0${note}` })));
-  /** Those the hub was asked about for the prompt open now, or that the send it opened after kept back. */
-  let repliesAsked = new Set<string>();
+  /**
+   * Where each pinned file's notes stand as known here: another word once one changed (`notesRev`, as its view reads it
+   * again), or, for a file whose view has not told, once the pins are read again (`again`).
+   */
+  const notesAt = (): ReadonlyMap<string, string> => new Map(pins().map((p) => [p.deliverable, ((rev) => (rev === undefined ? `again ${again()}` : `rev ${rev}`))(loaded().get(p.deliverable)?.notesRev)]));
+  /**
+   * Those the hub was asked about for the prompt open now, or that the send it opened after kept back, each with where
+   * its file's notes stood then (`notesAt`).
+   */
+  let repliesAsked = new Map<string, string | undefined>();
   /** Those of them that can go: not on a draft, or the hub could not say. */
   const [repliesCleared, setRepliesCleared] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
   /** What is known to go with the answer: the drafts, the ask's own notes, and the replies cleared. */
   const sendableNotes = createMemo(() => totalNotes() - countedReplies().filter((r) => !repliesCleared().has(r.key)).length);
   createEffect(
-    () => (requesting() ? countedReplies() : null),
-    (counted) => {
-      if (!counted) return;
+    () => (requesting() ? { counted: countedReplies(), at: notesAt(), cleared: repliesCleared() } : null),
+    (now) => {
+      if (!now) return;
+      const { counted, at, cleared } = now;
       // One no longer counted (sent, removed, its draft told) is asked about again if it comes back.
       const keys = new Set(counted.map((r) => r.key));
-      for (const key of [...repliesAsked]) if (!keys.has(key)) repliesAsked.delete(key);
+      for (const key of [...repliesAsked.keys()]) if (!keys.has(key)) repliesAsked.delete(key);
       setRepliesCleared((was) => ([...was].every((key) => keys.has(key)) ? was : new Set([...was].filter((key) => keys.has(key)))));
       const asked = repliesAsked;
-      const fresh = counted.filter((r) => !asked.has(r.key));
-      for (const r of fresh) asked.add(r.key);
+      // One kept back is asked about again only once its file's notes changed: its draft may have been sent elsewhere.
+      const fresh = counted.filter((r) => !asked.has(r.key) || (!cleared.has(r.key) && asked.get(r.key) !== at.get(r.deliverable)));
+      for (const r of fresh) asked.set(r.key, at.get(r.deliverable));
       for (const id of new Set(fresh.map((r) => r.deliverable))) {
         const mine = fresh.filter((r) => r.deliverable === id);
         const here = new Set([...untrack(() => queuedReplies(id)).keys()].filter((note) => !mine.some((r) => r.note === note)));
@@ -653,9 +675,10 @@ export function AskPin(props: {
       }
     },
   );
-  const openRequest = () => {
-    // Every reply still counted was just kept back by the send (`carry`); opened at the press, there is none.
-    repliesAsked = new Set(countedReplies().map((r) => r.key));
+  const openRequest = (at = notesAt()) => {
+    // Every reply still counted was just kept back by the send (`carry`), which asked at `at`; opened at the press,
+    // there is none.
+    repliesAsked = new Map(countedReplies().map((r) => [r.key, at.get(r.deliverable)]));
     setRepliesCleared(new Set<string>());
     setRequesting(true);
     flush();
@@ -693,11 +716,14 @@ export function AskPin(props: {
   // Arriving is more that can go (`sendableNotes`), never the same ones told again by a sync, nor a reply counted that
   // the send keeps back (on a note still a draft): the prompt then stays for the words. Once the file's view tells that
   // draft, the draft itself can go, and it takes over though the count is the same.
+  // Nor does it take over while What changes?'s mic is in use, as closing it would end the recording: what arrived
+  // meanwhile counts as arriving once the mic rests, and takes over then if no words came of it. The answers drawn in its
+  // place come under the pointer by themselves, so a press already on its way there never answers (`focusQueue.ts`).
   let reqFor = "";
   let wasSendable = 0;
   createEffect(
-    () => [props.ask, props.part ?? "", props.answerable && props.verdict, totalNotes(), sendableNotes()] as const,
-    ([ask, part, can, notes, sendable]) => {
+    () => [props.ask, props.part ?? "", props.answerable && props.verdict, totalNotes(), sendableNotes(), reqMics().size > 0] as const,
+    ([ask, part, can, notes, sendable, voiced]) => {
       const k = `${ask}\0${part}`;
       if (k !== reqFor) {
         reqFor = k;
@@ -708,14 +734,17 @@ export function AskPin(props: {
       }
       const noted = notes > 0;
       const arrived = sendable > wasSendable;
-      wasSendable = sendable;
+      wasSendable = voiced ? Math.min(wasSendable, sendable) : sendable;
       if (!part) return;
       // The part's own words win over the copy (edited on a thread's card since the Undo); a request too old to open
       // again takes its words, still held as sent, with it (`recallRequest`).
       const recalled = recallRequest(ask, part, heldNow(ask, part));
       if (recalled && "letGo" in recalled) hold(ask, part, { note: undefined, dictated: undefined });
       if (noted) {
-        if (arrived && untrack(requesting) && !untrack(reqText).trim()) dropRequest(ask, part);
+        if (arrived && !voiced && untrack(requesting) && !untrack(reqText).trim()) {
+          moved([`ask:${ask}`]);
+          dropRequest(ask, part);
+        }
         return;
       }
       if (!can || untrack(requesting)) return;
@@ -810,6 +839,7 @@ export function AskPin(props: {
                 if (spoken) setReqDictated(true);
                 else if (!v.trim()) setReqDictated(false);
               }}
+              onVoice={onVoice}
               onCancel={cancelRequest}
               onSend={sendRequest}
             />
