@@ -185,6 +185,24 @@ impl Takeovers {
     fn desktops(&self) -> std::sync::MutexGuard<'_, Desktops> {
         self.desktops.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    /// `line` takes the desktop `at` over. Its task may be aborted, and the
+    /// line said to have closed, while this is carried out on another thread:
+    /// a hand put on the desktop after that would never be let go of. So
+    /// whether the line is `open` is asked once its hand is there: no longer
+    /// open, it has left again, and still open, it closes after this.
+    fn take(&self, at: Desktop, line: u64, member: MemberId, now: Instant, open: impl FnOnce() -> bool) {
+        self.desktops().take(at, line, member, now);
+        if !open() {
+            self.line_closed(line, now);
+        }
+    }
+
+    /// `line` drives nothing more: a desktop left with nobody has its while
+    /// from now.
+    fn line_closed(&self, line: u64, now: Instant) {
+        self.desktops().leave(now, |_, of, _| of == line);
+    }
 }
 
 /// Whether `member` may drive the desktop of `thread`: the workspace's owner,
@@ -241,7 +259,7 @@ impl super::Nodes {
 
     /// A screen's line closed: what it drove is handed back after a while.
     pub(crate) fn cua_line_closed(&self, line: u64) {
-        self.inner.cua_takeovers.desktops().leave(Instant::now(), |_, of, _| of == line);
+        self.inner.cua_takeovers.line_closed(line, Instant::now());
     }
 }
 
@@ -285,7 +303,8 @@ impl Inner {
                     return Err(AWAY);
                 }
                 self.cua_takeover_watch();
-                self.cua_takeovers.desktops().take((node, thread.clone()), line, member.clone(), Instant::now());
+                let open = || self.lines.get().is_some_and(|lines| lines.line_open(line));
+                self.cua_takeovers.take((node, thread.clone()), line, member.clone(), Instant::now(), open);
                 Ok(())
             }
             // Handed back already, or let go: there is nothing left to do.
@@ -459,6 +478,43 @@ mod tests {
         desktops.weigh(&human, now + 4 * SEC);
         desktops.weigh(&agent, now + 5 * SEC);
         assert!(desktops.0.is_empty(), "and over once it said so");
+    }
+
+    /// A line aborted as its takeover is carried out on another thread, at
+    /// each point it can be said to have closed: before its hand is on the
+    /// desktop, and just after. Either way the desktop is handed back after
+    /// the while any line that left has, and not before.
+    #[test]
+    fn a_line_that_closes_while_it_takes_a_desktop_over_keeps_no_hand_on_it() {
+        for after in [false, true] {
+            let (one, now) = (at(1), Instant::now());
+            let human = says(&one, CuaController::Human);
+            let takeovers = Takeovers::default();
+            if !after {
+                takeovers.line_closed(1, now);
+            }
+            takeovers.take(one.clone(), 1, owner(), now, || {
+                if after {
+                    takeovers.line_closed(1, now);
+                }
+                false
+            });
+            let mut desktops = takeovers.desktops();
+            assert_eq!(desktops.next_input(1, &one.1, None, 1, |_| Ok(())), Err(NOT_DRIVING), "after: {after}");
+            assert!(desktops.weigh(&human, now + GRACE - SEC).is_empty(), "after: {after}: it has its while");
+            assert_eq!(desktops.weigh(&human, now + GRACE), std::slice::from_ref(&one), "after: {after}");
+        }
+        // One still open drives on, and leaves as it closes; another's hand
+        // on the same desktop is never let go of for it.
+        let (one, now) = (at(1), Instant::now());
+        let human = says(&one, CuaController::Human);
+        let takeovers = Takeovers::default();
+        takeovers.take(one.clone(), 1, owner(), now, || true);
+        takeovers.take(one.clone(), 2, owner(), now, || false);
+        assert!(takeovers.desktops().weigh(&human, now + GRACE).is_empty());
+        assert_eq!(takeovers.desktops().next_input(1, &one.1, None, 1, |_| Ok(())), Ok(()));
+        takeovers.line_closed(1, now + GRACE);
+        assert_eq!(takeovers.desktops().weigh(&human, now + 2 * GRACE), [one]);
     }
 
     /// Taken over before the hub started: nobody it knows holds it.

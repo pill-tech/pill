@@ -1224,6 +1224,12 @@ impl Lines {
         }
     }
 
+    /// Whether `line` is open ([`pill_sync::Feed::line_open`]): none is
+    /// before the feed is up.
+    pub fn line_open(&self, line: u64) -> bool {
+        self.feed().is_some_and(|feed| feed.line_open(line))
+    }
+
     /// A terminal's output for `line` alone, waiting `wait` at most for the
     /// room it lacks ([`pill_sync::Feed::to_line_wait`]): a replay pushed
     /// with backpressure.
