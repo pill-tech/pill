@@ -247,6 +247,27 @@ describe("P1-N1: the re-mint rules", () => {
     assert.equal(remint.viewKey({ id: "file:n:/a" }, null), "file:n:/a|");
   });
 
+  test("one address's re-mint is shared: asked for once, waited on in flight, read from once landed, forgotten if it gave nothing", async () => {
+    const shared = remint.sharedRemint();
+    assert.equal(shared.of("/s/1"), null, "none asked for yet");
+    let land;
+    let mints = 0;
+    const mint = () => (mints++, new Promise((r) => (land = r)));
+    const first = shared.ask("/s/1", mint);
+    assert.equal(shared.of("/s/1"), first, "in flight: whoever is refused second waits on it");
+    assert.equal(shared.ask("/s/1", mint), first);
+    assert.equal(shared.of("/s/2"), null, "another address's is its own");
+    await Promise.resolve();
+    land("/s/2");
+    assert.equal(await first, "/s/2");
+    assert.equal(await shared.of("/s/1"), "/s/2", "landed: still the address to read from");
+    assert.equal(mints, 1);
+    for (const nothing of [async () => null, async () => "/s/2", async () => Promise.reject(new Error("offline")), () => { throw new Error("no host"); }]) {
+      assert.equal(await shared.ask("/s/2", nothing), null);
+      assert.equal(shared.of("/s/2"), null, "forgotten: the guard says whether another is asked for");
+    }
+  });
+
   test("Step 4 P2-3: a fresh address that played re-arms the guard for its view; one that never loads does not", () => {
     const g = remint.remintGuard();
     const v1 = remint.viewKey({ id: "del_1" }, { id: "rev_1" });

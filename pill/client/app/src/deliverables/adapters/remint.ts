@@ -97,6 +97,36 @@ export function remintGuard(most = REMINT_MOST): { take(view: string, fast?: boo
 }
 
 /**
+ * One re-mint of an address for everyone reading from it (a PDF's parts, and Edit's whole read): `ask(stale, mint)` mints
+ * a fresh address for the one that ran out, or gives the re-mint already asked for it; `of(stale)` is that re-mint, in
+ * flight or landed, and null when there is none, so a reader refused second waits on it and never spends the guard. One
+ * that gave nothing (null, a throw, the same address again) is forgotten: the guard says whether another may be asked.
+ */
+export function sharedRemint(): { ask(stale: string, mint: () => Promise<string | null>): Promise<string | null>; of(stale: string): Promise<string | null> | null } {
+  let last: { stale: string; fresh: Promise<string | null> } | null = null;
+  const of = (stale: string) => (last?.stale === stale ? last.fresh : null);
+  return {
+    of,
+    ask(stale, mint) {
+      const asked = of(stale);
+      if (asked) return asked;
+      const mine: { stale: string; fresh: Promise<string | null> } = {
+        stale,
+        fresh: (async () => mint())()
+          .catch(() => null)
+          .then((url) => {
+            if (url && url !== stale) return url;
+            if (last === mine) last = null;
+            return null;
+          }),
+      };
+      last = mine;
+      return mine.fresh;
+    },
+  };
+}
+
+/**
  * Whether a PDF read by range (`pdfRange.ts`) may mint its address again, `ageMs` after the address that ran out was
  * taken. One read from past the hub's idle time ran out as tickets do: the guard is armed again first, so a second, a
  * third idle pause on the same document is minted again too (`#26567` P1-2). One refused at once (soon after it was

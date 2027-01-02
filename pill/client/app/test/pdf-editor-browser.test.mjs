@@ -23,7 +23,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { samplePdf } from "./pdf-fixtures.mjs";
+import { farPdf, rtlPdf, samplePdf } from "./pdf-fixtures.mjs";
 import { PAGE_DRAWN } from "./pdf-page-drawn.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { evalInSession, wordsSaid } from "./browser.mjs";
@@ -161,7 +161,7 @@ function mount(o: any) {
   const d = { id: "del_pdf", name: "Supplier contract.pdf", media_type: "application/pdf", source: { kind: "artifact", attachment: "att_p" }, scope: "owner", revision_count: 2, head_revision: "rev_2", thread: "thr_a", archived: false, created_at: 0, updated_at: 0, created_by: AGENT, rev: 0, created_rev: 0 };
   const r = { id: "rev_2", deliverable: "del_pdf", seq: 2, state: "committed", parents: ["rev_1"], actor: AGENT, summary: "Drafted", created_at: 0, byte_size: 1000 };
   const r1 = { id: "rev_1", deliverable: "del_pdf", seq: 1, state: "committed", parents: [], actor: AGENT, summary: "First draft", created_at: 0, byte_size: 900 };
-  const log = { saved: [] as any[] };
+  const log = { saved: [] as any[], mints: 0 };
   const [url, setUrl] = createSignal(o.url ?? "/f/contract.pdf");
   /** \`gate\`: every save waits to land until \`land()\`. */
   let land = () => {};
@@ -197,9 +197,16 @@ function mount(o: any) {
     if (!next || !c) return void setCmp(next && c);
     setCmp({ revision: next.id ? { ...r1, id: next.id, seq: 0, summary: "Older still" } : { ...c.revision }, fileUrl: next.fileUrl ?? c.fileUrl });
   };
+  /** \`remint\`: the host mints the file's address again, each asked for waiting till \`mint(next)\` gives it. */
+  let mint = (_next: string) => {};
+  const remint = () => {
+    log.mints++;
+    return new Promise<string>((r) => (mint = (next) => (setUrl(next), r(next))));
+  };
   const dispose = render(
     () => (
       <DeliverableSurface
+        remintFileUrl={o.remint ? remint : undefined}
         deliverable={dl()}
         revision={rev()}
         fileUrl={url()}
@@ -227,7 +234,7 @@ function mount(o: any) {
     const range = new RelayRangeSource(async (from: number, n: number) => ({ bytes: bytes.slice(from, from + n), size: bytes.length }));
     setUrl(holdLocalRange(range, () => range.close()));
   };
-  return { el, log, reread, setBefore, toRelay, land: () => land(), url, dispose: () => (dispose(), el.remove()) };
+  return { el, log, reread, setBefore, toRelay, land: () => land(), mint: (next: string) => mint(next), move: (to: string) => setUrl(to), url, dispose: () => (dispose(), el.remove()) };
 }
 
 // The app's icons, in the page as main.tsx puts them: the surface's tools and the PDF's own row are drawn, not blank.
@@ -266,6 +273,18 @@ const HELPERS = `
     const v = document.querySelector(".dla-pdf-view");
     return c && v ? [c.width, c.height, c.style.width, c.style.height, v.clientWidth].join(" ") : null;
   };
+  // What the page asks of pdf.js's worker, at its port: \`holdOutline\` keeps every read of a file's bookmarks till
+  // \`letOutline()\`, and \`spoil\` blanks the bytes of every document opened, so that none of them opens.
+  window.__ask = { holdOutline: false, held: [], spoil: false, spoilt: 0 };
+  {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m?.action === "GetOutline" && window.__ask.holdOutline) return void window.__ask.held.push(() => post.call(this, m, ...rest));
+      if (m?.action === "GetDocRequest" && window.__ask.spoil && m.data?.data) m.data.data.fill(0), window.__ask.spoilt++;
+      return post.call(this, m, ...rest);
+    };
+    window.__ask.letOutline = () => { window.__ask.holdOutline = false; for (const go of window.__ask.held.splice(0)) go(); };
+  }
   true;
 `;
 
@@ -276,27 +295,41 @@ const OLDER = samplePdf({ words: "Invoice 2026 net 30 total due", field: false }
 const SERVED = new Map();
 const GONE = new Set();
 const AFTER = samplePdf({ words: "Invoice 2026 SECRET-42 total due" });
+/** One bookmark, and no mark of its own: what its rail has to show is its outline alone. */
+const MARKED = samplePdf({ field: false, bookmark: "Totals" });
+/** Three pages, for a page to be kept. */
+const THREE = rtlPdf();
+/** Read by range, its second page's words in a part of their own; `WHOLE`: the GETs of each address for all of it. */
+const FAR = farPdf();
+const WHOLE = new Map();
 /**
  * `/f/slow.pdf`: the view's own read (by `Range`) begins and stops there, till `land` sends the rest or `fail` breaks
  * it off. Edit's whole read is answered at once, or kept too (`holdWhole`) till `whole` is called.
  */
 const slow = {
+  file: AFTER,
   base: null,
   holdWhole: false,
   whole: null,
-  land: () => new Promise((r) => slow.base.end(Buffer.from(AFTER.subarray(100)), r)),
+  // (Settled too when the view let go of the read: its connection closes, and nothing more is sent.)
+  land: () =>
+    new Promise((r) => {
+      if (slow.base.destroyed) return r();
+      slow.base.once("close", r);
+      slow.base.end(Buffer.from(slow.file.subarray(100)), r);
+    }),
   fail: () => slow.base.destroy(),
   reset: () => {
     slow.base?.destroy();
-    Object.assign(slow, { base: null, holdWhole: false, whole: null });
+    Object.assign(slow, { file: AFTER, base: null, holdWhole: false, whole: null });
   },
   answer(req, res) {
-    res.writeHead(200, { "content-type": "application/pdf", "content-length": AFTER.length, "cache-control": "no-store" });
+    res.writeHead(200, { "content-type": "application/pdf", "content-length": slow.file.length, "cache-control": "no-store" });
     if (req.headers.range) {
       slow.base = res;
-      return void res.write(Buffer.from(AFTER.subarray(0, 100)));
+      return void res.write(Buffer.from(slow.file.subarray(0, 100)));
     }
-    const whole = () => res.end(Buffer.from(AFTER));
+    const whole = () => res.end(Buffer.from(slow.file));
     if (slow.holdWhole) slow.whole = whole;
     else whole();
   },
@@ -331,7 +364,16 @@ async function harness(flags = []) {
       const path = requestPath(req, res);
       if (path === null) return;
       if (path.startsWith("/f/")) SERVED.set(path, (SERVED.get(path) ?? 0) + 1);
+      if (!req.headers.range) WHOLE.set(path, (WHOLE.get(path) ?? 0) + 1);
       if (GONE.has(path)) return void res.writeHead(404).end();
+      if (path.startsWith("/f/far-")) {
+        const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
+        const [from, to] = m ? [Number(m[1]), Math.min(Number(m[2]), FAR.length - 1)] : [0, FAR.length - 1];
+        res.writeHead(m ? 206 : 200, { "content-type": "application/pdf", "content-length": to - from + 1, "cache-control": "no-store", ...(m ? { "content-range": `bytes ${from}-${to}/${FAR.length}` } : {}) });
+        return void res.end(Buffer.from(FAR.subarray(from, to + 1)));
+      }
+      const file = path.startsWith("/f/marked-") ? MARKED : path === "/f/three.pdf" ? THREE : null;
+      if (file) return void res.writeHead(200, { "content-type": "application/pdf", "content-length": file.length }).end(Buffer.from(file));
       if (path === "/f/slow.pdf") return void slow.answer(req, res);
       if (path === "/f/older.pdf") return void res.writeHead(200, { "content-type": "application/pdf", "content-length": OLDER.length }).end(Buffer.from(OLDER));
       if (path === "/f/contract.pdf") return void res.writeHead(200, { "content-type": "application/pdf", "content-length": AFTER.length }).end(Buffer.from(AFTER));
@@ -517,6 +559,120 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
     }
   });
 
+  /** The view hears a sideways swipe and a pinch, and marks a press: on the element on screen now. */
+  const heard = async (page, where) => {
+    assert.equal(await page.run(`document.querySelectorAll(".dla-pdf-view[data-pinch-zoom]").length`), 1, `${where}: a pinch is listened for`);
+    const marked = await page.run(`(() => {
+      const v = document.querySelector(".dla-pdf-view");
+      v.removeAttribute("data-by-pointer");
+      v.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2 }));
+      return v.hasAttribute("data-by-pointer");
+    })()`);
+    assert.equal(marked, true, `${where}: a press in the view marks it`);
+    const pageNow = `document.querySelector(".dla-pageno input")?.value ?? null`;
+    const was = Number(await page.run(pageNow));
+    assert.ok(was >= 1, `${where}: the page field says the page (${was})`);
+    // Never cancelled is never heard: a page swipe's every wheel is the view's own.
+    assert.equal(await page.run(`!document.querySelector(".dla-pdf-view").dispatchEvent(new WheelEvent("wheel", { deltaX: 90, deltaY: 0, bubbles: true, cancelable: true }))`), true, `${where}: a sideways swipe is the view's`);
+    await page.until(`${pageNow} === "${was + 1}"`);
+  };
+
+  test("a notice that clears gives the page back its swipe, its pinch and its press", async () => {
+    const { page } = h;
+    await page.run(`(sessionStorage.clear(), true)`);
+    GONE.add("/f/gone.pdf");
+    await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", url: "/f/three.pdf" }); true`);
+    try {
+      await page.until("window.__pageDrawn()", 30_000);
+      await heard(page, "first opened");
+      await page.run(`window.__m.move("/f/gone.pdf"); true`);
+      await page.until(`!!document.querySelector(".dla-notice-t") && !document.querySelector(".dla-pdf-view")`);
+      await page.run(`window.__m.move("/f/three.pdf"); true`);
+      await page.until("window.__pageDrawn()", 30_000);
+      await heard(page, "opened again after the notice");
+      // A view whose first open failed, before there was anything to listen on.
+      await page.run(`(window.__m.dispose(), window.__m = window.__t.mount({ placement: "fullpage", theme: "light", url: "/f/gone.pdf" }), true)`);
+      await page.until(`!!document.querySelector(".dla-notice-t")`);
+      await page.run(`window.__m.move("/f/three.pdf"); true`);
+      await page.until("window.__pageDrawn()", 30_000);
+      await heard(page, "opened after a first failure");
+    } finally {
+      GONE.delete("/f/gone.pdf");
+      await page.run(`window.__m.dispose(); true`);
+    }
+  });
+
+  for (const first of ["the page", "Edit"])
+    test(`a ticket that ran out under the page and Edit both, ${first} finding it first: one fresh address serves both`, async () => {
+      const { page } = h;
+      const [old, fresh] = first === "Edit" ? ["/f/far-1.pdf", "/f/far-2.pdf"] : ["/f/far-3.pdf", "/f/far-4.pdf"];
+      await page.run(`(sessionStorage.clear(), true)`);
+      await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", remint: true, url: ${J(old)} }); true`);
+      const until = async (what, ready) => {
+        for (const end = Date.now() + 20_000; !ready(); await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, `in time: ${what}`);
+      };
+      try {
+        await page.until("window.__pageDrawn()", 30_000);
+        await page.until(`!!document.querySelector(".pdfe-toggle")`);
+        // The ticket runs out: nothing more is read from it.
+        GONE.add(old);
+        const turn = async () => {
+          const was = SERVED.get(old);
+          await page.run(`window.__btn("Next page").click()`);
+          await until("the second page's part is refused", () => SERVED.get(old) > was);
+        };
+        const edit = async () => {
+          await page.run(`document.querySelector(".pdfe-toggle").click()`);
+          await until("Edit's whole read is refused", () => WHOLE.get(old) >= 1);
+        };
+        for (const ask of first === "Edit" ? [edit, turn] : [turn, edit]) {
+          await ask();
+          await page.until(`window.__m.log.mints === 1`);
+        }
+        await new Promise((r) => setTimeout(r, 300));
+        assert.equal(await page.run(`!!document.querySelector(".dla-lost")`), false, "the page's part waits on the address being minted, never said to be lost");
+        await page.run(`window.__m.mint(${J(fresh)}); true`);
+        await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
+        await page.until(`window.__ink() > 0`, 30_000);
+        assert.deepEqual(await page.run(`({ mints: window.__m.log.mints, lost: !!document.querySelector(".dla-lost"), notice: document.querySelector(".dla-notice-t")?.textContent ?? null, page: document.querySelector(".dla-pageno input")?.value ?? null })`), { mints: 1, lost: false, notice: null, page: "2" });
+        assert.equal(WHOLE.get(fresh), 1, "the whole file read once from the fresh address");
+      } finally {
+        GONE.delete(old);
+        await page.run(`window.__m.dispose(); true`);
+      }
+    });
+
+  test("a save that lands before its edit is drawn leaves the document on screen open, on its page", async () => {
+    const { page } = h;
+    await page.run(`(sessionStorage.clear(), true)`);
+    await page.run(`window.__m = window.__t.mount({ placement: "fullpage", theme: "light", gate: true, url: "/f/three.pdf" }); true`);
+    const pageNow = `document.querySelector(".dla-pageno input")?.value ?? null`;
+    const was = SERVED.get("/f/rev_3.pdf") ?? 0;
+    try {
+      await page.until("window.__pageDrawn()", 30_000);
+      await page.until(`!!document.querySelector(".pdfe-toggle")`);
+      await page.run(`document.querySelector(".pdfe-toggle").click()`);
+      await page.until(`!!window.__btn("Add a blank page") && !window.__btn("Add a blank page").disabled`, 30_000);
+      // The edit's own bytes open no document: it is staged and saved, never drawn.
+      await page.run(`(window.__ask.spoil = true, window.__btn("Add a blank page").click(), true)`);
+      await page.until(`window.__ask.spoilt > 0 && document.body.textContent.includes("This edit couldn't be drawn")`);
+      await page.until(`window.__m.log.saved.length === 1`);
+      await page.until(`${pageNow} === "2"`);
+      await page.run(`window.__m.land(); true`);
+      await page.until(`window.__m.url() === "/f/rev_3.pdf"`);
+      await new Promise((r) => setTimeout(r, 500));
+      assert.equal(await page.run(pageNow), "2", "the page is kept");
+      // The document on screen still gives its pages: one not drawn before.
+      await page.run(`window.__btn("Next page").click()`);
+      await page.until(`${pageNow} === "3"`);
+      const words = `(document.querySelector(".dla-pdf .textLayer")?.textContent ?? "")`;
+      await page.until(`${words}.includes("Signatures")`);
+      assert.equal((SERVED.get("/f/rev_3.pdf") ?? 0) - was, 0, "its own save is never read again");
+    } finally {
+      await page.run(`(window.__ask.spoil = false, window.__m.dispose(), sessionStorage.clear(), true)`);
+    }
+  });
+
   describe("staged edits over a revision still opening", () => {
     const readout = `(document.querySelector(".dla-pdf .dla-readout")?.textContent ?? "")`;
     const at = `({ of: ${readout}.match(/of \\d+/)?.[0] ?? null, notice: document.querySelector(".dla-notice-t")?.textContent ?? null, ink: window.__ink() > 0 })`;
@@ -593,10 +749,40 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
         await page.until(`${readout}.includes("of 2") && window.__ink() > 0`, 30_000);
         assert.deepEqual(await page.run(at), DRAWN);
         await turns(page);
+        await heard(page, "the notice cleared by the edit drawn");
       } finally {
         await clean(page);
       }
     });
+
+    for (const { what, url, before, after } of [
+      { what: "its bookmarks still being read", url: "/f/marked-1.pdf", before: () => {}, after: (page) => page.run(`(window.__ask.letOutline(), true)`) },
+      { what: "still opening", url: "/f/slow.pdf", before: () => (slow.file = MARKED), after: () => slow.land() },
+    ])
+      test(`the revision's address changes under an edit drawn, ${what}: its outline still comes`, async () => {
+        const { page } = h;
+        await page.run(`(sessionStorage.clear(), true)`);
+        try {
+          before();
+          await page.run(`(window.__ask.holdOutline = ${url !== "/f/slow.pdf"}, true)`);
+          await addPage(page, url);
+          if (url !== "/f/slow.pdf") await page.until(`window.__ask.held.length === 1`);
+          await page.run(`window.__m.move("/f/marked-2.pdf"); true`);
+          await new Promise((r) => setTimeout(r, 500));
+          await after(page);
+          await new Promise((r) => setTimeout(r, 500));
+          assert.deepEqual(await page.run(at), DRAWN, "the edit stays on screen");
+          // The blank page taken back: the pages are the file's own again, and its outline is shown.
+          await page.run(`window.__btn("Undo").click()`);
+          await page.until(`${readout}.includes("of 1")`, 30_000);
+          await page.until(`!!document.querySelector(".pdfe-rail-toggle")`);
+          await page.run(`document.querySelector(".pdfe-rail-toggle").click()`);
+          await page.until(`document.querySelector(".pdfe-outline-title")?.textContent === "Totals"`);
+        } finally {
+          await page.run(`(window.__ask.letOutline(), true)`);
+          await clean(page);
+        }
+      });
   });
 
   test("Compare fills the stepper from the engine's diff", async () => {

@@ -486,7 +486,7 @@ describe("PdfEditSession", () => {
     assert.equal([...bar.matchAll(/\{PDF_EDIT_WORDS\.discard\}/g)].length, 2);
     // The view keeps its document when the surface takes the save's revision in place.
     const adapter = code("adapters/PdfAdapter.tsx");
-    assert.match(adapter, /const own = untrack\(doc\) && untrack\(editBytes\) \? edit\.ownBytes\(untrack\(\(\) => props\.revision\)\) : null;\s*if \(url && own\) \{\s*close\(\);\s*opened = untrack\(shownView\);/);
+    assert.match(adapter, /const own = untrack\(doc\) && untrack\(editBytes\) \? edit\.ownBytes\(untrack\(\(\) => props\.revision\)\) : null;\s*if \(url && own\) \{\s*if \(editDrawn\) letGoBase\(null\);\s*opened = untrack\(shownView\);/);
   });
 });
 
@@ -993,7 +993,8 @@ describe("Compare read again: wiring", () => {
     // One let go for hung that reads a part again is tracked again; a settled one never is (m1).
     assert.match(a, /const p: Promise<T> \| null = open\(\(\) => \{\s*if \(!o \|\| !p \|\| done\) return;\s*o\.since = Date\.now\(\);\s*opening\.set\(p, o\);\s*\}\);/);
     assert.match(a, /void settled\.then\(\(\) => \{\s*done = true;\s*opening\.delete\(p\);\s*\}\);/);
-    assert.match(a, /openAfterTeardowns\(\(progressed\) => \{[\s\S]*?rangeTransport\(p, r, src\.total, src\.initial, \(retry\) => live && setPartLost\(\(\) => retry\), progressed\)/);
+    assert.match(a, /openAfterTeardowns\(\(progressed\) => \{[\s\S]*?rangeTransport\(p, r, src\.total, src\.initial, partFailed, progressed\)/);
+    assert.match(a, /const partFailed = \(retry: \(\) => void\) => \{\s*if \(!live\) return;\s*if \(baseLetGo\) return close\(\);\s*setPartLost\(\(\) => retry\);\s*\};/);
     assert.match(a, /if \(reader\.aborted\) return;\s*progressed\(\);\s*this\.onDataRange\(begin, chunk\);/);
     // One clock read a round: the opens kept, their `left` and the bound all from the same `now`, so the bound is never
     // reached with an open kept a millisecond short of its wait.

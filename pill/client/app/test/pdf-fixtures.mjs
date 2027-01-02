@@ -1,16 +1,20 @@
 // PDFs written by hand for the PDF editor's tests (`pdf-editor.test.mjs`, `pdf-editor-browser.test.mjs`,
 // `surface-move-unsaved-browser.test.mjs`, `pdf-words-browser.test.mjs`).
 
-/** A one-page PDF with words and a text field (`limits`: more of its entries), written by hand. */
-export function samplePdf({ words = "Invoice 2026 SECRET-42 total due", field = true, limits = "" } = {}) {
+/**
+ * A one-page PDF with words and a text field (`limits`: more of its entries), written by hand. `bookmark`: the title of
+ * its one bookmark, to that page.
+ */
+export function samplePdf({ words = "Invoice 2026 SECRET-42 total due", field = true, limits = "", bookmark = "" } = {}) {
   const text = `BT /F1 18 Tf 72 700 Td (${words}) Tj ET`;
   const objs = [
-    `<</Type/Catalog/Pages 2 0 R${field ? "/AcroForm<</Fields[6 0 R]/DA(/Helv 12 Tf 0 g)/DR<</Font<</Helv 3 0 R>>>>>>" : ""}>>`,
+    `<</Type/Catalog/Pages 2 0 R${field ? "/AcroForm<</Fields[6 0 R]/DA(/Helv 12 Tf 0 g)/DR<</Font<</Helv 3 0 R>>>>>>" : ""}${bookmark ? "/Outlines 7 0 R" : ""}>>`,
     "<</Type/Pages/Kids[4 0 R]/Count 1>>",
     "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
     `<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R${field ? "/Annots[6 0 R]" : ""}>>`,
     `<</Length ${text.length}>>stream\n${text}\nendstream`,
     `<</Type/Annot/Subtype/Widget/FT/Tx/T(name)${limits}/Rect[72 600 300 620]/P 4 0 R/DA(/Helv 12 Tf 0 g)/F 4>>`,
+    ...(bookmark ? ["<</Type/Outlines/First 8 0 R/Last 8 0 R/Count 1>>", `<</Title(${bookmark})/Parent 7 0 R/Dest[4 0 R/Fit]>>`] : []),
   ];
   let body = "%PDF-1.7\n";
   const at = [];
@@ -64,6 +68,27 @@ export function rtlPdf() {
     /* 13 */ widget(`/FT/Ch/Ff 131072/T(country)/Opt[(Estonia)<${utf16("الإمارات")}>]/V()`, [140, 603, 420, 623]),
     /* 14 */ widget("/FT/Tx/Ff 4096/T(terms)", [140, 523, 420, 583]),
   ];
+  let body = "%PDF-1.7\n";
+  const at = [];
+  objs.forEach((o, i) => {
+    at.push(body.length);
+    body += `${i + 1} 0 obj${o}endobj\n`;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, "0")} 00000 n \n`).join("")}trailer<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(body, "latin1"));
+}
+
+/**
+ * Two pages a stretch apart (about 1.4 MB): read by range, the second page's words come in a part of their own, asked for
+ * only once that page is shown.
+ */
+export function farPdf() {
+  const stream = (s) => `<</Length ${s.length}>>stream\n${s}\nendstream`;
+  const words = (w) => stream(`BT /F1 24 Tf 72 700 Td (${w}) Tj ET`);
+  const page = (contents) => `<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents ${contents} 0 R>>`;
+  const far = stream("0".repeat(700_000));
+  const objs = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[4 0 R 6 0 R]/Count 2>>", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", page(5), words("First page"), page(8), far, words("Second page"), far];
   let body = "%PDF-1.7\n";
   const at = [];
   objs.forEach((o, i) => {

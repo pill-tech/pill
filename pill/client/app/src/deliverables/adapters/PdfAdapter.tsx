@@ -32,7 +32,7 @@ import { reachTracker } from "./pinReach";
 import { attachPinch, type Pinch } from "../pinch";
 import { createPdfSwipe, sidewaysRoom } from "../pdf/pdfSwipe";
 import { canvasScale, pdfFindOnAsk } from "./docs";
-import { isTicketAddress, rangeMayRemint, readRanOut, remintGuard, viewKey } from "./remint";
+import { isTicketAddress, rangeMayRemint, readRanOut, remintGuard, sharedRemint, viewKey } from "./remint";
 import { RANGE_CHUNK, RangeReader } from "./pdfRange";
 import { TEXT_PICK_TOOLS, createPdfWords, inField, itemsMatch, lineBoxes, union, watchGlide } from "./pdfWords";
 import { createPdfEditController, isOversizedPdfRevision, readHeldPdfBytes, sharedPdfBytes } from "../pdf/pdfEditController";
@@ -278,6 +278,8 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   const railRoom = createMemo(() => !phone() && props.placement !== "inline" && props.placement !== "compare" && rowW() >= 720);
   let findField: HTMLInputElement | undefined;
   let view: HTMLDivElement | undefined;
+  /** The same element as a signal, for what listens on it: a notice takes the view away, and another is made after. */
+  const [viewEl, setViewEl] = createSignal<HTMLDivElement | null>(null, { ownedWrite: true });
   let canvas: HTMLCanvasElement | undefined;
   let textHost: HTMLDivElement | undefined;
   let pageBox: HTMLDivElement | undefined;
@@ -294,17 +296,23 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
    * it doesn't serve) settles on the error after one more try, never mints again and again.
    */
   const guard = remintGuard();
+  /** One re-mint of each address that ran out, shared by the document's parts and Edit's whole read. */
+  const reminted = sharedRemint();
   /** The view shown, as words: a memo, so a record read again with the same ids is the same view. */
   const shownView = createMemo(() => viewKey(props.deliverable, props.revision));
   /** The reader of the document open now: its address follows its own re-mints. */
   let reader: RangeReader | null = null;
-  const readerFor = (url: string): RangeReader =>
-    new RangeReader(url, {
-      remint: host?.remintFileUrl && isTicketAddress(url) ? () => host.remintFileUrl!() : null,
+  /** `of`: the view the file is. Once another is shown (a save made here) the host mints that one's address, never this file's. */
+  const readerFor = (url: string, of: string): RangeReader => {
+    const r: RangeReader = new RangeReader(url, {
+      remint: host?.remintFileUrl && isTicketAddress(url) ? () => reminted.ask(r.url, () => host.remintFileUrl!()) : null,
       // An address that served the document past the hub's idle time ran out as tickets do: the guard is armed again,
-      // so every long pause is minted again; one that fails as soon as it is minted stops the loop.
-      mayRemint: (age) => rangeMayRemint(guard, untrack(shownView), age),
+      // so every long pause is minted again; one that fails as soon as it is minted stops the loop. One Edit's read
+      // has minted again already is waited on, and spends nothing.
+      mayRemint: (age) => untrack(shownView) === of && (!!reminted.of(r.url) || rangeMayRemint(guard, of, age)),
     });
+    return r;
+  };
   /** One GET of an address, whole; a refusal carries its status. */
   const fetchWhole = async (url: string): Promise<Uint8Array> => {
     const res = await fetch(url, { credentials: "omit" });
@@ -330,8 +338,12 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       return await sharedPdfBytes.read(url, () => fetchWhole(url));
     } catch (e) {
       const status = (e as { status?: number })?.status;
-      if (!allowRemint || !readRanOut(status) || !host?.remintFileUrl || !isTicketAddress(url) || !guard.take(untrack(shownView))) throw e;
-      const again = await host.remintFileUrl();
+      if (!allowRemint || !readRanOut(status) || !host?.remintFileUrl || !isTicketAddress(url)) throw e;
+      // The document's own reader may have found the same ticket run out first, and taken the one re-mint: its address is
+      // waited on, and read from here too.
+      const coming = reminted.of(url);
+      if (!coming && !guard.take(untrack(shownView))) throw e;
+      const again = await (coming ?? reminted.ask(url, () => host.remintFileUrl!()));
       if (!again) throw e;
       // Superseded while it was minted: whoever opens the fresh address reads it.
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -352,9 +364,17 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   let endOpen: (() => void) | null = null;
   /** Moves the shared bytes held for the document open now to the address it reads on from. */
   let rehold: ((fresh: string) => void) | null = null;
+  /** The view whose file the document open now is: after a save made here, the revision before the one shown. */
+  let baseOf: string | null = null;
+  /** The document open now has its outline still to give: it is opening, or its bookmarks are being read. */
+  let outlining = false;
+  /** The document open now is out of sight for good, under staged edits: kept only until it has given its outline. */
+  let baseLetGo = false;
   const close = () => {
     const t = task;
     task = undefined;
+    outlining = false;
+    baseLetGo = false;
     endOpen?.();
     endOpen = null;
     rehold = null;
@@ -367,6 +387,22 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     destroyTask(t);
   };
   onCleanup(close);
+  /**
+   * Lets go of the revision under the staged edits drawn, with any part of it that was lost: at once, or, its outline
+   * still to come, as soon as it has given it (or can't). `fresh`: the same file's new address, read on from till then.
+   */
+  const letGoBase = (fresh: string | null) => {
+    const lost = untrack(partLost);
+    setPartLost(null);
+    if (!outlining) return close();
+    baseLetGo = true;
+    if (fresh && isTicketAddress(fresh)) {
+      reader?.adopt(fresh);
+      rehold?.(fresh);
+    }
+    // The outline may be waiting on that part: asked for once more.
+    lost?.();
+  };
   /** The view last opened: an address re-minted for the same view keeps the page. */
   let opened: string | null = null;
   /** Counts the views opened from their start (never an address re-minted, nor a save made here): a note's page is gone to once in each. */
@@ -382,7 +418,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       // stays open, its page where it was, and reads on from the fresh address. One held on this device instead (the file
       // is read over pill.link by now) is no address to fetch: the document is opened again from there, on the same page.
       const r = reader;
-      if (isTicketAddress(url) && r && untrack(doc) && untrack(shownView) === opened && (r.url === url || r.isReminting)) {
+      if (isTicketAddress(url) && r && untrack(doc) && untrack(shownView) === opened && baseOf === opened && (r.url === url || r.isReminting)) {
         r.adopt(url);
         rehold?.(url);
         return;
@@ -393,7 +429,8 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       // (Read only once a document is open: by then the editor below is made.)
       const own = untrack(doc) && untrack(editBytes) ? edit.ownBytes(untrack(() => props.revision)) : null;
       if (url && own) {
-        close();
+        // No edit drawn yet: the document on screen is the revision's own, and stays open, on its page, until one is.
+        if (editDrawn) letGoBase(null);
         opened = untrack(shownView);
         if (localFileOf(url) || localRangeOf(url) || untrack(() => props.placement) === "inline") return;
         const keep = sharedPdfBytes.retain(url);
@@ -402,10 +439,9 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       }
       const v = untrack(shownView);
       // Staged edits are drawn, and the same view's address changed: they stay on screen, whole in memory already. Only
-      // the revision under them is let go, with any part of it that was lost.
+      // the revision under them is let go.
       if (url && editDrawn && v === opened) {
-        close();
-        setPartLost(null);
+        letGoBase(baseOf === v ? url : null);
         return;
       }
       close();
@@ -420,6 +456,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
         setHits(null);
       }
       opened = v;
+      baseOf = v;
       if (!url) return void setFailed(t("deliverables.pdf.thisPdfHasNoAddressTo"));
       // Its bytes held while this address is shown: Compare and Edit read them from here, never again.
       // An inline card never Edits or Compares, and stays mounted near the viewport: it holds nothing.
@@ -436,6 +473,13 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
         live = false;
         superseded.abort();
         release?.();
+      };
+      outlining = true;
+      /** A part that could not be read: said, or (the document let go) the end of the wait for its outline. */
+      const partFailed = (retry: () => void) => {
+        if (!live) return;
+        if (baseLetGo) return close();
+        setPartLost(() => retry);
       };
       pdfjs()
         .then((p) => {
@@ -466,7 +510,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
                   task = p.getDocument({ data: block0.slice(0, size), enableXfa: false, disableAutoFetch: true, disableStream: true });
                   return task.promise;
                 }
-                task = p.getDocument({ range: rangeTransport(p, heldRangeReader(ranged, ctl), size, block0.slice(), (retry) => live && setPartLost(() => retry), progressed), rangeChunkSize: RANGE_CHUNK, enableXfa: false, disableAutoFetch: true, disableStream: true });
+                task = p.getDocument({ range: rangeTransport(p, heldRangeReader(ranged, ctl), size, block0.slice(), partFailed, progressed), rangeChunkSize: RANGE_CHUNK, enableXfa: false, disableAutoFetch: true, disableStream: true });
                 return task.promise;
               }),
             );
@@ -488,7 +532,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           // Else a stream address is read a part at a time (`pdfRange.ts`): the first part, then the parts each page
           // needs, its ticket minted again when it runs out. A server that gives it whole gives it as data, held in the
           // shared bytes so Compare and Edit read it from there.
-          const r = readerFor(url);
+          const r = readerFor(url, v);
           reader = r;
           return r.open().then((src) =>
             openAfterTeardowns((progressed) => {
@@ -498,7 +542,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
                 task = p.getDocument({ data: src.data.slice(), enableXfa: false, disableAutoFetch: true, disableStream: true });
                 return task.promise;
               }
-              task = p.getDocument({ range: rangeTransport(p, r, src.total, src.initial, (retry) => live && setPartLost(() => retry), progressed), rangeChunkSize: RANGE_CHUNK, enableXfa: false, disableAutoFetch: true, disableStream: true });
+              task = p.getDocument({ range: rangeTransport(p, r, src.total, src.initial, partFailed, progressed), rangeChunkSize: RANGE_CHUNK, enableXfa: false, disableAutoFetch: true, disableStream: true });
               return task.promise;
             }),
           );
@@ -512,11 +556,16 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
               if (!live) return;
               setOutline(o);
               props.onOutlineChange?.(o);
+              outlining = false;
+              if (baseLetGo) close();
             });
           },
           (e: unknown) => {
+            if (!live) return;
+            outlining = false;
+            if (baseLetGo) return close();
             // An edit staged while this opened is drawn, whole in memory: it stays, never this notice over it.
-            if (!live || editDrawn) return;
+            if (editDrawn) return;
             const name = (e as { name?: string })?.name;
             setFailed(name === "PasswordException" ? t("deliverables.pdf.thisPdfIsLockedWithA") : name === "InvalidPDFException" ? t("deliverables.pdf.thisFileIsntAPdfThis") : t("deliverables.pdf.thisPdfCouldntBeOpened"));
           },
@@ -860,8 +909,12 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     fromTop = now + (r.action === "next" ? 1 : -1);
     go(fromTop);
   };
-  onSettled(() => {
-    const el = view;
+  /**
+   * The view on screen: none while a notice stands in its place, and another element once that clears. What listens on it
+   * is let go and put on again with it.
+   */
+  const viewShown = () => (failed() ? null : viewEl());
+  createEffect(viewShown, (el) => {
     if (!el) return;
     el.addEventListener("wheel", onSwipe, { passive: false });
     const p = attachPinch(el, {
@@ -884,8 +937,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   // A press in the view may focus it by script (textglide's, the editor's own), which the browser takes for the keyboard's
   // focus: marked, it is not shown as where the keys are (adapters.css), until a key is pressed. A shortcut (Copy) is not
   // the reader moving to the keys.
-  onSettled(() => {
-    const el = view;
+  createEffect(viewShown, (el) => {
     if (!el) return;
     const pressed = () => el.setAttribute("data-by-pointer", "");
     const keyed = (e: KeyboardEvent) => {
@@ -1385,6 +1437,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           class="dla-pdf-view"
           ref={(el) => {
             view = el;
+            setViewEl(el);
             ro?.observe(el);
             setWidth(el.clientWidth || 800);
           }}
