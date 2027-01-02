@@ -5117,7 +5117,7 @@ async function setupGuideWalk(findings) {
         await app.run("(window.__pill.onboarding.close(), true)");
         await app.until("!document.querySelector('.ofl')", 10_000);
         await app.run(ACCOUNT_LAYER);
-        await app.run(`(window.__shot.auth.opencode = { mode: "account" }, window.__shot.account("opencode", ${J(signedOpenCode(true))}), window.__shot.tell())`);
+        await app.run(`(window.__shot.auth.opencode = { mode: "account", account: "opencode" }, window.__shot.account("opencode", ${J(signedOpenCode(true))}), window.__shot.tell())`);
         await open("ready");
         await view("Ready", "ready", "!!document.querySelector('.ofl-acts .onb-btn.q')", "ready", ".ofl-acts .onb-btn.q");
         await open("harnesses");
