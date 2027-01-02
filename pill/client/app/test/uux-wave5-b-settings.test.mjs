@@ -267,7 +267,8 @@ test("P1-2: a sign-in account opens the account's own page, never an API provide
   assert.match(H, /const isAccount = \(\) => !!acct\(\) && !isApiProvider\(acct\(\)!\);/);
   assert.match(H, /<Show\s+when=\{isAccount\(\)\}\s+fallback=\{\s*<Show when=\{!arriving\(\)\} fallback=\{<p class="us-none" role="status">\{adding\(\) \? "Adding provider" : "Adding this account…"\}<\/p>\}>\s*<ProviderPage [^>]*\/>\s*<\/Show>\s*\}\s*>\s*<AccountPage name=\{props\.name\} d=\{props\.d\} \/>/);
   // An account on its way (its sign-in link before its row) is neither page: no Remove that would send api_provider.remove.
-  assert.match(H, /const arriving = \(\) => !acct\(\) && \(adding\(\) \|\| !!links\(\)\[props\.name\]\);/);
+  assert.match(H, /const arriving = \(\) => !acct\(\) && onItsWay\(props\.name\);/);
+  assert.match(H, /function onItsWay\(name: string\): boolean \{\s*const link = links\(\)\[name\];\s*return arrivingOf\(\)\.has\(name\) \|\| \(!!link && !landedLinks\.has\(link\)\);/);
   // Everything the account's page draws: its own body, and the parts it mounts from Auth.tsx and Resets.tsx.
   const body = (src, name) => {
     const at = src.search(new RegExp(`export function ${name}\\b`));

@@ -26,6 +26,8 @@ const MODEL = "claude-opus-5-6";
 const PLAIN = "claude-haiku-5-5";
 const SUBSCRIPTION = "ChatGPT";
 const SUBSCRIBED = ["gpt-6-terra", "gpt-6-luna"];
+/** A subscription signed in, as the record has one: it names a credential. */
+const SIGNED_IN = { name: SUBSCRIPTION, provider: "codex", kind: "sign_in", plan: "Plus", format: "responses", address: "https://chatgpt.com/backend-api/codex", credential: "demo-chatgpt", models: Object.fromEntries(SUBSCRIBED.map((m) => [m, ""])) };
 const live = { skip: !process.env.CHROME && "CHROME is not set", timeout: 240_000 };
 
 /** The app on a demo hub started with `env` more, its workspace set up for the walk; `fn(app, thread)`, then all of it closed. */
@@ -56,8 +58,8 @@ async function onHub(t, env, opts, fn) {
     await send("api_provider.add", { name: ACCOUNT, preset: "anthropic", wire: "anthropic", models: { [MODEL]: "", [PLAIN]: "" }, harnesses: ["claude-code"], verify: false, key: "demo-anthropic-api" });
     await send("harness.set_auth", { harness: "claude-code", mode: "api", provider: ACCOUNT });
     await send("account.set_model", { account: ACCOUNT, model: MODEL, caps: { supports_vision: true, supports_pdf: true } });
-    // A subscription signed in, as the record has one: it names a credential. The demo's gateway is off, so none is sent.
-    await send("account.add", { name: SUBSCRIPTION, provider: "codex", kind: "sign_in", plan: "Plus", format: "responses", address: "https://chatgpt.com/backend-api/codex", credential: "demo-chatgpt", models: Object.fromEntries(SUBSCRIBED.map((m) => [m, ""])) });
+    // The demo's gateway is off, so its credential is never sent.
+    await send("account.add", SIGNED_IN);
     const thread = (await send("thread.create", { title: "Launch film review", model: MODEL, harness: "claude-code" })).row.id;
     await fn(app, thread);
   } finally {
@@ -91,9 +93,10 @@ const openProvider = async (app) => {
   await app.until(`!!${row(MODEL)} && !!${row(PLAIN)}`, 20_000);
 };
 /** The subscription's own page, each of its models drawn with its switch: what a row lacks there is held back, not late. */
+const SUBSCRIPTION_IN = SUBSCRIBED.map((m) => `!!${row(m)}?.querySelector('[role=switch]')`).join(" && ");
 const openSubscription = async (app) => {
   await to(app, `#/settings/models/provider/${encodeURIComponent(SUBSCRIPTION)}`);
-  await app.until(SUBSCRIBED.map((m) => `!!${row(m)}?.querySelector('[role=switch]')`).join(" && "), 20_000);
+  await app.until(SUBSCRIPTION_IN, 20_000);
 };
 const openRouter = async (app) => {
   await to(app, ROUTER);
@@ -241,7 +244,27 @@ test("a model's editor open on its provider's page stays, with what was changed 
     assert.equal(await app.run(`${pdf}?.getAttribute('aria-checked') ?? 'no editor'`), "true", "the editor is as it was left");
   }));
 
-test("a provider just added says so until its row is in, never put away as its name comes first, and never of one since removed", live, async (t) => {
+const MODELS = "#/settings/models";
+/** The words a page says while the account it is of is on its way. */
+const onItsWay = (words) => `[...document.querySelectorAll('.us-page p.us-none[role=status]')].find((p) => p.textContent.trim() === ${J(words)})`;
+/** What the page is and says now, for a failure's words. */
+const where = (app) => app.run("`${location.hash} ${document.querySelector('.us-page')?.textContent.slice(0, 300) ?? 'no page'}`");
+/** `remove()`d while on its own page: it leaves for Models, and the page never says, even for a moment, that it is on its way. */
+const leaves = async (app, words, what, remove) => {
+  await app.run(`(() => {
+    const w = (window.__said = { times: 0 });
+    w.stop = new MutationObserver(() => { if (${onItsWay(words)}) w.times++; });
+    w.stop.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return true;
+  })()`);
+  await remove();
+  await app.until(`location.hash === ${J(MODELS)}`, 10_000).catch(async () => assert.fail(`${what}: its page is not left: ${await where(app)}`));
+  await sleep(300);
+  assert.equal(await app.run("(window.__said.stop.disconnect(), window.__said.times)"), 0, `${what}: never said to be on its way`);
+  assert.equal(await app.run("location.hash"), MODELS, `${what}: left for good`);
+};
+
+test("a provider just added says so until its row is in, never put away as its name comes first, never of one since removed, and again of one added anew by its name", live, async (t) => {
   // It lists a model for any key, so the hub takes the one typed.
   const provider = createServer((_req, res) => (res.writeHead(200, { "content-type": "application/json" }), res.end(J({ object: "list", data: [{ id: "lab-model-7", object: "model" }] }))));
   await new Promise((r) => provider.listen(0, "127.0.0.1", r));
@@ -261,28 +284,37 @@ test("a provider just added says so until its row is in, never put away as its n
       const mine = (kind, key) => kind === 'account' && key === ${J(NAME)};
       p.row = (kind, key) => (mine(kind, key) && !g.open.row ? undefined : row.call(p, kind, key));
       p.watchRow = (kind, key, fn) => (mine(kind, key) ? until('row', fn, watchRow.call(p, kind, key, through('row', fn))) : watchRow.call(p, kind, key, fn));
+      g.shut = () => ((g.open = {}), true);
       g.let = (step) => { g.open[step] = true; for (const [fn, a] of [...g[step]]) fn(...a); g[step].clear(); return true; };
       return true;
     })()`);
-    await to(app, "#/settings/models/provider/add");
-    const custom = "[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Custom')";
-    await app.until(`!!${custom}`, 20_000);
-    await app.run(`(${custom}.click(), true)`);
-    const form = "document.querySelector('.us-page form[aria-label=\"Add Custom\"]')";
-    await app.until(`!!${form}`, 10_000);
-    for (const [label, words] of [["Name", NAME], ["Base URL", `http://127.0.0.1:${provider.address().port}`], ["API key", "demo-lab"]]) {
-      await app.run(`(() => { const i = [...${form}.querySelectorAll('.stfr')].find((r) => r.querySelector('.kl')?.textContent.trim() === ${J(label)}).querySelector('input'); i.focus(); i.value = ${J(words)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
-    }
-    await app.run(`([...${form}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add').click(), true)`);
-    const adding = "[...document.querySelectorAll('.us-page p.us-none[role=status]')].find((p) => p.textContent.trim() === 'Adding provider')";
-    await app.until(`location.hash === '#/settings/models/provider/Lab%20box' && !!${adding} && window.__gate.name.size > 0`, 40_000);
+    const ADDING = "Adding provider";
+    const adding = onItsWay(ADDING);
+    // Added as a person adds it, and waited for on its page while the copy says nothing of it.
+    const add = async (what) => {
+      await to(app, "#/settings/models/provider/add");
+      const custom = "[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Custom')";
+      await app.until(`!!${custom}`, 20_000);
+      await app.run(`(${custom}.click(), true)`);
+      const form = "document.querySelector('.us-page form[aria-label=\"Add Custom\"]')";
+      await app.until(`!!${form}`, 10_000);
+      for (const [label, words] of [["Name", NAME], ["Base URL", `http://127.0.0.1:${provider.address().port}`], ["API key", "demo-lab"]]) {
+        await app.run(`(() => { const i = [...${form}.querySelectorAll('.stfr')].find((r) => r.querySelector('.kl')?.textContent.trim() === ${J(label)}).querySelector('input'); i.focus(); i.value = ${J(words)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+      }
+      await app.run(`([...${form}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add').click(), true)`);
+      await app.until(`location.hash === '#/settings/models/provider/Lab%20box' && !!${adding} && window.__gate.name.size > 0`, 40_000).catch(async () => assert.fail(`${what}: not waited for on its page: ${await where(app)}`));
+    };
+    const arrives = async (what) => {
+      await app.run("window.__gate.let('row')");
+      await app.until(`!${adding} && document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(NAME)} && !!document.querySelector('.us-page .acx-models')`, 10_000).catch(async () => assert.fail(`${what}: its page is not drawn once its row is in: ${await where(app)}`));
+    };
+    await add("added first");
     await app.run(`(${adding}.__kept = true)`);
     await app.run("window.__gate.let('name')");
     await app.until("window.__gate.row.size > 0", 10_000);
     await sleep(300);
     assert.equal(await app.run(`${adding}?.__kept === true`), true, "the same words, its name in and its row still on its way");
-    await app.run("window.__gate.let('row')");
-    await app.until(`!${adding} && document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(NAME)} && !!document.querySelector('.us-page .acx-models')`, 10_000).catch(async () => assert.fail(`its page is not drawn once its row is in: ${await app.run("document.querySelector('.us-page')?.textContent.slice(0, 400) ?? 'no page'")}`));
+    await arrives("added first");
 
     // Removed elsewhere while the line was down: gone from the copy before the catch-up ends, and not on its way again.
     await holdCatchUp(app);
@@ -290,9 +322,58 @@ test("a provider just added says so until its row is in, never put away as its n
     await rowDrawn(app, "account", NAME, false);
     assert.equal(await app.run(`!!${adding}`), false, "one that was here and is gone is not being added");
     await endCatchUp(app);
-    await app.until("location.hash === '#/settings/models'", 10_000);
+    await app.until(`location.hash === ${J(MODELS)}`, 10_000);
+
+    // Added again by the same name: on its way as the first was, whatever came of that one.
+    await app.run("window.__gate.shut()");
+    await add("added again");
+    await app.run("window.__gate.let('name')");
+    await app.until("window.__gate.row.size > 0", 10_000);
+    await sleep(300);
+    assert.equal(await app.run(`!!${adding}`), true, "added again: still waited for, its name in and its row on its way");
+    await arrives("added again");
+    await leaves(app, ADDING, "removed a second time", () => cmd(app.hub, "api_provider.remove", { name: NAME }));
+    await rowDrawn(app, "account", NAME, false);
+
+    // Waited for as the hub changes (here its copy gone back, a hub restored): what was added on the last one is not on
+    // its way on this one.
+    await app.run("window.__gate.shut()");
+    await add("added a third time");
+    await app.run("(() => { const p = __pill.the(), s = p.status; for (const fn of [...p.statusListeners]) fn({ ...s, rev: s.rev - 1 }); return true; })()");
+    await app.until(`location.hash === ${J(MODELS)}`, 10_000).catch(async () => assert.fail(`the hub changed: still waited for: ${await where(app)}`));
   });
 });
+
+test("a sign-in link opens its account's page ahead of the row, each time one is added by that name, and one kept from before brings no removed account back", live, (t) =>
+  onHub(t, ON, {}, async (app) => {
+    const ADDING = "Adding this account…";
+    const PAGE = `${MODELS}/provider/${SUBSCRIPTION}`;
+    /** The hub's word of a sign-in waiting on the member, as the page's line hears it. */
+    const linked = (link) => app.run(`(() => { const p = __pill.the(); for (const fn of [...p.signInListeners]) fn({ account: ${J(SUBSCRIPTION)}, link: ${J(link)} }); return p.signInListeners.size; })()`);
+    const remove = () => cmd(app.hub, "account.remove", { account: SUBSCRIPTION });
+    // Just added: its page is opened once Models has its row, as with no link it would be gone before that.
+    await to(app, MODELS);
+    await app.until("!!document.querySelector('.us-page')", 20_000);
+    await rowDrawn(app, "account", SUBSCRIPTION);
+    await openSubscription(app).catch(async (e) => assert.fail(`its page is not drawn: ${await where(app)}: ${e.message.slice(0, 80)}`));
+    assert.ok(await linked("https://auth.example.com/first"), "the page listens for sign-in links");
+    await sleep(300);
+    await leaves(app, ADDING, "removed", remove);
+
+    for (const time of ["second", "third"]) {
+      await linked(`https://auth.example.com/${time}`);
+      await app.until(`location.hash === ${J(PAGE)} && !!${onItsWay(ADDING)}`, 10_000).catch(async () => assert.fail(`the ${time} link: not waited for on its page: ${await where(app)}`));
+      // Waited for, not only passed through on the way out.
+      await sleep(500);
+      assert.equal(await app.run(`location.hash === ${J(PAGE)} && !!${onItsWay(ADDING)}`), true, `the ${time} link: still waited for: ${await where(app)}`);
+      const a = await app.run(`__pill.the().send("account.add", ${J(SIGNED_IN)}).answer`);
+      assert.equal(a?.ok, true, J(a));
+      await app.until(`!${onItsWay(ADDING)} && ${SUBSCRIPTION_IN}`, 10_000).catch(async () => assert.fail(`the ${time} link: its page is not drawn once its row is in: ${await where(app)}`));
+      await leaves(app, ADDING, `removed after the ${time} link`, remove);
+      // Its link is still held: gone to by hand, the page is of an account that is gone.
+      await leaves(app, ADDING, `gone to after the ${time} link`, () => to(app, PAGE));
+    }
+  }));
 
 test("a page left open follows its hub, with no reload: an open editor, its button, the tags and the chips' words go and come back, and a restart that changes nothing never takes the words off", live, (t) =>
   onHub(t, ON, { restartable: true }, async (app, thread) => {

@@ -419,7 +419,7 @@ test("an OpenAI sign-in's own page speaks for Codex Security where the workspace
   assert.equal(H.accountPageHarness({ name: "x", kind: "sign_in", provider: "nobody" }, [CS]), null);
   // The page passes it the harnesses added, never Codex's own where Codex is not.
   const src = asEnglish(readFileSync(resolve(here, "../src/settings/Harnesses.tsx"), "utf8"));
-  const page = src.slice(src.indexOf("export function AccountPage("), src.indexOf("const seenAccounts"));
+  const page = src.slice(src.indexOf("export function AccountPage("), src.indexOf("const [arrivingOf"));
   assert.match(page, /accountPageHarness\(a\(\)!, added\(\)\)/);
   assert.doesNotMatch(page, /harnessOfAccount\(/);
 });

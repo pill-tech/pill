@@ -29,6 +29,7 @@ import { chipSpeedWord } from "../kit/modelPick";
 import { ModelPricesPart, priceFor } from "../usage/UsageSettings";
 import { send, the, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
+import { onHubSwitch } from "../shell/hubSwitch";
 import { Ic, Pg, cap, now, str } from "../ui";
 import { Btn } from "../kit/Button";
 import { toast } from "../kit/Toast";
@@ -1605,8 +1606,29 @@ export function AccountPage(props: { name: string; d: ReturnType<typeof useModel
   );
 }
 
-/** The accounts a Models page has seen this session: one gone after it was seen leaves its page (`ModelsArea`). */
-const seenAccounts = new Set<string>();
+/** Providers just added here whose rows are still on their way: their page waits for them, never "gone". */
+const [arrivingOf, setArriving] = createSignal<ReadonlySet<string>>(new Set<string>(), { ownedWrite: true });
+// Another hub's accounts may go by the same names (`links` goes the same way, in Auth.tsx).
+onHubSwitch(() => void setArriving(new Set<string>()));
+
+/** The sign-in links whose account's row has been here since: what each said was coming has come. */
+const landedLinks = new WeakSet<object>();
+
+/**
+ * Whether an account with no row is on its way, just added or its sign-in link come first, rather than gone. Each add
+ * and each link speaks for one row: once that is in (`rowsLanded`) it is spent, so the account removed after is gone,
+ * and one added later by the same name is waited for afresh.
+ */
+function onItsWay(name: string): boolean {
+  const link = links()[name];
+  return arrivingOf().has(name) || (!!link && !landedLinks.has(link));
+}
+
+/** These accounts' rows are in: the adds and the links that spoke for them are spent. */
+function rowsLanded(names: readonly string[], sent: ReturnType<typeof links>, adding: ReadonlySet<string>): void {
+  for (const name of names) if (sent[name]) landedLinks.add(sent[name]!);
+  if (names.some((name) => adding.has(name))) setArriving((was) => new Set([...was].filter((name) => !names.includes(name))));
+}
 
 /**
  * `models/provider/<name>`: an API provider's own page, or a sign-in account's (no Access, no `api_provider.*`). Chosen
@@ -1618,12 +1640,12 @@ function ProviderOrAccount(props: { name: string; d: ReturnType<typeof useModels
   const acct = () => props.d.accounts().find((x) => str(x.name) === props.name) ?? null;
   const isAccount = () => !!acct() && !isApiProvider(acct()!);
   const adding = () => arrivingOf().has(props.name);
-  const arriving = () => !acct() && (adding() || !!links()[props.name]);
+  const arriving = () => !acct() && onItsWay(props.name);
   // Drawn once, it stays while its row is here, or on its way. The accounts are not all in for a moment whenever one is
   // added anywhere (its name comes before its row) and through a reconnect's catch-up: a page put away then and drawn
   // again would lose what is open on it, such as a model's capabilities half changed, and one just added would blink. One
   // that was here and is gone is not on its way.
-  const ready = createMemo<boolean>((was) => props.d.loaded() || (was === true && (!!acct() || (arriving() && !seenAccounts.has(props.name)))));
+  const ready = createMemo<boolean>((was) => props.d.loaded() || (was === true && (!!acct() || arriving())));
   return (
     <Show when={ready()}>
       <Show
@@ -1671,9 +1693,6 @@ export function modelsUp(path: readonly string[]): string[] {
   if (a === "naming" || a === "prices") return path.length > 1 ? [a] : [];
   return path.length > 1 ? [a!] : [];
 }
-
-/** Providers just added here whose rows are still on their way: their page waits for them, never "gone". */
-const [arrivingOf, setArriving] = createSignal<ReadonlySet<string>>(new Set<string>(), { ownedWrite: true });
 
 /** A provider added for a harness that is not on it: which, and the one press that tries again. */
 function Unswitched(props: { label: string; provider: string; busy: boolean; onRetry: () => void }): JSX.Element {
@@ -1730,8 +1749,11 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
   };
   // A thing that is gone (removed here or elsewhere) leaves its page for the area's own, once the rows are in. An
   // account whose sign-in link came before its row (the hub's link opens its page as it is added) is on its way, not
-  // gone: it leaves only once it was here and is no longer (kept for the session: a page drawn again knows it too).
-  const seen = seenAccounts;
+  // gone: it leaves only once it was here and is no longer. Every account's row counts, not only the one on screen.
+  createEffect(
+    () => ({ names: d.accounts().map((x) => str(x.name)), sent: links(), adding: arrivingOf() }),
+    ({ names, sent, adding }) => rowsLanded(names, sent, adding),
+  );
   createEffect(
     () => {
       if (!d.loaded()) return "";
@@ -1740,11 +1762,7 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
       if (a === "provider") {
         if (!b || b === "add") return "";
         if (b === "router") return d.pillRouter() ? "" : "gone";
-        if (d.accounts().some((x) => str(x.name) === b)) {
-          seen.add(b);
-          return "";
-        }
-        return !seen.has(b) && (links()[b] || arrivingOf().has(b)) ? "" : "gone";
+        return d.accounts().some((x) => str(x.name) === b) || onItsWay(b) ? "" : "gone";
       }
       return d.items().some((i) => i.name === a) ? "" : "gone";
     },
