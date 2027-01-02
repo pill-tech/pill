@@ -572,6 +572,27 @@ async fn the_daemon_is_started_embedded_by_a_call_and_restarted_by_generation() 
     assert_eq!(mock.serves().len(), 2);
 }
 
+/// The settings a node starts with are in force at once, with no driver
+/// touched: computer use the member turned off stays off when the first hub
+/// comes, until the hub says otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_settings_a_node_starts_with_are_in_force_before_any_hub() {
+    let Some(mock) = Mock::new("start-with") else { return };
+    let runtime = CuaRuntime::with_waits(mock.config(), Arc::new(super::os_permissions::NoProbe), CallWaits::default());
+    let off = ComputerUseSettings { enabled: false, cursor_highlight: false, ..ComputerUseSettings::default() };
+    runtime.start_with(off);
+    assert_eq!(runtime.settings(), off);
+    assert_eq!(runtime.status().settings, off, "what the hello says");
+    runtime.set_hub_speaks(true).await;
+    assert!(!runtime.offered());
+    assert!(runtime.supervisor.agent().await.is_err());
+    assert!(mock.serves().is_empty(), "no driver was started");
+
+    runtime.apply_settings(ComputerUseSettings::default()).await;
+    assert!(runtime.offered(), "the hub's newer settings win");
+    assert!(runtime.supervisor.agent().await.is_ok());
+}
+
 /// A thread that may not drive this machine's desktop (in an Isolated VM,
 /// a cloud sandbox, or only reading) is refused before anything reaches
 /// the driver, even if a harness had the server.

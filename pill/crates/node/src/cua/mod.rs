@@ -1185,6 +1185,19 @@ impl CuaRuntime {
         }
     }
 
+    /// The member's settings as the node kept them, at its start: before
+    /// [`Self::run`] and before any hub or thread speaks to it. No driver is
+    /// up to stop or restart, nobody holds the desktop and no hub is there to
+    /// tell, so there is nothing more of [`Self::apply_settings`] to do, and
+    /// a sandbox's first hub waits on none of it. In force when this returns:
+    /// left to a task, it could undo newer ones the hub sends meanwhile, or
+    /// let a call in that the member turned off.
+    pub fn start_with(&self, settings: ComputerUseSettings) {
+        *self.settings.write().unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+        self.sync_allowed();
+        self.supervisor.set_cursor_highlight(settings.cursor_highlight);
+    }
+
     /// The member's settings, as the hub sent them.
     pub async fn apply_settings(&self, settings: ComputerUseSettings) {
         let old = {

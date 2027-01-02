@@ -711,7 +711,7 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     // Computer use: its events go to the node; it starts nothing until a
     // thread calls it.
     node.shared.cua.set_host(pill_node::cua::host::NodeHost::new(&node));
-    node.shared.cua.apply_settings(node.shared.settings().computer_use()).await;
+    node.shared.cua.start_with(node.shared.settings().computer_use());
     node.shared.cua.run();
     // A sandbox runs no VM of its own (it is the isolation), reads no past
     // sessions of the machine it runs on, lists no harness's models and syncs
