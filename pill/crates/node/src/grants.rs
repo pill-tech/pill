@@ -1763,7 +1763,7 @@ fn put_back_noting(paths: &Paths, harness: &str, held: &Held, agy: &[String], ow
 /// Where `harness` reads its sign-in as a grant writes it, in its home (for
 /// OpenCode, the staging file it is handed over from). None for a harness
 /// with no grants.
-fn sign_in_path(harness: &str) -> Option<&'static str> {
+pub(crate) fn sign_in_path(harness: &str) -> Option<&'static str> {
     Copied::of(harness).map(Copied::sign_in).or_else(|| sign_in_file(harness).map(|file| file.path))
 }
 

@@ -1059,7 +1059,7 @@ pub fn servers_given_by_run(harness: &str) -> bool {
 fn put_servers(settings: &Settings, harness: &str, file: &McpFile, paths: &Paths, record: &mut Record, creating: bool) -> Result<(), String> {
     let servers = if servers_given_by_run(harness) { Map::new() } else { shaped_for(harness, file, &targets(settings)) };
     let path = paths.write_target(harness, &file.path)?;
-    crate::settings::never_its_sign_in(harness, &file.path, &path, paths)?;
+    crate::settings::never_a_sign_in(&file.path, &path, paths)?;
     let place = path.display().to_string();
     let key = format!("mcp:{place}");
     let owned = record.written.get(&key).cloned().unwrap_or_default();
@@ -1101,8 +1101,8 @@ fn put_servers(settings: &Settings, harness: &str, file: &McpFile, paths: &Paths
 /// Only that: a file not there, empty, or not readable as its format is
 /// never made or changed; its servers and every key already in it stay as
 /// they are; `harness-tools.json` is never touched. Whether it was changed.
-/// A path out of the harness's home, one in its sign-in's place or beneath it
-/// ([`crate::settings::never_its_sign_in`]), or a file there that cannot be
+/// A path out of the harnesses' homes, one in the place of a harness's sign-in
+/// or beneath it ([`crate::settings::never_a_sign_in`]), or a file there that cannot be
 /// read, is an error. Written as [`apply`] writes, one writer at a time in this
 /// node; `pill-node sign-in`, a process of its own, may still race a run
 /// the node starts meanwhile, which then writes the file whole again.
@@ -1112,7 +1112,7 @@ pub fn heal_mcp_defaults(table: &HarnessSettings, paths: &Paths) -> Result<bool,
         return Ok(false);
     }
     let path = paths.write_target(&table.harness, &file.path)?;
-    crate::settings::never_its_sign_in(&table.harness, &file.path, &path, paths)?;
+    crate::settings::never_a_sign_in(&file.path, &path, paths)?;
     let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -6518,6 +6518,40 @@ pub(crate) mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// #107554: nor is one harness's MCP file written in the place of another's
+    /// sign-in or its lock, or beneath one.
+    #[test]
+    fn an_mcp_file_in_another_harnesss_sign_ins_place_is_never_written() {
+        let settings = Settings {
+            mcp_servers: vec![pill_proto::McpServer { name: "docs".into(), target: "docs-mcp --stdio".into(), on: true, projects: Vec::new() }],
+            ..Default::default()
+        };
+        let dir = scratch("mcp-cross-sign-in");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        for (harness, place) in [
+            ("claude-code", "codex/auth.json"),
+            ("codex", "codex-security/auth.lock"),
+            ("codex", "claude-code/.claude/.credentials.json"),
+            ("muse", "codex/.modes/account/auth.json"),
+            ("opencode", "muse/xdg/config/muse/auth.json"),
+            ("antigravity", "opencode/xdg/state/pill-opencode-grant.json"),
+            ("pi", "antigravity/.gemini/antigravity-acp/acp_token.json"),
+        ] {
+            for place in [place.to_owned(), place.to_uppercase(), format!("{place}/mcp.json")] {
+                let file = McpFile { path: format!("{{data}}/homes/{place}"), ..muse_file() };
+                let mut record = Record::default();
+                let put = put_servers(&settings, harness, &file, &paths, &mut record, true).unwrap_err();
+                let tools = pill_proto::wire::HarnessTools { skills: None, project_skills: None, mcp: Some(file) };
+                let heal = heal_mcp_defaults(&HarnessSettings { harness: harness.into(), tools: Some(tools), ..HarnessSettings::default() }, &paths).unwrap_err();
+                for why in [put, heal] {
+                    assert!(why.contains(&place) && why.contains("never written as its sign-in"), "{harness} {place}: {why}");
+                }
+                assert!(record.written.is_empty() && !paths.data.exists(), "{harness} {place}: nothing made");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Muse is given the node's servers with each run: none is written in a

@@ -1760,7 +1760,7 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
     // pictures.
     let apart = |name: &str| name.starts_with('.') || own.contains(name) || codex_sqlite(name) || name == CODEX_TMP || name == CODEX_PICTURES;
     let sign_in = |name: &str| CODEX_SIGN_IN.contains(&name);
-    made.retain(|name| !apart(name.as_str()) && !sign_in(name.as_str()));
+    made.retain(|name| !apart(name.as_str()) && !sign_in_place(&paths.homes(), &home.join(name), cfg!(windows)));
     for name in &made {
         private_dir(&home.join(name))?;
     }
@@ -1894,7 +1894,7 @@ fn link_muse_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, 
     // files.
     let apart = |name: &str| name.starts_with('.') || own.contains(name);
     let mut made: std::collections::BTreeSet<String> = harness.home.iter().flat_map(|spec| spec.dirs.iter()).filter_map(|dir| first(dir.trim_start_matches('/'))).chain([MUSE_SKILLS.to_owned()]).collect();
-    made.retain(|name| !apart(name) && !sign_in(name));
+    made.retain(|name| !apart(name) && !sign_in_place(&paths.homes(), &shared_muse.join(name), cfg!(windows)));
     for name in &made {
         private_dir(&shared_muse.join(name))?;
     }
@@ -2049,11 +2049,26 @@ fn check_mode_files(harness: &HarnessSettings, ends_dropped: bool) -> Result<(),
     }
 }
 
-/// Whether `at`, where a file of `harness`'s settings is written
-/// ([`Paths::write_target`]), is the place of Codex's or Muse's sign-in or its
-/// lock, or is beneath one: in its shared `home`, or in a mode's home, whose
-/// own is a link to the shared one or, through the gateway, not to be there at
-/// all. Never for another harness.
+/// Where `harness` keeps its sign-in and the lock it takes to write it, in its
+/// home: the node's grants write the first ([`crate::grants::sign_in_path`]),
+/// and Codex's and Muse's locks are known. None for a harness whose sign-in the
+/// node does not know.
+fn sign_ins_of(harness: &str) -> Vec<PathBuf> {
+    match mode_home_kind_of(harness) {
+        Some(ModeHomeKind::Codex) => CODEX_SIGN_IN.iter().map(PathBuf::from).collect(),
+        Some(ModeHomeKind::Muse) => MUSE_SIGN_IN.iter().map(|name| std::path::Path::new(MUSE_CONFIG_DIR).join(name)).collect(),
+        Some(ModeHomeKind::Antigravity | ModeHomeKind::OpenCode) | None => crate::grants::sign_in_path(harness).map(PathBuf::from).into_iter().collect(),
+    }
+}
+
+/// Whether `at`, where something a harness's settings name is written or made
+/// ([`Paths::write_target`]), is the place of a harness's sign-in or its lock
+/// ([`sign_ins_of`]), or is beneath one: in the shared home of whichever
+/// harness's folder of `homes` it is in, or in a mode's home there, whose own
+/// is a link to the shared one or, through the gateway, not to be there at all.
+///
+/// The harness is the one whose home it is, never the one whose settings name
+/// it: one's may name a place in another's home (`{data}/homes/codex/…`).
 ///
 /// One beneath it would have a folder made in the sign-in's place while nobody
 /// is signed in, and no sign-in could be written there after.
@@ -2062,27 +2077,28 @@ fn check_mode_files(harness: &HarnessSettings, ends_dropped: bool) -> Result<(),
 /// take for it, as a file of one mode's is ([`mode_file_name`]). Any other
 /// file, in a folder or not, is none: a shared one may be anywhere else in the
 /// home, by the sign-in's name in another folder too.
-fn sign_in_place(harness: &str, home: &std::path::Path, at: &std::path::Path, ends_dropped: bool) -> bool {
-    let (folder, names) = match mode_home_kind_of(harness) {
-        Some(ModeHomeKind::Codex) => ("", CODEX_SIGN_IN),
-        Some(ModeHomeKind::Muse) => (MUSE_CONFIG_DIR, MUSE_SIGN_IN),
-        Some(ModeHomeKind::Antigravity | ModeHomeKind::OpenCode) | None => return false,
-    };
+fn sign_in_place(homes: &std::path::Path, at: &std::path::Path, ends_dropped: bool) -> bool {
     // `ſ` is the one letter past ASCII that lower case leaves and a Mac's disk
     // takes for one in ASCII.
     let opened = |path: &std::path::Path| -> Vec<String> { any_case_parts(path).iter().map(|part| name_opened(&part.to_string_lossy().replace('ſ', "s"), ends_dropped).to_owned()).collect() };
-    let at = opened(at);
-    let modes = [RunAuth::Account, RunAuth::Api].map(|mode| home.join(MODE_HOMES).join(mode.as_str()));
-    std::iter::once(home.to_path_buf()).chain(modes).any(|root| names.iter().any(|name| at.starts_with(&opened(&root.join(folder).join(name)))))
+    let Ok(within) = at.strip_prefix(homes) else { return false };
+    let within = opened(within);
+    let Some((harness, within)) = within.split_first() else { return false };
+    let within = match within {
+        [modes, mode, within @ ..] if modes == MODE_HOMES && [RunAuth::Account, RunAuth::Api].iter().any(|known| known.as_str() == mode) => within,
+        within => within,
+    };
+    sign_ins_of(harness).iter().any(|sign_in| within.starts_with(&opened(sign_in)))
 }
 
-/// That `at`, where the file `harness`'s settings name as `path` is written,
-/// is neither its sign-in's place or its lock's nor beneath one
-/// ([`sign_in_place`]): asked before any file its settings name is written
-/// there, the one its MCP servers go in (`tools.mcp`) too.
-pub(crate) fn never_its_sign_in(harness: &str, path: &str, at: &std::path::Path, paths: &Paths) -> Result<(), String> {
-    if sign_in_place(harness, &paths.harness_home(harness)?, at, cfg!(windows)) {
-        return Err(format!("{}: a harness's file is never written as its sign-in or its lock, nor beneath one", path.trim()));
+/// That `at`, where what a harness's settings name as `path` is written or
+/// made, is neither the place of a harness's sign-in or its lock, its own or
+/// another's, nor beneath one ([`sign_in_place`]): asked before any file its
+/// settings name is written there, the one its MCP servers go in (`tools.mcp`)
+/// too, and before any folder they name is made ([`prepare_home`]).
+pub(crate) fn never_a_sign_in(path: &str, at: &std::path::Path, paths: &Paths) -> Result<(), String> {
+    if sign_in_place(&paths.homes(), at, cfg!(windows)) {
+        return Err(format!("{}: what a harness's settings name is never written as its sign-in or its lock, or as another harness's, nor beneath one", path.trim()));
     }
     Ok(())
 }
@@ -2656,10 +2672,24 @@ fn warn_kept_apart(at: &std::path::Path) {
 /// ~/.config/git`, only read through). A harness whose settings name no
 /// home still gets its folder, and a warning: it keeps its files wherever it
 /// does by itself.
+///
+/// A folder they name, or an `XDG_CONFIG_HOME`, in the place of a harness's
+/// sign-in or its lock, or beneath one ([`never_a_sign_in`]), is an error before
+/// anything is made: this runs before a sign-in too, which could not be written
+/// where a folder is.
 pub fn prepare_home(harness: &HarnessSettings, paths: &Paths) -> Result<PathBuf, String> {
     let homes = paths.homes();
     let home = paths.harness_home(&harness.harness)?;
     paths.inside(&home)?;
+    let in_home = |dir: &str| format!("{{home}}/{}", dir.trim_start_matches('/'));
+    if let Some(spec) = &harness.home {
+        // One with no place to be made is refused in its turn below.
+        for path in spec.dirs.iter().map(|dir| in_home(dir)).chain(spec.env.get("XDG_CONFIG_HOME").cloned()) {
+            if let Ok(at) = paths.write_target(&harness.harness, &path) {
+                never_a_sign_in(&path, &at, paths)?;
+            }
+        }
+    }
     private_dir(&homes)?;
     private_dir(&home)?;
     let Some(spec) = &harness.home else {
@@ -2670,7 +2700,7 @@ pub fn prepare_home(harness: &HarnessSettings, paths: &Paths) -> Result<PathBuf,
         .then(|| paths.write_target(&harness.harness, &format!("{{home}}/{ANTIGRAVITY_CLI_SKILLS}")).ok())
         .flatten();
     for dir in &spec.dirs {
-        let at = paths.write_target(&harness.harness, &format!("{{home}}/{}", dir.trim_start_matches('/')))?;
+        let at = paths.write_target(&harness.harness, &in_home(dir))?;
         if cli_skills.as_ref() == Some(&at) {
             // Written in only where the node's skills go there.
             dir_with_mode(&at, if skills_written_in(harness, paths, &at) { 0o700 } else { 0o500 })?;
@@ -2942,8 +2972,8 @@ pub fn write_account_files(settings: &Settings, harness: &str, paths: &Paths) ->
 /// be is warned of and left out, and the rest are written. Gives how many
 /// files were written and why each one left out was.
 ///
-/// One in the place of Codex's or Muse's sign-in or its lock, or beneath one
-/// ([`never_its_sign_in`]), cannot be: `strict`, that is an error before
+/// One in the place of a harness's sign-in or its lock, its own or another's, or
+/// beneath one ([`never_a_sign_in`]), cannot be: `strict`, that is an error before
 /// anything is written.
 fn write_harness(
     settings: &Settings,
@@ -2962,13 +2992,13 @@ fn write_harness(
         }
         Err(why) => return Err(why),
     };
-    let never_its_sign_in =
-        |file: &SettingsFile, at: &std::path::Path| never_its_sign_in(&harness.harness, &file.path, at, paths).map_err(|why| format!("{}'s settings: {why}", harness.harness));
+    let never_a_sign_in =
+        |file: &SettingsFile, at: &std::path::Path| never_a_sign_in(&file.path, at, paths).map_err(|why| format!("{}'s settings: {why}", harness.harness));
     if strict {
         // One with no place to be written is refused in its turn below.
         for file in files {
             if let Ok(at) = paths.write_target(&harness.harness, &file.path) {
-                never_its_sign_in(file, &at)?;
+                never_a_sign_in(file, &at)?;
             }
         }
     }
@@ -2991,7 +3021,7 @@ fn write_harness(
                 }
                 Err(why) => return Err(format!("{}'s settings: {why}", harness.harness)),
             };
-            never_its_sign_in(file, &path)?;
+            never_a_sign_in(file, &path)?;
             let body = render_file(harness, file, &fill, targets, &path, takes_switch)?;
             if std::fs::read_to_string(&path).is_ok_and(|now| now == body) {
                 return Ok(false);
@@ -7635,7 +7665,7 @@ mod tests {
             for name in [format!("{sign_in}."), format!("{}. .", sign_in.to_uppercase()), format!("{lock} ."), format!("{sign_in}. /x.json"), format!("{lock}./x.json")] {
                 let path = format!("{{home}}/{folder}{name}");
                 let to = at.join(&name);
-                assert!(sign_in_place(harness, &home, &to, true) && !sign_in_place(harness, &home, &to, false), "{harness} {name:?}");
+                assert!(sign_in_place(&paths.homes(), &to, true) && !sign_in_place(&paths.homes(), &to, false), "{harness} {name:?}");
                 assert_eq!(write_account_files(&with(&[&path]), harness, &paths).is_err(), cfg!(windows), "{harness} {name:?}");
                 signed_in(&path);
             }
@@ -7664,7 +7694,7 @@ mod tests {
         let paths = paths(&dir);
         let home = paths.harness_home("claude-code").unwrap();
         for name in ["auth.json", "auth.json/x.json"] {
-            assert!(!sign_in_place("claude-code", &home, &home.join(name), true), "{name}");
+            assert!(!sign_in_place(&paths.homes(), &home.join(name), true), "{name}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -7706,6 +7736,155 @@ mod tests {
             std::fs::write(home.join(folder).join(sign_in), "signed in").unwrap_or_else(|err| panic!("{harness}: {err}"));
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Every harness's sign-in and lock the node knows, by the harness's name and
+    /// the path in its home.
+    const SIGN_INS: [(&str, &str); 9] = [
+        ("claude-code", ".claude/.credentials.json"),
+        ("antigravity", ".gemini/antigravity-acp/acp_token.json"),
+        ("opencode", "xdg/state/pill-opencode-grant.json"),
+        ("codex", "auth.json"),
+        ("codex", "auth.lock"),
+        ("codex-security", "auth.json"),
+        ("codex-security", "auth.lock"),
+        ("muse", "xdg/config/muse/auth.json"),
+        ("muse", "xdg/config/muse/.auth.json.lock"),
+    ];
+
+    /// Each of [`SIGN_INS`] is known for one in its own harness's home, a mode's
+    /// too, in any letters; the same path in another's home is that one's own.
+    #[test]
+    fn a_sign_in_is_known_by_the_home_it_is_in() {
+        let homes = Path::new("/d/homes");
+        for (harness, sign_in) in SIGN_INS {
+            let known = |rel: String| sign_in_place(homes, &homes.join(rel), false);
+            for root in ["", ".modes/account/", ".modes/api/", ".MODES/Account/"] {
+                for name in [sign_in.to_owned(), sign_in.to_uppercase(), sign_in.replace('s', "ſ"), format!("{sign_in}/x/y.json")] {
+                    assert!(known(format!("{harness}/{root}{name}")), "{harness} {root}{name}");
+                    assert!(known(format!("{}/{root}{name}", harness.to_uppercase())), "{harness} {root}{name}: its home in other letters");
+                }
+            }
+            for other in [format!("{harness}/{sign_in}.bak"), format!("{harness}/nested/{sign_in}"), format!("{harness}/.modes/other/{sign_in}"), format!("pi/{sign_in}"), harness.to_owned()] {
+                assert!(!known(other.clone()), "{other}");
+            }
+            // The folder it is in, which is made for it.
+            if let Some(folder) = Path::new(sign_in).parent() {
+                assert!(!sign_in_place(homes, &homes.join(harness).join(folder), false), "{harness} {sign_in}");
+            }
+            // Dots and spaces after a name, the home's too: on Windows alone.
+            for name in [format!("{harness}./{sign_in}"), format!("{harness}/{sign_in}. ."), format!("{harness}/.modes./api /{sign_in}")] {
+                assert!(sign_in_place(homes, &homes.join(&name), true), "{name:?}");
+            }
+            assert!(!known(format!("{harness}/{sign_in}.")), "{harness} {sign_in}");
+        }
+    }
+
+    /// #107573: a folder a table names (`home.dirs`), or its `XDG_CONFIG_HOME`
+    /// that the person's git settings are linked in, in the place of a sign-in or
+    /// its lock or beneath one, its own or another harness's, is refused before
+    /// anything is made: a sign-in can still be written there after.
+    #[test]
+    fn no_home_folder_is_made_in_a_sign_ins_place() {
+        let dir = scratch("home-dirs-sign-in");
+        let paths = paths(&dir);
+        std::fs::create_dir_all(dir.join("realhome/.config/git")).unwrap();
+        let refused = |table: &HarnessSettings, path: &str| {
+            let why = prepare_home(table, &paths).unwrap_err();
+            assert!(why.contains(path) && why.contains("never written as its sign-in"), "{} {path}: {why}", table.harness);
+            assert!(!paths.data.exists(), "{} {path}: nothing made", table.harness);
+        };
+        for shipped in shipped() {
+            let harness = shipped.harness.as_str();
+            let with_dir = |named: &str| {
+                let mut table = shipped.clone();
+                table.home.as_mut().unwrap().dirs.push(named.to_owned());
+                table
+            };
+            let with_config = |config: &str| {
+                let mut table = shipped.clone();
+                table.home.as_mut().unwrap().env.insert("XDG_CONFIG_HOME".into(), config.to_owned());
+                table
+            };
+            for (owner, sign_in) in SIGN_INS {
+                for root in ["", ".modes/account/", ".modes/api/"] {
+                    for place in [format!("{root}{sign_in}"), format!("{root}{sign_in}/nested"), format!("{root}{}", sign_in.to_uppercase())] {
+                        if owner == harness {
+                            refused(&with_dir(&place), &place);
+                            refused(&with_dir(&format!("/{place}/")), &place);
+                            refused(&with_config(&format!("{{home}}/{place}")), &place);
+                        }
+                        refused(&with_config(&format!("{{data}}/homes/{owner}/{place}")), &place);
+                    }
+                }
+            }
+        }
+        // As shipped, and with folders of other names, every home is made and
+        // each sign-in can be written in it.
+        for mut table in shipped() {
+            table.home.as_mut().unwrap().dirs.extend(["nested/auth.json".to_owned(), "auth.json.d".to_owned()]);
+            let home = prepare_home(&table, &paths).unwrap();
+            assert!(home.join("nested/auth.json").is_dir() && home.join("auth.json.d").is_dir(), "{}", table.harness);
+        }
+        for (harness, sign_in) in SIGN_INS {
+            let at = paths.harness_home(harness).unwrap().join(sign_in);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, "signed in").unwrap_or_else(|err| panic!("{harness} {sign_in}: {err}"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #107573: nor is one made as a mode's home is, which happens as settings
+    /// arrive too, with no [`prepare_home`] before it: Codex's and Muse's make the
+    /// folders their tables name in the shared home.
+    #[test]
+    fn a_modes_home_makes_no_folder_in_the_sign_ins_place() {
+        for (harness, folder, lock) in [("codex", "", "auth.lock"), ("codex-security", "", "auth.lock"), ("muse", "xdg/config/muse/", ".auth.json.lock")] {
+            for name in ["auth.json", "AUTH.json", "auth.jſon", lock, &lock.to_uppercase()] {
+                let dir = scratch(&format!("{harness}-mode-dirs-sign-in"));
+                let (paths, settings, mut table) = if harness == "muse" { muse_settings(&dir) } else { codex_settings(&dir, harness) };
+                table.home.as_mut().unwrap().dirs.extend([format!("{folder}{name}/nested"), format!("{folder}mine")]);
+                let shared = paths.harness_home(harness).unwrap().join(folder);
+                for mode in [RunAuth::Api, RunAuth::Account] {
+                    prepare_mode_home(&settings, &table, mode, &paths).unwrap();
+                    assert!(shared.join("mine").is_dir(), "{harness} {name}: {mode:?}");
+                    assert!(!shared.join(name).is_dir(), "{harness} {name}: {mode:?}");
+                }
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// #107554: a shared file of one harness's table that names the place of
+    /// another's sign-in or its lock, or one beneath it, is refused before a run,
+    /// and left out as settings arrive; any other place in that home is written.
+    #[test]
+    fn no_harnesss_file_is_written_in_anothers_sign_ins_place() {
+        let dir = scratch("cross-harness-sign-in");
+        let paths = paths(&dir);
+        for shipped in shipped() {
+            let harness = shipped.harness.clone();
+            let with = |named: String| {
+                let mut table = shipped.clone();
+                table.files.push(SettingsFile { path: named, body: "shared\n".into() });
+                Settings { harnesses: vec![table], ..self::table() }
+            };
+            for (owner, sign_in) in SIGN_INS.into_iter().filter(|(owner, _)| *owner != harness) {
+                let theirs = paths.harness_home(owner).unwrap();
+                for place in [sign_in.to_owned(), format!("{sign_in}/x.json"), format!(".modes/api/{sign_in}"), format!(".modes/account/{}", sign_in.to_uppercase())] {
+                    let settings = with(format!("{{data}}/homes/{owner}/{place}"));
+                    let why = write_account_files(&settings, &harness, &paths).unwrap_err();
+                    assert!(why.contains(&place) && why.contains("never written as its sign-in"), "{harness} {owner} {place}: {why}");
+                    let _ = write_files(&settings, None, &paths);
+                    assert!(!theirs.exists(), "{harness} {owner} {place}: nothing made");
+                }
+                write_files(&with(format!("{{data}}/homes/{owner}/theme.json")), None, &paths).unwrap();
+                assert_eq!(std::fs::read_to_string(theirs.join("theme.json")).unwrap(), "shared\n", "{harness} {owner}");
+                std::fs::remove_dir_all(&theirs).unwrap();
+            }
+            let _ = std::fs::remove_dir_all(paths.homes());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// B126-FU2 (B126 M4): a Muse table with no account still has its
