@@ -17,7 +17,11 @@ pub(crate) fn context(
     extra: &[PathBuf],
 ) -> Result<ModelContext, HarnessError> {
     let binary = canonical(binary);
-    let version = crate::executable::binary_version(&binary).map(|v| v.to_string());
+    let version = match id {
+        HarnessId::Pi => crate::pi::version_of(&binary),
+        _ => crate::executable::binary_version(&binary),
+    }
+    .map(|v| v.to_string());
     build(id, binary, version, extra)
 }
 

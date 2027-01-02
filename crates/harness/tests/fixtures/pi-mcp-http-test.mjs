@@ -2,7 +2,8 @@
 // process is started; the headers and the session go with every request;
 // answers come as an event stream or as JSON; calls run side by side; a
 // notice refreshes the catalog; a stream of notices that drops fails no call
-// and is opened again, later each time; a cancel is said and its call let go; a
+// and is opened again, later each time, the catalog fetched once more for what
+// changed meanwhile; a cancel is said and its call let go; a
 // session the server lost is opened again and the refused call, never run,
 // sent once more; one cut short is never sent again; shutdown ends the
 // session.
@@ -14,7 +15,7 @@ const {default: extension} = await import(process.argv[2]);
 const KEY = 'Bearer fixture-key';
 const sessions = new Map();
 const seen = [], ran = [], waiting = new Map();
-let json = false, extra = 0, drop;
+let json = false, extra = 0, listed, drop;
 
 const server = createServer(async (request, response) => {
   const chunks = [];
@@ -49,6 +50,7 @@ const server = createServer(async (request, response) => {
   if (message.id === undefined) return refuse(202);
   if (message.method === 'tools/list') {
     const tools = ['echo', 'hold', 'cut', ...Array.from({length: extra}, (_, i) => `extra_${i}`)];
+    listed = tools;
     return answer({tools: tools.map(name => ({name, description: name, inputSchema: {type: 'object'}}))});
   }
   const {name, arguments: args} = message.params;
@@ -133,8 +135,11 @@ try {
     inFlight.then(() => settled = true, () => settled = true);
     await until(() => waiting.has('answer'), 'the call in flight');
     const {notices} = sessions.get(first);
+    assert.equal(lists(), before + 1, 'the first stream fetches nothing more');
     drop = json ? 'close' : 'reset';
     notices.socket.resetAndDestroy();
+    // A tool comes while no stream is open: no notice of it is ever sent.
+    extra = 1;
     await until(() => sessions.get(first)?.notices !== notices, 'the stream of notices again');
     const [second, third] = gets().slice(streams);
     assert.equal(gets().length, streams + 2);
@@ -145,9 +150,15 @@ try {
     assert.equal(text(await inFlight), 'held');
     assert.deepEqual(ran, ['hold']);
     assert.equal(seen.filter(one => one.rpc === 'initialize').length, 1);
-    const relisted = lists();
+    // The bridge is told of it all the same: one list for each stream opened
+    // after the drop (the one closed at once was open too, the one reset
+    // never was).
+    const relisted = before + 1 + (json ? 2 : 1);
+    await until(() => lists() === relisted, 'the catalog after the drop');
+    assert.ok(listed.includes('extra_0'), 'the tool that came meanwhile');
     sessions.get(first).notices.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n');
     await until(() => lists() === relisted + 1, 'a notice on the new stream');
+    extra = 0;
     waiting.clear();
 
     // A cancel is said to the server, and its call is let go.

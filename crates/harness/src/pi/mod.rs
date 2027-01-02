@@ -229,7 +229,7 @@ impl PiHarness {
     ) -> Result<Process, HarnessError> {
         let exe = crate::executable_in(run_env, "PI_EXECUTABLE").unwrap_or_else(|| self.resolve_executable())?;
         if self.executable.is_none()
-            && let Some(version) = crate::executable::binary_version(&exe)
+            && let Some(version) = version_of(&exe)
             && version < semver::Version::new(0, 85, 1)
         {
             return Err(HarnessError::Protocol(format!(
@@ -367,6 +367,14 @@ impl Process {
 /// The first Pi with `--no-mcp` (1.0.4). Earlier ones ship MCP as a
 /// built-in extension, which `--no-extensions` already leaves out (0.99.0).
 const PI_NO_MCP: semver::Version = semver::Version::new(1, 0, 4);
+
+/// The version of the Pi at `exe`: read off a Pill node's managed wrapper,
+/// which says the version that was installed and answered, so a fresh
+/// machine's first run starts no `pi --version` before its Pi (Node.js, and
+/// Pi's modules, loaded for nothing); any other Pi is asked, once.
+pub(crate) fn version_of(exe: &Path) -> Option<semver::Version> {
+    crate::executable::managed_version(exe, "pi").or_else(|| crate::executable::binary_version(exe))
+}
 
 /// The arguments of a bare run (a host's system job): the file at `system`
 /// as the whole system prompt ([`system_prompt_file`]), no session file, no
@@ -819,7 +827,7 @@ impl PiHarness {
     fn spawn_bare(&self, request: &RunRequest) -> Result<Process, HarnessError> {
         let version = if self.executable.is_none() {
             let exe = crate::executable_in(&request.env, "PI_EXECUTABLE").unwrap_or_else(|| self.resolve_executable())?;
-            crate::executable::binary_version(&exe)
+            version_of(&exe)
         } else {
             None
         };
@@ -2379,6 +2387,51 @@ mod tests {
         assert_eq!(pinned.run_agent_dir(&env("  ")), Some(PathBuf::from("/pinned/agent")));
         assert_eq!(pinned.run_agent_dir(&Default::default()), Some(PathBuf::from("/pinned/agent")));
         assert_eq!(bare.run_agent_dir(&Default::default()), None);
+    }
+
+    /// A managed Pi's version is read off its wrapper, by its link too, for
+    /// a run and for the model list alike: neither starts it to ask. Any
+    /// other Pi, and a wrapper that is another harness's or says no version,
+    /// is asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_pi_is_not_run_to_learn_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = dir.path().join("asked");
+        let put = |name: &str, says: &str| {
+            let path = dir.path().join(name);
+            let body = format!("#!/bin/sh\n{says}echo x >> '{}'\necho 0.90.1\n", asked.display());
+            crate::test_exec::exec_ready_source(&path, &body);
+            path
+        };
+        let wrapper = |of: &str| format!("# pill-harness: {of} sha512-x\n# pill-harness-target: /d/pi/cli.js\n");
+        let managed = put("pi", &wrapper("pi 0.86.0"));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&managed, &link).unwrap();
+        for exe in [&managed, &link] {
+            assert_eq!(version_of(exe), Some(semver::Version::new(0, 86, 0)));
+            let context = crate::model_context::context(HarnessId::Pi, exe, &[]).unwrap();
+            assert_eq!(context.binary_version.as_deref(), Some("0.86.0"));
+        }
+        assert!(!asked.exists(), "it was run");
+        let others = [put("own", ""), put("codex", &wrapper("codex 0.86.0")), put("odd", &wrapper("pi latest"))];
+        for (n, exe) in others.iter().enumerate() {
+            assert_eq!(version_of(exe), Some(semver::Version::new(0, 90, 1)), "{}", exe.display());
+            assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), n + 1);
+        }
+    }
+
+    /// The version a managed Pi's wrapper says is held to the oldest one
+    /// supported like any other's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_managed_pi_too_old_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("pi");
+        crate::test_exec::exec_ready_source(&exe, "#!/bin/sh\n# pill-harness: pi 0.85.0 sha512-x\n# pill-harness-target: /d/pi/cli.js\nexit 9\n");
+        let env = std::collections::BTreeMap::from([("PI_EXECUTABLE".to_owned(), exe.display().to_string())]);
+        let refused = PiHarness::new().spawn(dir.path(), &[], None, &[], &env, false, false).err().unwrap();
+        assert!(refused.to_string().contains("Pi 0.85.0 is unsupported"), "{refused}");
     }
     use super::{
         DAMAGED_IMAGES_NOTE, IMAGE_DECODE_MAX_SIDE, LoadedImages, TINY_PNG, image_decodes, load_images,

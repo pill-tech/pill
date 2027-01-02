@@ -896,6 +896,12 @@ pub(crate) fn is_bare_system_path(path: Option<&OsStr>) -> bool {
 /// [`is_bare_system_path`]). Resolution still runs the newest candidate.
 pub const MANAGED_HARNESS_BIN_VAR: &str = "PILL_MANAGED_HARNESS_BIN";
 
+/// The first line of a managed command's wrapper after its interpreter: the
+/// harness, the version and the start of the digest it was installed at. It
+/// is written for a build that answered its `--version` alone
+/// ([`managed_version`]).
+const MANAGED_WRAPPER_OF: &str = "# pill-harness: ";
+
 /// The line of a managed command's `#!/bin/sh` wrapper (`pill-node
 /// install-harness`) that names the file it runs. A Windows wrapper (a
 /// `.cmd`) says each of these lines with `REM ` in place of `# `
@@ -936,11 +942,32 @@ pub fn managed_wrapper_target(cli: &Path) -> Option<PathBuf> {
 
 /// What `cli` runs, where it is a Pill node's managed command.
 pub fn managed_wrapper(cli: &Path) -> Option<ManagedWrapper> {
+    managed_wrapper_in(&small_text(cli)?)
+}
+
+/// The text of `cli`, where it is as small as a wrapper.
+fn small_text(cli: &Path) -> Option<String> {
     const MOST: u64 = 8192;
     if std::fs::metadata(cli).ok()?.len() > MOST {
         return None;
     }
-    managed_wrapper_in(&std::fs::read_to_string(cli).ok()?)
+    std::fs::read_to_string(cli).ok()
+}
+
+/// The version of `harness` that `cli` runs, where it is a Pill node's
+/// managed command: read off its wrapper, nothing run. None for anything
+/// else, which has to be asked ([`binary_version`]).
+pub(crate) fn managed_version(cli: &Path, harness: &str) -> Option<semver::Version> {
+    managed_version_in(&small_text(cli)?, harness)
+}
+
+/// [`managed_version`] of a wrapper's text.
+fn managed_version_in(text: &str, harness: &str) -> Option<semver::Version> {
+    managed_wrapper_in(text)?;
+    let comment = wrapper_comment(text)?;
+    let of = text.lines().find_map(|line| said(line, comment, MANAGED_WRAPPER_OF))?;
+    let mut words = of.split_whitespace();
+    (words.next()? == harness).then(|| semver::Version::parse(words.next()?).ok())?
 }
 
 /// [`managed_wrapper_target`] of a wrapper's text.
@@ -951,21 +978,10 @@ pub fn managed_wrapper_target_in(text: &str) -> Option<PathBuf> {
 /// [`managed_wrapper`] of a wrapper's text: a `#!/bin/sh` script, or a batch
 /// file that begins `@echo off`.
 pub fn managed_wrapper_in(text: &str) -> Option<ManagedWrapper> {
-    let first = text.lines().next().unwrap_or_default().trim_end();
-    let comment = if first.starts_with("#!/bin/sh") {
-        "# "
-    } else if first.eq_ignore_ascii_case("@echo off") {
-        "REM "
-    } else {
-        return None;
-    };
-    let said = |line: &str, key: &str| -> Option<String> {
-        let value = line.strip_prefix(comment)?.strip_prefix(key.strip_prefix("# ")?)?.trim_end();
-        (!value.is_empty()).then(|| value.to_owned())
-    };
-    let one = |key: &str| text.lines().find_map(|line| said(line, key)).map(PathBuf::from);
+    let comment = wrapper_comment(text)?;
+    let one = |key: &str| text.lines().find_map(|line| said(line, comment, key)).map(PathBuf::from);
     let target = one(MANAGED_WRAPPER_TARGET)?;
-    let args = text.lines().filter_map(|line| said(line, MANAGED_WRAPPER_NODE_ARG)).collect();
+    let args = text.lines().filter_map(|line| said(line, comment, MANAGED_WRAPPER_NODE_ARG)).collect();
     let node = one(MANAGED_WRAPPER_NODE)
         .map(|node| (node, args))
         .or_else(|| {
@@ -973,6 +989,26 @@ pub fn managed_wrapper_in(text: &str) -> Option<ManagedWrapper> {
             node_of_command(command, &target)
         });
     Some(ManagedWrapper { target, node })
+}
+
+/// What begins a comment in the wrapper `text`: a `#!/bin/sh` script's, or a
+/// batch file's that begins `@echo off`. None for anything else.
+fn wrapper_comment(text: &str) -> Option<&'static str> {
+    let first = text.lines().next().unwrap_or_default().trim_end();
+    if first.starts_with("#!/bin/sh") {
+        Some("# ")
+    } else if first.eq_ignore_ascii_case("@echo off") {
+        Some("REM ")
+    } else {
+        None
+    }
+}
+
+/// What a wrapper's `line` says for `key` (one of the `# pill-harness…: `
+/// keys, its `# ` being `comment` there), if it is that line.
+fn said(line: &str, comment: &str, key: &str) -> Option<String> {
+    let value = line.strip_prefix(comment)?.strip_prefix(key.strip_prefix("# ")?)?.trim_end();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// The `node` and its arguments in a `#!/bin/sh` wrapper's command,
@@ -1873,6 +1909,13 @@ mod tests {
             managed_wrapper_in(cmd),
             Some(ManagedWrapper { target: r"C:\d é\codex.js".into(), node: Some((r"C:\Program Files\nodejs\node.exe".into(), vec![])) })
         );
+        // Its version, whole, for the harness it is of alone.
+        let of = |text: &str| managed_version_in(&text.replace("pill-harness: codex 1 ", "pill-harness: codex 1.2.3-beta.4 "), "codex").map(|version| version.to_string());
+        assert_eq!(of(cmd).as_deref(), Some("1.2.3-beta.4"));
+        assert_eq!(of(&cmd.replace("@echo off", "#!/bin/sh").replace("REM ", "# ")).as_deref(), Some("1.2.3-beta.4"));
+        for none in [cmd.to_owned(), cmd.replace("codex 1 ", "pi 1.2.3 "), cmd.replace("codex 1 ", "codex 1.2.3 ").replace("-target", "")] {
+            assert_eq!(managed_version_in(&none, "codex"), None, "{none}");
+        }
         let native = "@echo off\r\nREM pill-harness-target: C:\\d\\claude.exe\r\n\"%~dp0..\\claude.exe\" %*\r\n";
         assert_eq!(managed_wrapper_target_in(native), Some(r"C:\d\claude.exe".into()));
         // From before the `node` had a line of its own: said by the command.

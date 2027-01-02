@@ -23,7 +23,8 @@
 //! - **Known without running it.** What is installed is written in
 //!   `<dir>/.versions.json` ([`VERSIONS_FILE`], [`Recorded`]), so its version
 //!   is read, not asked; and Pi's compiled code is kept in
-//!   `<dir>/compile-cache` ([`COMPILE_CACHE_DIR`]) for its first start.
+//!   `<dir>/compile-cache` ([`COMPILE_CACHE_DIR`]) for its first start, the
+//!   version before's until the new one has run.
 //! - **Nothing of a node.** Only `<dir>` is written: no id, key or store.
 
 use std::collections::BTreeMap;
@@ -1087,22 +1088,21 @@ fn keep_known(dir: &Path, pin: &Pin, version: &str, folder: &Path, command: &Pat
 /// A new install's wrapper, first written beside the real one
 /// (`.verify-*`) and run with `--version` (its own updates off): only an
 /// install that answers is put in place of `<dir>/bin/<bin>`. One that
-/// does not is removed (`folder`) and the wrapper there before is kept.
+/// does not is removed (`folder`) and the wrapper there before is kept, with
+/// the code compiled for it: this one's is compiled aside (`.tmp-*`), and
+/// takes its place last ([`put_compile_cache`]).
 fn verify_and_put(dir: &Path, pin: &Pin, version: &str, digest: &str, folder: &Path) -> anyhow::Result<PathBuf> {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin)?;
     let text = wrapper_for(dir, pin, version, digest)?;
     // Its command's own ending: Windows runs a file by it.
     let verify = bin.join(format!(".verify-{}-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple(), pin.command()));
+    let staged = compile_cache_in(dir, pin).map(|cache| (compile_cache_aside(dir), cache));
+    let _staged = staged.as_ref().map(|(staging, _)| TmpGuard::new(staging.clone()));
     let checked = (|| -> anyhow::Result<()> {
         write_new(&verify, text.as_bytes())?;
         set_mode(&verify, 0o755)?;
-        // What an older version left compiled is of no use to this one.
-        let cache = compile_cache_in(dir, pin);
-        if let Some(cache) = &cache {
-            let _ = std::fs::remove_dir_all(cache);
-        }
-        run_version(&verify, verify_home_in(dir, &|name: &str| std::env::var(name).ok()).as_deref(), cache.as_deref())
+        run_version(&verify, verify_home_in(dir, &|name: &str| std::env::var(name).ok()).as_deref(), staged.as_ref().map(|(staging, _)| staging.as_path()))
     })();
     let _ = std::fs::remove_file(&verify);
     if let Err(why) = checked {
@@ -1112,7 +1112,33 @@ fn verify_and_put(dir: &Path, pin: &Pin, version: &str, digest: &str, folder: &P
     }
     let to = bin.join(pin.command());
     put_executable(&to, &text)?;
+    if let Some((staging, cache)) = &staged
+        && let Err(err) = put_compile_cache(dir, staging, cache)
+    {
+        eprintln!("{} {version} is installed, but its compiled code could not be kept: {err}", pin.harness);
+    }
     Ok(to)
+}
+
+/// A name in `dir` for compiled code on its way in or out, swept like any
+/// other staging ([`sweep_stale_tmps`]).
+fn compile_cache_aside(dir: &Path) -> PathBuf {
+    dir.join(format!(".tmp-{COMPILE_CACHE_DIR}-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()))
+}
+
+/// What Node.js compiled into `staging` put in place of `cache`, by renames:
+/// a harness starting meanwhile finds the one whole, or the other, or none
+/// for a moment, never half of one. What an older version left is of no use
+/// to this one, so it goes even where Node.js kept nothing in `staging`.
+fn put_compile_cache(dir: &Path, staging: &Path, cache: &Path) -> std::io::Result<()> {
+    let old = compile_cache_aside(dir);
+    let _old = TmpGuard::new(old.clone());
+    for (from, to) in [(cache, old.as_path()), (staging, cache)] {
+        if std::fs::symlink_metadata(from).is_ok() {
+            while_held(|| std::fs::rename(from, to))?;
+        }
+    }
+    Ok(())
 }
 
 /// How much of a `--version`'s output (its last bytes) is kept for its error.
@@ -2061,7 +2087,8 @@ pub(crate) mod tests {
 
     /// Pi's check has Node.js keep its compiled code in the harnesses
     /// folder, with no module of the installer's own loaded into it; what an
-    /// older version left goes. No other harness's check is told of it.
+    /// older version left goes, once this one ran: one that does not run
+    /// leaves it whole. No other harness's check is told of it.
     #[cfg(unix)]
     #[test]
     fn a_pi_install_keeps_its_compiled_code_and_no_other_does() {
@@ -2077,8 +2104,18 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::write(cache.join("an-older-versions"), "").unwrap();
         let pi = pin("pi").unwrap();
+        let held = || {
+            let mut held: Vec<String> = std::fs::read_dir(&*dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| name.contains(COMPILE_CACHE_DIR)).collect();
+            held.sort_unstable();
+            held
+        };
+        let broken = put_install(&dir, pi, "8.0.0", &format!("{says}exit 3\n"));
+        verify_and_put(&dir, pi, "8.0.0", "sha512-abc", &broken).unwrap_err();
+        assert!(cache.join("an-older-versions").exists() && !cache.join("ran").exists(), "kept for the version still there");
+        assert_eq!(held(), [COMPILE_CACHE_DIR], "nothing is left aside");
         let folder = put_install(&dir, pi, "9.0.0", says);
         let command = verify_and_put(&dir, pi, "9.0.0", "sha512-abc", &folder).unwrap();
+        assert_eq!(held(), [COMPILE_CACHE_DIR], "nothing is left aside");
         let ran = || std::fs::read_to_string(cache.join("ran")).unwrap_or_default();
         assert_eq!(ran(), "unset\n");
         assert!(!cache.join("an-older-versions").exists());

@@ -384,12 +384,17 @@ struct Start {
     started_servers: usize,
     /// When the engine had the request, to start the harness with.
     ready: std::time::Instant,
+    /// The last event its chat's journal held then: only a later
+    /// `sessionStarted` is this start's, never an older run's read late.
+    after: u64,
 }
 
 impl Start {
     /// The one line of how long the start took, its harness having said at
-    /// `now` that its session began.
-    fn say(&self, chat: &str, now: std::time::Instant) {
+    /// `now` that its session began: or, `replayed`, by then at the latest,
+    /// for one read from the journal (whose events have no time) and not
+    /// heard as it came.
+    fn say(&self, chat: &str, now: std::time::Instant, replayed: bool) {
         tracing::info!(
             chat,
             harness = %self.harness,
@@ -398,6 +403,7 @@ impl Start {
             spawn_to_first_event_ms = ms(now.saturating_duration_since(self.ready)),
             mcp_http = self.http_servers,
             mcp_started = self.started_servers,
+            replayed,
             "a harness started a fresh session"
         );
     }
@@ -412,7 +418,8 @@ fn ms(took: std::time::Duration) -> u64 {
 const START_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Each chat's fresh session being started, from its run's preparation
-/// ([`Hooked`]) to its first event ([`Journal::next`]).
+/// ([`Hooked`]) to its first event, heard live ([`Journal::next`]) or already
+/// written where its journal is read ([`Journal::read`]).
 #[derive(Clone, Default)]
 struct Starts(Arc<std::sync::Mutex<std::collections::HashMap<String, Start>>>);
 
@@ -427,8 +434,21 @@ impl Starts {
         }
     }
 
-    fn take(&self, chat: &str) -> Option<Start> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat)
+    /// The start of `chat` whose session the event `seq` says began. An
+    /// older run's leaves the one pending as it is.
+    fn take(&self, chat: &str, seq: u64) -> Option<Start> {
+        let mut starts = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        starts.get(chat).is_some_and(|start| seq > start.after).then(|| starts.remove(chat))?
+    }
+
+    /// Says how long `chat`'s start took, if `event` is its session's
+    /// beginning: once, whichever reader comes to it first.
+    fn note(&self, chat: &str, event: &zeron_engine::JournaledEvent, replayed: bool) {
+        if matches!(event.event, zeron_proto::AgentEvent::SessionStarted { .. })
+            && let Some(start) = self.take(chat, event.seq)
+        {
+            start.say(chat, std::time::Instant::now(), replayed);
+        }
     }
 }
 
@@ -641,7 +661,7 @@ impl Engine {
         let waking = Waking::default();
         let ended = hook.clone();
         let starts = Starts::default();
-        core.registry.set_run_environment(Arc::new(Hooked { hook, waking: waking.clone(), starts: starts.clone() }));
+        core.registry.set_run_environment(Arc::new(Hooked { hook, waking: waking.clone(), starts: starts.clone(), journals: Some(journals.clone()) }));
         let door: Arc<dyn RpcService> = Arc::new(Door {
             inner: core.rpc_service(),
             workspace: core.workspace.clone(),
@@ -953,15 +973,8 @@ impl Engine {
     /// A thread's run journal after `after`, then as it grows.
     pub fn journal(&self, chat: &str, after: u64) -> anyhow::Result<Journal> {
         let sessions = self.runtime.core().sessions.clone();
-        let (replay, live) = sessions.subscribe(chat, after)?;
-        Ok(Journal {
-            chat: chat.to_owned(),
-            sessions,
-            replay: replay.into_iter().map(|e| (e.seq, event_json(&e.event))).collect(),
-            live: Some(live),
-            last: after,
-            starts: self.starts.clone(),
-        })
+        let (replay, live) = Journal::read(&sessions, &self.starts, chat, after)?;
+        Ok(Journal { chat: chat.to_owned(), sessions, replay, live: Some(live), last: after, starts: self.starts.clone() })
     }
 
     /// Whether the engine keeps a live event channel for `chat` (one a
@@ -1710,6 +1723,9 @@ pub struct Journal {
     starts: Starts,
 }
 
+/// What a journal held as it was read, and its events from then on.
+type ReadJournal = (VecDeque<(u64, Value)>, broadcast::Receiver<zeron_engine::JournaledEvent>);
+
 impl Drop for Journal {
     fn drop(&mut self) {
         // Fields drop after this body: release the reader first, or the
@@ -1720,6 +1736,18 @@ impl Drop for Journal {
 }
 
 impl Journal {
+    /// What `chat`'s journal holds after `after`, and what comes from now on.
+    /// A fresh session that began before anyone listened is timed here, as it
+    /// is read and not as its event is handed on: that may be later, or never
+    /// ([`Journal::pass_over_leading`]).
+    fn read(sessions: &zeron_engine::SessionsEngine, starts: &Starts, chat: &str, after: u64) -> Result<ReadJournal, zeron_engine::EngineError> {
+        let (replay, live) = sessions.subscribe(chat, after)?;
+        for event in &replay {
+            starts.note(chat, event, true);
+        }
+        Ok((replay.into_iter().map(|e| (e.seq, event_json(&e.event))).collect(), live))
+    }
+
     /// Pass over the events at the head of what was already written when
     /// this journal was opened, for as long as `skip` holds of each, and
     /// stop at the first it does not: none past it, and nothing that comes
@@ -1756,20 +1784,16 @@ impl Journal {
                 Ok(event) => {
                     if event.seq > self.last {
                         self.last = event.seq;
-                        if matches!(event.event, zeron_proto::AgentEvent::SessionStarted { .. })
-                            && let Some(start) = self.starts.take(&self.chat)
-                        {
-                            start.say(&self.chat, std::time::Instant::now());
-                        }
+                        self.starts.note(&self.chat, &event, false);
                         return Some((event.seq, event_json(&event.event)));
                     }
                 }
                 // The reader fell behind the engine's buffer. Nothing is
                 // lost: the journal is a file, read again from where we were.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    match self.sessions.subscribe(&self.chat, self.last) {
+                    match Self::read(&self.sessions, &self.starts, &self.chat, self.last) {
                         Ok((replay, live)) => {
-                            self.replay = replay.into_iter().map(|e| (e.seq, event_json(&e.event))).collect();
+                            self.replay = replay;
                             self.live = Some(live);
                         }
                         Err(err) => {
@@ -1943,15 +1967,17 @@ pub(crate) struct Hooked {
     /// Where each chat's run says whether its agent may wait on background
     /// work ([`Engine::waits_on_background`]).
     waking: Waking,
-    /// The fresh sessions being started, for [`Journal::next`] to say how
+    /// The fresh sessions being started, for their [`Journal`] to say how
     /// long each took.
     starts: Starts,
+    /// The engine's folder of run journals, where there is one ([`Start::after`]).
+    journals: Option<PathBuf>,
 }
 
 impl Hooked {
     #[cfg(test)]
     pub(crate) fn new(hook: Arc<dyn RunHook>) -> Self {
-        Self { hook, waking: Waking::default(), starts: Starts::default() }
+        Self { hook, waking: Waking::default(), starts: Starts::default(), journals: None }
     }
 }
 
@@ -2018,12 +2044,12 @@ impl Hooked {
         // The hook writes files (a harness's home, a project's skills copied
         // into the working folder): never on the runtime's own threads, so
         // other runs, and everything else the node does, go on meanwhile.
-        let (hook, chat) = (self.hook.clone(), chat_id.map(str::to_owned));
+        let (hook, chat, journals) = (self.hook.clone(), chat_id.map(str::to_owned), self.journals.clone());
         // Whether the harness starts its session afresh is settled by now:
         // the engine put the session it resumes, if any, in the request.
         let fresh = request.resume.is_none();
         let named = harness.clone();
-        let (mut extras, lazy_note, compile_cache) = tokio::task::spawn_blocking(move || {
+        let (mut extras, lazy_note, compile_cache, journaled) = tokio::task::spawn_blocking(move || {
             if let Some(chat) = chat.as_deref().filter(|_| fresh) {
                 hook.fresh_session(chat);
             }
@@ -2035,7 +2061,11 @@ impl Hooked {
             let note = chat.as_deref().filter(|_| fresh && !bare && crate::lazy_tools::lazy(&named)).and_then(|chat| hook.lazy_tools_note(&named, chat));
             let bin = std::env::var_os(crate::harness_install::MANAGED_HARNESS_BIN_VAR).filter(|bin| !bin.is_empty()).map(PathBuf::from);
             let compile_cache = crate::harness_tools::compile_cache_for(&named, bin.as_deref(), &|name: &str| std::env::var_os(name));
-            Ok::<_, String>((extras, note, compile_cache))
+            let journaled = match (chat.as_deref().filter(|_| fresh), journals) {
+                (Some(chat), Some(journals)) => journal_tail_in(&journals, chat).map(Option::unwrap_or_default),
+                _ => Some(0),
+            };
+            Ok::<_, String>((extras, note, compile_cache, journaled))
         })
         .await
         .map_err(|err| format!("the run could not be prepared: {err}"))??;
@@ -2175,9 +2205,12 @@ impl Hooked {
             }
         }
         if let Some(chat) = chat_id {
+            // A start whose journal could not be read is not timed: an older
+            // run's event could be taken for its own.
+            let (fresh, after) = (fresh && journaled.is_some(), journaled.unwrap_or_default());
             let http_servers = request.extra_mcp.iter().filter(|server| server.url.is_some()).count();
             let ready = std::time::Instant::now();
-            let start = Start { harness, before_run, mcp_setup: ready.saturating_duration_since(began + before_run), http_servers, started_servers: request.extra_mcp.len() - http_servers, ready };
+            let start = Start { harness, before_run, mcp_setup: ready.saturating_duration_since(began + before_run), http_servers, started_servers: request.extra_mcp.len() - http_servers, ready, after };
             self.starts.set(chat, fresh.then_some(start));
         }
         Ok(zeron_engine::registry::PreparedRun { omitted_mcp: if bare { Vec::new() } else { extras.omitted_tool_servers }, credential: extras.run_fingerprint })
@@ -3347,38 +3380,109 @@ print('accepted', flush=True)";
         }
     }
 
+    /// Every line said of a fresh session's start ([`Start::say`]), by field.
+    #[derive(Clone, Default)]
+    struct Heard(Arc<std::sync::Mutex<Vec<BTreeMap<String, String>>>>);
+    struct Fields(BTreeMap<String, String>);
+    impl tracing::field::Visit for Fields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+    impl tracing::Subscriber for Heard {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Fields(BTreeMap::new());
+            event.record(&mut fields);
+            if fields.0.contains_key("spawn_to_first_event_ms") {
+                self.0.lock().unwrap().push(fields.0);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A session that began before its journal was read is timed as it is
+    /// read, in a line that says so, once; an older run's beginning, which
+    /// the same journal holds, is never taken for a start still to come.
+    ///
+    /// The engine's stand-in says its session began only where its prompts are
+    /// logged, which it reads from the environment, so this runs in a process
+    /// of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_only_the_journal_tells_of_is_timed_once_and_as_its_own() {
+        const CHAT: &str = "chat-replayed";
+        const OWN: &str = "PILL_TEST_START_REPLAYED";
+        if std::env::var_os(OWN).is_none() {
+            let logs = Folder(std::env::temp_dir().join(format!("pill-engine-replayed-{}", uuid::Uuid::new_v4())));
+            std::fs::create_dir_all(&logs.0).unwrap();
+            let ran = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "engine::tests::a_start_only_the_journal_tells_of_is_timed_once_and_as_its_own", "--nocapture"])
+                .env(OWN, "1")
+                .env("ZERON_MOCK_PROMPT_LOG", logs.0.join("prompts"))
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&ran.stderr));
+            return;
+        }
+        let (dir, engine) = started_on(Some(0)).await;
+        let engine = engine.unwrap();
+        let config = json!({ "harness": "mock", "sandbox": "workspace-write", "access": "supervised" });
+        engine.call(CALL_CHANGE, json!({ "op": "createChat", "chatId": CHAT, "deviceId": engine.device(), "cwd": dir.0, "config": config })).await.unwrap();
+        engine.call(CALL_CHANGE, json!({ "op": "renameChat", "chatId": CHAT, "title": "A thread" })).await.unwrap();
+        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": dir.0, "sandbox": "workspace-write", "autoApprove": false, "access": "supervised", "resume": null });
+        engine.call(CALL_COMMAND, json!({ "chatId": CHAT, "command": { "kind": "run", "messageId": "m1", "request": request } })).await.unwrap();
+        // Nobody reads the journal until its session has begun.
+        let written = || zeron_engine::RunJournal::open(&engine.journals).unwrap().replay(CHAT, 0).unwrap();
+        let began = |events: &[(u64, zeron_proto::AgentEvent)]| events.iter().find(|(_, event)| matches!(event, zeron_proto::AgentEvent::SessionStarted { .. })).map(|(seq, _)| *seq);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let began = loop {
+            if let Some(seq) = began(&written()) {
+                break seq;
+            }
+            assert!(std::time::Instant::now() < until, "its run never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+
+        let heard = Heard::default();
+        let _here = crate::test_log::listen(heard.clone());
+        let said = || std::mem::take(&mut *heard.0.lock().unwrap());
+        // Passed over unseen, it is timed all the same.
+        let mut journal = engine.journal(CHAT, 0).unwrap();
+        journal.pass_over_leading(|_| true);
+        let lines = said();
+        let [line] = &lines[..] else { panic!("{lines:?}") };
+        assert_eq!([&line["harness"], &line["replayed"]], ["mock", "true"]);
+        drop(engine.journal(CHAT, 0).unwrap());
+        assert!(said().is_empty(), "said once");
+
+        // The chat's next fresh session is prepared, and its journal read
+        // before that one began: what it holds is the older run's.
+        let ready = std::time::Instant::now();
+        let after = journal_tail_in(&engine.journals, CHAT).unwrap().unwrap();
+        assert!(after >= began);
+        engine.starts.set(CHAT, Some(Start { harness: "mock".into(), before_run: Duration::ZERO, mcp_setup: Duration::ZERO, http_servers: 0, started_servers: 0, ready, after }));
+        drop(engine.journal(CHAT, 0).unwrap());
+        assert!(said().is_empty(), "an older run's");
+        assert!(engine.starts.take(CHAT, after + 1).is_some(), "still to come");
+        engine.shutdown().await;
+    }
+
     /// A fresh session's start is timed from its preparation to its first
     /// event and said in one line, once; a resumed one's is not. And no
     /// request carries the node's word about the compile cache in.
     #[tokio::test]
     async fn a_fresh_sessions_start_is_timed_and_said_once() {
-        #[derive(Clone, Default)]
-        struct Heard(Arc<std::sync::Mutex<Vec<BTreeMap<String, String>>>>);
-        struct Fields(BTreeMap<String, String>);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.insert(field.name().to_owned(), format!("{value:?}"));
-            }
-        }
-        impl tracing::Subscriber for Heard {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                let mut fields = Fields(BTreeMap::new());
-                event.record(&mut fields);
-                if fields.0.contains_key("spawn_to_first_event_ms") {
-                    self.0.lock().unwrap().push(fields.0);
-                }
-            }
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
         const SLOW: Duration = Duration::from_millis(40);
         struct Slow;
         impl RunHook for Slow {
@@ -3406,13 +3510,13 @@ print('accepted', flush=True)";
         prepare("chat-1", Value::Null).await;
         prepare("chat-2", Value::Null).await;
         prepare("chat-2", json!("session-1")).await;
-        assert!(starts.take("chat-2").is_none(), "one resumed is no start, nor the one before it any longer");
-        let start = starts.take("chat-1").unwrap();
-        assert!(starts.take("chat-1").is_none(), "said once");
+        assert!(starts.take("chat-2", 1).is_none(), "one resumed is no start, nor the one before it any longer");
+        let start = starts.take("chat-1", 1).unwrap();
+        assert!(starts.take("chat-1", 1).is_none(), "said once");
 
         let heard = Heard::default();
         let _here = crate::test_log::listen(heard.clone());
-        start.say("chat-1", start.ready + Duration::from_millis(1234));
+        start.say("chat-1", start.ready + Duration::from_millis(1234), false);
         let lines = heard.0.lock().unwrap().clone();
         let [line] = &lines[..] else { panic!("{lines:?}") };
         assert_eq!(line["spawn_to_first_event_ms"], "1234");

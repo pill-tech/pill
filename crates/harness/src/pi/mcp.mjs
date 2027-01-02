@@ -93,7 +93,7 @@ function connectHttp(url, headers) {
   const open = new Set();
   // Requests by their JSON-RPC id, so a cancelled one is let go.
   const asked = new Map();
-  let session, listening, listenAgain = LISTEN_AGAIN_MS, gone = false;
+  let session, listening, listenAgain = LISTEN_AGAIN_MS, missed = false, gone = false;
   const end = error => {
     if (gone) return;
     gone = true;
@@ -138,6 +138,7 @@ function connectHttp(url, headers) {
     const again = () => {
       if (gone || settled) return;
       settled = true;
+      missed = true;
       if (Date.now() - began >= LISTEN_AGAIN_MOST_MS) listenAgain = LISTEN_AGAIN_MS;
       listening = setTimeout(listen, listenAgain);
       listenAgain = Math.min(listenAgain * 2, LISTEN_AGAIN_MOST_MS);
@@ -151,6 +152,12 @@ function connectHttp(url, headers) {
       if (response.statusCode !== 200 || !isEvents(response)) {
         settled = true;
         return response.resume();
+      }
+      // The host keeps no notice for a stream that is not open: what changed
+      // since the last one dropped is asked for, as if it had been said now.
+      if (missed) {
+        missed = false;
+        say(line({jsonrpc: "2.0", method: "notifications/tools/list_changed"}));
       }
       events(response, text => say(`${text}\n`), again);
     });
@@ -432,7 +439,8 @@ export default function (pi) {
   }
   // The tools the server's tools/list answers with (its first page: a
   // nextCursor is not followed), kept for the deferred meta-tools and
-  // fetched again on notifications/tools/list_changed.
+  // fetched again on notifications/tools/list_changed (which an HTTP server's
+  // stream of notices opened again after a drop counts as: connectHttp).
   // More tools than this and only the two meta-tools are registered (and
   // the eager ones); at most this, every tool directly, but the hub's
   // `tool_find`/`tool_run`, which always stay behind the two (registerCatalog). The
