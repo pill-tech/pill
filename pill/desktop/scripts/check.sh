@@ -35,6 +35,18 @@ if ! command -v cargo >/dev/null 2>&1; then
   RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$here/../../rust-toolchain.toml")" bash "$here/../scripts/ci/setup-rust.sh" --own-rustup >&2
   . "$HOME/.cargo/env"
 fi
+# The app's own drawing script, built for the tests that run it in the real WebKit (`src/offstage/engine.rs`): it takes the
+# app's packages (`npm ci` in pill/client/app). With none that one test skips.
+if [ -z "${PILL_TEST_OFFSTAGE_FRAME:-}" ]; then
+  if command -v node >/dev/null 2>&1 && [ -d "$here/../client/app/node_modules/vite" ]; then
+    frame="$(mktemp -d)"
+    trap 'rm -rf "$frame"' EXIT
+    node "$here/../client/app/tools/offstage-frame.mjs" "$frame/frame.js"
+    export PILL_TEST_OFFSTAGE_FRAME="$frame/frame.js"
+  else
+    echo "check.sh: pill/client/app has no packages here, so the app's own drawing script is not tried in the real WebKit" >&2
+  fi
+fi
 bash "$here/scripts/placeholders.sh"
 rustc --version
 cargo check --locked --all-targets

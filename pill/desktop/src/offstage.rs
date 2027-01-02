@@ -38,7 +38,7 @@ use crate::windows::POPOUT_GLOB;
 pub mod platform;
 #[cfg(target_os = "macos")]
 #[path = "offstage/macos.rs"]
-mod platform;
+pub mod platform;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::*;
@@ -63,6 +63,9 @@ mod platform {
     }
 }
 use platform::Hidden;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[path = "offstage/engine.rs"]
+mod engine;
 
 /// The commands the hub's page may call, as `build.rs` names them.
 pub const COMMANDS: [&str; 3] = ["pill_offstage_open", "pill_offstage_paint", "pill_offstage_close"];
@@ -251,11 +254,13 @@ impl Main for AppHandle {
 /// The one view and who has it.
 pub struct Desk<V> {
     session: Option<Session<V>>,
+    /// The view being raised, which has no session yet, and what it was lost to meanwhile (`raise`, `lost`).
+    raising: Option<(u64, Option<Fault>)>,
 }
 
 impl<V> Desk<V> {
     pub const fn new() -> Self {
-        Self { session: None }
+        Self { session: None, raising: None }
     }
 }
 
@@ -492,10 +497,20 @@ fn open_here<V: View>(n: u64, owner: String, code: String, known: Option<&str>, 
     }
 }
 
-/// A view of `owner`'s on `code`, given `asked` once its page is there.
+/// A view of `owner`'s on `code`, given `asked` once its page is there. One that is lost before the system has handed it over
+/// (WebKit may say at once that it will not have the rules, `macos.rs`) is none, and whoever asked hears why now: there is
+/// no session yet for `lost` to find, and that view would be waited for until its time was up.
 fn raise<V: View>(n: u64, owner: String, code: String, asked: &str) -> Result<Session<V>, Fault> {
     let (id, token, nonce, view_id) = (secret()?, secret()?, secret()?, next());
-    let view = V::raise(view_id, &page(&code, &token, &nonce))?;
+    let raising = |now| V::desk().try_with(|desk| std::mem::replace(&mut desk.borrow_mut().raising, now)).ok().flatten();
+    raising(Some((view_id, None)));
+    let view = V::raise(view_id, &page(&code, &token, &nonce));
+    let lost = raising(None).and_then(|(_, fault)| fault);
+    let view = view?;
+    if let Some(fault) = lost {
+        view.end();
+        return Err(fault);
+    }
     let pending = Some(command(&token, asked));
     Ok(Session { id, view_id, owner, code, token, view, up: false, pending, waiting: None, touched: n, at: Instant::now() })
 }
@@ -565,7 +580,15 @@ pub fn told<V: View>(id: u64, said: &str) {
 /// View `id` is no good any more: its process went, it did what it may not, or it never started.
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub fn lost<V: View>(id: u64, fault: Fault) {
-    if let Some(session) = at_desk::<V, _>(|session| session.take_if(|s| s.view_id == id)).flatten() {
+    let session = V::desk().try_with(|desk| {
+        let desk = &mut *desk.borrow_mut();
+        // Still being raised: `raise` ends it, and says so.
+        if let Some((_, why)) = desk.raising.as_mut().filter(|(raising, _)| *raising == id) {
+            why.get_or_insert(fault);
+        }
+        desk.session.take_if(|s| s.view_id == id)
+    });
+    if let Some(session) = session.ok().flatten() {
         session.view.end();
         if let Some(waiting) = session.waiting {
             let _ = waiting.tell.send(Err(fault));
@@ -651,19 +674,26 @@ mod tests {
         /// Each script run, and the view it was run in.
         ran: Vec<(u64, String)>,
         none: bool,
+        /// A view is lost to this before it is handed over.
+        lost_at_once: Option<Fault>,
     }
 
     #[derive(Clone)]
     struct Fake(u64);
     impl View for Fake {
         fn raise(id: u64, page: &str) -> Result<Self, Fault> {
-            SEEN.with_borrow_mut(|seen| {
+            let lost_at_once = SEEN.with_borrow_mut(|seen| {
                 if seen.none {
                     return Err(Fault::Unavailable);
                 }
                 seen.raised.push((id, page.to_owned()));
-                Ok(Self(id))
-            })
+                Ok(seen.lost_at_once)
+            })?;
+            if let Some(fault) = lost_at_once {
+                lost::<Self>(id + 1_000, Fault::Died);
+                lost::<Self>(id, fault);
+            }
+            Ok(Self(id))
         }
         fn run(&self, js: &str) {
             SEEN.with_borrow_mut(|seen| seen.ran.push((self.0, js.to_owned())));
@@ -1122,6 +1152,24 @@ mod tests {
             assert_eq!(opens(MAIN, "<p>").await.await.unwrap(), Err(Fault::Unavailable));
             SEEN.with_borrow_mut(|seen| seen.none = false);
             opened(MAIN).await;
+        });
+    }
+
+    #[test]
+    fn a_view_lost_before_it_is_handed_over_is_said_to_be_at_once() {
+        with_time(async {
+            SEEN.with_borrow_mut(|seen| seen.lost_at_once = Some(Fault::Unavailable));
+            for raised_by_now in 1..=2 {
+                let from = Instant::now();
+                assert_eq!(opens(MAIN, "<p>").await.await.unwrap(), Err(Fault::Unavailable));
+                assert!(from.elapsed() < Duration::from_millis(200), "not once its time is up: {:?}", from.elapsed());
+                assert_eq!((raised(), ended().len(), ran()), (raised_by_now, raised_by_now, 0), "it is ended, and was asked nothing");
+                assert_eq!(ended().last(), Some(&last().0));
+            }
+            DESK.with_borrow(|desk| assert!(desk.session.is_none() && desk.raising.is_none()));
+            SEEN.with_borrow_mut(|seen| seen.lost_at_once = None);
+            opened(MAIN).await;
+            assert_eq!(raised(), 3);
         });
     }
 

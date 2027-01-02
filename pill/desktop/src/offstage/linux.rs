@@ -160,6 +160,7 @@ pub mod real {
 
     use super::super::*;
     use super::*;
+    use engine::HELD_MOST;
 
     /// The main thread, whose loop the test runs itself.
     #[derive(Clone)]
@@ -171,17 +172,9 @@ pub mod real {
         }
     }
 
-    /// `f`'s answer, had off this thread while this one goes round its loop, and the longest it was kept from that.
+    /// `f`'s answer, and the longest this thread was kept from its loop meanwhile.
     fn had<T: Send + 'static>(f: impl AsyncFnOnce() -> T + Send + 'static) -> (T, Duration) {
-        let asker = std::thread::spawn(move || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f()));
-        let (start, mut last, mut held) = (Instant::now(), Instant::now(), Duration::ZERO);
-        while !asker.is_finished() {
-            assert!(start.elapsed() < Duration::from_secs(60), "no answer");
-            turn();
-            held = held.max(last.elapsed());
-            last = Instant::now();
-        }
-        (asker.join().unwrap(), held)
+        engine::had(turn, f)
     }
 
     fn turn() {
@@ -295,7 +288,7 @@ pub mod real {
         });
         let png = png.expect("the drawing is painted");
         assert!(png.len() > 100 && opened.drawn && opened.title == "A title", "{opened:?}");
-        assert!(held < Duration::from_millis(1_000), "the app was held up {held:?}");
+        assert!(held < HELD_MOST, "the app was held up {held:?}");
         serde_json::from_str(&opened.blurb).unwrap()
     }
 
@@ -324,7 +317,7 @@ pub mod real {
                 (got.map(|png| png.len()), from.elapsed())
             });
             eprintln!("offstage: {name}: {got:?} in {took:?}, the app held up {held:?}");
-            assert!(held < Duration::from_millis(1_000), "{name}: the app was held up {held:?}");
+            assert!(held < HELD_MOST, "{name}: the app was held up {held:?}");
             assert!(took < Duration::from_secs(5), "{name}: {took:?}");
             if got == Err(Fault::Timeout) {
                 assert!(until(|| new().is_empty()), "{name}: its process is still there: {:?}", new());
@@ -372,6 +365,13 @@ pub mod real {
         assert!(new().is_disjoint(&mine));
         window_closed(MAIN);
         assert!(until(|| new().is_empty()), "its window closed: {:?}", new());
+    }
+
+    /// The app's own script, and the longest text and largest picture there may be (`engine`).
+    pub fn the_apps_own_script_draws_and_the_most_there_may_be_holds_nothing_up() {
+        engine::the_apps_own_script_draws::<Hidden>(Loop, turn);
+        engine::the_most_there_may_be_holds_nothing_up::<Hidden>(Loop, turn);
+        window_closed(MAIN);
     }
 
     /// A port that takes whatever comes, and what came.

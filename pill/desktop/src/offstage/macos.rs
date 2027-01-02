@@ -202,3 +202,73 @@ fn with_rules(mtm: MainThreadMarker, id: u64, then: impl Fn(&WKContentRuleList) 
     unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str(RULES_NAME)), Some(&NSString::from_str(RULES)), Some(&compiled)) };
     Ok(())
 }
+
+/// The real WebKit, which is the main thread's alone: run by a test that has that thread (`tests/offstage_macos.rs`), as none
+/// of Rust's own do.
+#[cfg(test)]
+#[allow(dead_code)]
+pub mod real {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
+
+    use super::super::{engine, window_closed, Main, MAIN};
+    use super::*;
+
+    type Asked = Box<dyn FnOnce() + Send>;
+    static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
+
+    /// The main thread, whose loop the test runs itself.
+    #[derive(Clone)]
+    struct Loop;
+    impl Main for Loop {
+        fn run(&self, f: impl FnOnce() + Send + 'static) -> bool {
+            ASKED.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(f));
+            true
+        }
+    }
+
+    fn turn() {
+        objc2::rc::autoreleasepool(|_| {
+            let asked = std::mem::take(&mut *ASKED.lock().unwrap_or_else(PoisonError::into_inner));
+            asked.into_iter().for_each(|f| f());
+            // SAFETY: a constant of the system's.
+            CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, Duration::from_millis(2), true);
+        });
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    /// What WebKit says to `rules`: nothing, or why it will not have them.
+    fn compiled(rules: &str) -> Result<(), String> {
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        // SAFETY: on the main thread, as WebKit documents it.
+        let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or("no store for rules")?;
+        let said = Rc::new(RefCell::new(None));
+        let hears = said.clone();
+        let done = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+            // SAFETY: what WebKit hands over, or null, each only read here.
+            let why = unsafe { error.as_ref() }.map(|error| error.localizedDescription().to_string());
+            *hears.borrow_mut() = Some(if list.is_null() { Err(why.unwrap_or_default()) } else { Ok(()) });
+        });
+        // SAFETY: as above; the block is kept by WebKit until it has called it, on the main thread.
+        unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("pill-offstage-test")), Some(&NSString::from_str(rules)), Some(&done)) };
+        let start = Instant::now();
+        while said.borrow().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "WebKit never said whether it has the rules");
+            turn();
+        }
+        let got = said.borrow_mut().take();
+        got.expect("said")
+    }
+
+    pub fn the_rules_compile_and_the_apps_own_script_draws() {
+        assert_eq!(compiled(RULES), Ok(()), "the rules are WebKit's to read, and it reads them");
+        assert!(compiled(&RULES.replace("\"block\"", "\"blocks\"")).is_err(), "rules it will not have are told from those");
+        // And so a view starts, which it does on no others.
+        engine::the_most_there_may_be_holds_nothing_up::<Hidden>(Loop, turn);
+        assert!(COMPILED.with(|rules| rules.get().is_some()));
+        engine::the_apps_own_script_draws::<Hidden>(Loop, turn);
+        window_closed(MAIN);
+    }
+}

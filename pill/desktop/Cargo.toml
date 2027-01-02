@@ -15,6 +15,12 @@ publish = false
 name = "pill-desktop"
 path = "src/main.rs"
 
+# The real WKWebView, which only a program's main thread may use: its own `main`, as Rust's harness gives a test another.
+[[test]]
+name = "offstage_macos"
+path = "tests/offstage_macos.rs"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
