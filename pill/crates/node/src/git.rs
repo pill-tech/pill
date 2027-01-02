@@ -1160,33 +1160,57 @@ const REBUILDABLE_DIRS: [&str; 20] = [
 /// the way to it), is one the member wrote for a harness, whatever it is
 /// named: `build` or `coverage` straight in a harness's folder of skills,
 /// commands or agents (`.claude/skills`, or that of any other dot folder) is
-/// a skill, a command or a group of them, not a build's. One folder further
-/// in it is one of a group (`.claude/skills/<group>/build`,
-/// `.claude/commands/<group>/build`) or what a build left in a skill
-/// (`.claude/skills/<skill>/build`), which its path does not tell: it is the
-/// member's where a skill's has a `SKILL.md` of its own, and a command's or
-/// an agent's what harnesses read as one ([`holds_definition`]). Only a name
-/// the member would give one: a `node_modules` or a `__pycache__` there is
-/// what it always is. (A `skills/` in no dot folder is as likely sources
-/// with a build's folder in them: no such name in it is taken for a skill.)
+/// a skill, a command or a group of them, not a build's. Further in it is
+/// one of a group (`.claude/skills/<group>/build`, and of commands or agents,
+/// which harnesses look for at any depth, `.claude/commands/<a>/<b>/build`)
+/// or what a build left in a skill (`.claude/skills/<skill>/build`), which
+/// its path does not tell: it is the member's where a skill's has a
+/// `SKILL.md` of its own, and a command's or an agent's what harnesses read
+/// as one, in it or further in ([`holds_definition`]). Only a name the
+/// member would give one ([`tools_alone`]). `dirs` is from the worktree's
+/// top: no folder the worktree itself is in counts. (A `skills/` in no dot
+/// folder is as likely sources with a build's folder in them: no such name
+/// in it is taken for a skill.)
 fn is_harness_folder(dirs: &[&str], at: &Path) -> bool {
     let Some((name, above)) = dirs.split_last() else { return false };
-    if name.contains(['.', '_']) {
+    if tools_alone(name) {
         return false;
     }
     match above {
         [.., dot, "skills" | "commands" | "command" | "agents" | "agent"] if dot.starts_with('.') => true,
         [.., dot, "skills", _] if dot.starts_with('.') => at.join("SKILL.md").symlink_metadata().is_ok(),
-        [.., dot, "commands" | "command" | "agents" | "agent", _] if dot.starts_with('.') => holds_definition(at),
-        _ => false,
+        _ => above.windows(2).any(|pair| matches!(pair, [dot, "commands" | "command" | "agents" | "agent"] if dot.starts_with('.'))) && holds_definition(at, 0),
     }
 }
 
-/// Whether the folder `at` has straight in it a file a harness reads a
+/// Whether a folder of [`REBUILDABLE_DIRS`] has a name only tools give: a
+/// `node_modules` or a `__pycache__` is what it always is, wherever it is.
+fn tools_alone(name: &str) -> bool {
+    REBUILDABLE_DIRS.contains(&name) && name.contains(['.', '_'])
+}
+
+/// How far into a folder [`holds_definition`] looks.
+const DEFINITION_DEPTH: usize = 6;
+
+/// Whether the folder `at` has in it, at any depth, a file a harness reads a
 /// command or an agent from: a `*.md`, or a `*.toml` (Gemini CLI's
-/// commands). One that is there and cannot be listed is taken to.
-fn holds_definition(at: &Path) -> bool {
-    let defines = |entry: std::io::Result<std::fs::DirEntry>| entry.map_or(true, |entry| Path::new(&entry.file_name()).extension().is_some_and(|ext| ext == "md" || ext == "toml"));
+/// commands), in either case. What only tools name ([`tools_alone`]) is not
+/// looked in. Where it cannot be told, it is taken to: a folder that is there
+/// and cannot be listed, one past [`DEFINITION_DEPTH`], and a link, which is
+/// never followed (the member's, as [`nodes_own`] has it).
+fn holds_definition(at: &Path, depth: usize) -> bool {
+    let defines = |entry: std::io::Result<std::fs::DirEntry>| {
+        let Ok(entry) = entry else { return true };
+        let name = entry.file_name();
+        if Path::new(&name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("toml")) {
+            return true;
+        }
+        let Ok(meta) = entry.metadata() else { return true };
+        if pill_platform::sealed_root::is_link(&meta) {
+            return true;
+        }
+        meta.is_dir() && !name.to_str().is_some_and(tools_alone) && (depth >= DEFINITION_DEPTH || holds_definition(&entry.path(), depth + 1))
+    };
     match std::fs::read_dir(at) {
         Ok(mut entries) => entries.any(defines),
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,
@@ -1233,7 +1257,7 @@ impl<'a> NodesPlaced<'a> {
     }
 }
 
-/// Whether what git ignores at `at`, in a thread's worktree, is all the
+/// Whether what git ignores at `at`, in a thread's worktree `tree`, is all the
 /// node's own, put there for a turn and put there again by the next: in the
 /// worktree's own `.pill`, the copy of a past session it placed
 /// ([`crate::sessions::placed_for`]), and a skill it put there, as its
@@ -1246,7 +1270,7 @@ impl<'a> NodesPlaced<'a> {
 /// a `.pill` further in), a skill, command or agent of the member's named as
 /// a build's folder ([`is_harness_folder`]), and any other link (a `.env` linked from elsewhere), is
 /// the member's.
-fn nodes_own(at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
+fn nodes_own(tree: &Path, at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
     let Ok(meta) = at.symlink_metadata() else { return false };
     if let Some(placed) = placed {
         if at.parent() == Some(placed.pill.as_path()) {
@@ -1264,12 +1288,12 @@ fn nodes_own(at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
         return rebuildable_file(name);
     }
     if REBUILDABLE_DIRS.contains(&name) {
-        let dirs: Vec<&str> = at.iter().map(|part| part.to_str().unwrap_or_default()).collect();
+        let dirs: Vec<&str> = at.strip_prefix(tree).unwrap_or(at).iter().map(|part| part.to_str().unwrap_or_default()).collect();
         if !is_harness_folder(&dirs, at) {
             return true;
         }
     }
-    depth < NODES_OWN_DEPTH && std::fs::read_dir(at).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| nodes_own(&entry.path(), placed, depth + 1))))
+    depth < NODES_OWN_DEPTH && std::fs::read_dir(at).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| nodes_own(tree, &entry.path(), placed, depth + 1))))
 }
 
 /// Why something in the worktree would be lost with it, if anything: work
@@ -1286,7 +1310,7 @@ fn would_lose(git: &Path, tree: &Path) -> Result<Option<&'static str>, String> {
     let placed = std::cell::LazyCell::new(|| NodesPlaced::of(tree));
     for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
         let Some(path) = entry.strip_prefix("!! ") else { return Ok(Some("work not committed")) };
-        if !rebuildable_ignored(tree, path) && !nodes_own(&tree.join(path.trim_end_matches('/')), placed.as_ref(), 0) {
+        if !rebuildable_ignored(tree, path) && !nodes_own(tree, &tree.join(path.trim_end_matches('/')), placed.as_ref(), 0) {
             return Ok(Some("files git ignores that nothing makes again"));
         }
     }
@@ -1861,14 +1885,40 @@ mod tests {
                 for path in [format!("{nested}/"), format!("{nested}/out.js")] {
                     assert!(rebuildable_ignored(&path), "{path}: a build's, there");
                 }
-                assert!(nodes_own(&tree.join(&nested), None, 0), "{nested}: a build's, there");
+                assert!(nodes_own(&tree, &tree.join(&nested), None, 0), "{nested}: a build's, there");
                 std::fs::write(tree.join(&nested).join(file), "x").unwrap();
                 for path in [format!("{nested}/"), format!("{nested}/{file}"), format!("{nested}/deep/notes.md")] {
                     assert!(!rebuildable_ignored(&path), "{path}");
                 }
-                assert!(!nodes_own(&tree.join(&nested), None, 0), "{nested}: the member's");
+                assert!(!nodes_own(&tree, &tree.join(&nested), None, 0), "{nested}: the member's");
                 for path in [format!("{nested}/node_modules/"), format!("{nested}/dist/"), format!("{nested}/.next/")] {
                     assert!(rebuildable_ignored(&path), "{path}");
+                }
+            }
+            // Of a group at any depth, its files straight in it or further
+            // in, whatever the case of their names; a build's where it has
+            // none, a tool's own folder in it not looked in.
+            for (own, file) in [(".claude/commands", "FIX.MD"), (".gemini/commands", "Fix.Toml"), (".opencode/command", "fix.md"), (".claude/agents", "fix.md"), ("web/.opencode/agent", "fix.Md")] {
+                for (group, inner) in [("a/b", ""), ("a/b/c/d", ""), ("one", "sub"), ("one/two", "sub/deeper")] {
+                    let nested = format!("{own}/{group}/{name}");
+                    let put = |path: String| {
+                        let path = tree.join(path);
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::write(path, "x").unwrap();
+                    };
+                    put(format!("{nested}/js/out.js"));
+                    put(format!("{nested}/node_modules/kit/README.md"));
+                    for path in [format!("{nested}/"), format!("{nested}/js/out.js")] {
+                        assert!(rebuildable_ignored(&path), "{path}: a build's, there");
+                    }
+                    assert!(nodes_own(&tree, &tree.join(&nested), None, 0), "{nested}: a build's, there");
+                    let defined = Path::new(&nested).join(inner).join(file).to_str().unwrap().to_owned();
+                    put(defined.clone());
+                    for path in [format!("{nested}/"), defined, format!("{nested}/js/out.js")] {
+                        assert!(!rebuildable_ignored(&path), "{path}");
+                    }
+                    assert!(!nodes_own(&tree, &tree.join(&nested), None, 0), "{nested}: the member's");
+                    assert!(rebuildable_ignored(&format!("{nested}/node_modules/")), "{nested}: a tool's, in it");
                 }
             }
             // Never for a name only tools give, nor outside a dot folder.
@@ -1885,6 +1935,41 @@ mod tests {
         for path in [".env", ".env.local", "data/local.sqlite3", "secrets/", "notes.md", "my-target/", "build.log.pyc/", "", "/"] {
             assert!(!rebuildable_ignored(path), "{path}");
         }
+    }
+
+    /// A build's folder is a build's whatever folders the worktree itself is
+    /// in: a harness's folder of agents above it makes nothing in it one.
+    #[test]
+    fn a_harness_folder_above_the_worktree_does_not_count() {
+        let top = std::env::temp_dir().join(format!("pill-above-{}", uuid::Uuid::new_v4().simple()));
+        let tree = top.join(".data/agents/threads/thr_a/tree");
+        std::fs::create_dir_all(tree.join("web/dist")).unwrap();
+        std::fs::write(tree.join("web/dist/README.md"), "x").unwrap();
+        assert!(rebuildable_ignored(&tree, "web/dist/") && nodes_own(&tree, &tree.join("web"), None, 0));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// What may hold a command and cannot be told is taken to: a link, never
+    /// followed (one that leads back to its own folder ends nothing), and a
+    /// folder further in than is looked. A missing folder holds none.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_folder_that_cannot_be_looked_through_is_the_members() {
+        let tree = std::env::temp_dir().join(format!("pill-definition-{}", uuid::Uuid::new_v4().simple()));
+        let at = |group: &str| tree.join(".claude/commands").join(group).join("build");
+        for (group, to) in [("round", "."), ("out", "/nonexistent")] {
+            std::fs::create_dir_all(at(group).join("sub")).unwrap();
+            assert!(!holds_definition(&at(group), 0), "{group}");
+            std::os::unix::fs::symlink(to, at(group).join("sub/link")).unwrap();
+            assert!(holds_definition(&at(group), 0) && !rebuildable_ignored(&tree, &format!(".claude/commands/{group}/build/")), "{group}");
+        }
+        let deep = |folders: usize| (0..folders).fold(at(&format!("deep{folders}")), |at, _| at.join("in"));
+        for (folders, taken) in [(DEFINITION_DEPTH, false), (DEFINITION_DEPTH + 1, true)] {
+            std::fs::create_dir_all(deep(folders)).unwrap();
+            assert_eq!(holds_definition(&at(&format!("deep{folders}")), 0), taken, "{folders} folders in");
+        }
+        assert!(!holds_definition(&at("gone"), 0));
+        let _ = std::fs::remove_dir_all(&tree);
     }
 
     /// What the node put in a worktree for a turn, by its records, is its
@@ -1912,7 +1997,7 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
         // (Read again each time, as a sweep does.)
-        let own = |path: &str| nodes_own(&tree.join(path), NodesPlaced::of(&tree).as_ref(), 0);
+        let own = |path: &str| nodes_own(&tree, &tree.join(path), NodesPlaced::of(&tree).as_ref(), 0);
         let laid = lay_hub_skill(&data, "thr_a", &tree, ".claude/skills", "wiki");
         let linked = put_project_skill(&data, "thr_a", &tree, "linked-kit", false);
         assert_eq!(std::fs::read_link(&linked).unwrap(), skills.join("linked-kit"));
@@ -1923,7 +2008,7 @@ mod tests {
         for path in [".claude/skills/wiki", ".claude", ".agents/skills/linked-kit", ".agents", ".pill/session.jsonl", ".pill"] {
             assert!(own(path), "{path}");
         }
-        assert!(!nodes_own(&laid, None, 0) && !nodes_own(&linked, None, 0), "no records known: nothing is the node's");
+        assert!(!nodes_own(&tree, &laid, None, 0) && !nodes_own(&tree, &linked, None, 0), "no records known: nothing is the node's");
 
         // Links: broken, but to the node's entry, is the node's still. One
         // to elsewhere, one that climbs out of `skills/` (whether or not

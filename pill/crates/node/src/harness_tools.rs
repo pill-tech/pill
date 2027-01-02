@@ -5766,7 +5766,8 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
     let before = recorded.clone();
     let mut laid: BTreeSet<String> = BTreeSet::new();
     let mut changed = false;
-    // A folder the node laid out became the member's.
+    // A folder the node laid out became the member's, or is gone: git's
+    // excludes are to name it no more, for one the member makes there later.
     let mut handed = false;
     for dir in &dirs {
         let active = dir.as_path() == layout.active;
@@ -5775,6 +5776,7 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
         let held = match at::open_under(&owned.folder, dir, active && !wanted.is_empty()) {
             Ok(held) => held,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                handed |= !mine.is_empty();
                 mine.clear();
                 continue;
             }
@@ -5796,7 +5798,9 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
         }
         let names = at::names(&held).unwrap_or_default();
         // What the record names that is not there any more: forgotten.
+        let had = mine.len();
         mine.retain(|slug, _| names.iter().any(|name| name.as_os_str() == OsStr::new(slug)));
+        handed |= mine.len() < had;
         // What the node laid out before: kept where it is as it should be,
         // else taken away; a stage left by a run that stopped, taken away.
         for name in &names {
@@ -10720,6 +10724,39 @@ pub(crate) mod tests {
             let shown = status();
             assert!(shown.contains(".claude/skills/notes/SKILL.md") && !shown.contains(".claude/skills/kit"), "{what}: {shown}");
             assert_eq!(written(&at), theirs, "{what}: left as it is");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A skill of the hub's whose folder is gone, alone or with the whole
+    /// folder of skills (the harness's now, or another's), leaves git's
+    /// excludes the turn the node forgets it, though that one lays out and
+    /// takes away nothing: one of its name the member makes later shows.
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_skill_that_is_gone_leaves_gits_excludes_at_once() {
+        let dir = scratch("hub-skills-gone");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let (known, claude, agents) = (shipped_dirs(), PathBuf::from(".claude/skills"), PathBuf::from(".agents/skills"));
+        let (notes, kit) = (hub_skill(&dir, "notes", "v1"), hub_skill(&dir, "kit", "v1"));
+        let (both, left, none) = ([notes, kit.clone()], [kit], []);
+        type Gone<'a> = (&'a str, &'a str, &'a [(pill_proto::ResolvedSkill, Option<PathBuf>)], &'a Path);
+        let gone: [Gone; 3] = [("one", ".claude/skills/notes", &left, &claude), ("all", ".claude/skills", &none, &claude), ("others", ".claude", &none, &agents)];
+        for (what, taken, next, active) in gone {
+            let thread = format!("thr_{what}");
+            let folder = thread_folder(&paths, &thread).join("repo");
+            std::fs::create_dir_all(&folder).unwrap();
+            git(&folder, &["init", "--quiet"]);
+            let put = |given: &[(pill_proto::ResolvedSkill, Option<PathBuf>)], active: &Path| put_hub_skills(&layout(given, active, &known), &folder, &[&thread], false, &paths).unwrap();
+            assert_eq!(put(&both, &claude).slugs, ["kit", "notes"], "{what}");
+            std::fs::remove_dir_all(folder.join(taken)).unwrap();
+            let laid = put(next, active);
+            assert_eq!((laid.slugs.len(), laid.changed), (next.len(), false), "{what}: nothing laid out nor taken away");
+            let mine = folder.join(".claude/skills/notes");
+            std::fs::create_dir_all(&mine).unwrap();
+            std::fs::write(mine.join("SKILL.md"), "mine").unwrap();
+            let shown = git(&folder, &["status", "--porcelain", "--untracked-files=all"]);
+            assert!(shown.contains(".claude/skills/notes/SKILL.md") && !shown.contains(".claude/skills/kit"), "{what}: {shown}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
