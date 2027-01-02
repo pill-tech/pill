@@ -21,8 +21,8 @@
 //!   `PATHEXT` names (`bw.exe`, npm's `bw.cmd`), never as the bare `bw` npm
 //!   puts beside them, a POSIX `sh` script.
 //! - **Never from the working folder**: not by `which` (a bare name, looked
-//!   for in absolute folders alone, or an absolute path, on Windows one on
-//!   this machine's own drives with no `..` in it), nor on Windows by
+//!   for in absolute folders alone, or an absolute path, on Windows one on a
+//!   drive, a share's mapped to a letter too, with no `..` in it), nor on Windows by
 //!   the `cmd.exe` an npm `.cmd` runs under ([`NO_CWD_SEARCH_ENV`]). Nor does
 //!   a CLI start in this process's own working folder, but in one nobody else
 //!   plants a program in.
@@ -310,17 +310,17 @@ fn windows_drive_relative(bin: &str) -> bool {
 /// the folders it names. Looking at a file on a share (`\\server\share`)
 /// signs in to whatever server that is, as this user; `\\.\` and `\\?\`
 /// name devices, and shares too, save a whole path on a drive
-/// (`\\?\C:\…`). A `..`, however dots and spaces spell it, makes what runs
+/// (`\\?\C:\…`, in backslashes alone: with a `/` in its start, `//?/C:/…`, it
+/// is a device's as `\\.\C:\…` is). A `..`, however dots and spaces spell it, makes what runs
 /// another program than the one a path seems to name.
 fn windows_elsewhere(bin: &str) -> bool {
-    let bin = bin.replace('/', "\\");
     let on_drive = match bin.strip_prefix(r"\\?\") {
         Some(rest) if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) => rest,
-        _ if bin.starts_with(r"\\") => return true,
-        _ => &bin,
+        _ if matches!(bin.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..]) => return true,
+        _ => bin,
     };
     // Windows drops the dots and spaces a name ends in.
-    on_drive.split('\\').any(|name| name.starts_with("..") && name.bytes().all(|b| matches!(b, b'.' | b' ')))
+    on_drive.split(['/', '\\']).any(|name| name.starts_with("..") && name.bytes().all(|b| matches!(b, b'.' | b' ')))
 }
 
 /// The files `bin` (a name or a path) may be on this machine.
@@ -630,11 +630,11 @@ mod tests {
     fn a_path_off_this_machine_or_back_out_of_its_folders_is_told_from_a_whole_one() {
         for bin in [
             r"\\server\share\bw.exe", "//server/share/bw.exe", r"\/server\share\bw.exe", r"/\server\share\bw.exe", r"\\?\UNC\server\share\bw.exe", "//?/UNC/server/share/bw.exe", r"\\.\UNC\server\share\bw.exe", r"\\.\C:\bw.exe", r"\\.\pipe\bw",
-            r"\\?\GLOBALROOT\Device\Mup\server\share\bw.exe", r"\\?\C:bw.exe", r"\\", r"C:\tools\..\bw.exe", "C:/tools/../bw.exe", r"C:\..", r"C:\tools\.. \bw.exe", r"C:\tools\...\bw.exe", r"\\?\C:\tools\..\bw.exe", r"..\bw.exe", "..",
+            r"\\?\GLOBALROOT\Device\Mup\server\share\bw.exe", r"\\?\C:bw.exe", "//?/C:/tools/bw.exe", r"//?/C:\tools\bw.exe", r"\\?/C:\tools\bw.exe", r"\/?\C:\tools\bw.exe", r"\\?\C:/tools/bw.exe", r"\\?\C:\tools/../bw.exe", r"\\", r"C:\tools\..\bw.exe", "C:/tools/../bw.exe", r"C:\..", r"C:\tools\.. \bw.exe", r"C:\tools\...\bw.exe", r"\\?\C:\tools\..\bw.exe", r"..\bw.exe", "..",
         ] {
             assert!(windows_elsewhere(bin), "{bin}");
         }
-        for bin in ["bw", "bw.exe", r"C:\tools\bw.exe", "C:/tools/bw.exe", r"C:\.tools\bw..cmd", r"C:\..tools\bw.exe", r"C:\tools\.\bw.exe", r"C:\tools\\bw.exe", r"\\?\C:\tools\bw.exe", "//?/C:/tools/bw.exe", "", "."] {
+        for bin in ["bw", "bw.exe", r"C:\tools\bw.exe", "C:/tools/bw.exe", r"C:\.tools\bw..cmd", r"C:\..tools\bw.exe", r"C:\tools\.\bw.exe", r"C:\tools\\bw.exe", r"\\?\C:\tools\bw.exe", r"Z:\tools\bw.exe", "", "."] {
             assert!(!windows_elsewhere(bin), "{bin}");
         }
     }
