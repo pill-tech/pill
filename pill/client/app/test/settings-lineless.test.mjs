@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, rows } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
 import { FOUR, LAYER } from "./resets.mjs";
 
@@ -950,7 +950,8 @@ test("the Settings inventory on the desktop (1440x900, Ink and Paper): no line a
   try {
     const project = app.world.projects[0];
     await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
-    const harness = await app.run(`(__pill.the().list({ kind: "harness" }) ?? []).map((k) => __pill.the().row("harness", k)?.name).filter(Boolean)[0] ?? null`);
+    // From the hub, not the page: the page lists only what something on screen watches, keyed by that watch's exact spec.
+    const harness = rows(app.hub, "harness").map((h) => h.name).find(Boolean);
     assert.ok(harness, "a harness to open under Models");
     // A skill of the hub's own, so its list has a first page to open; what the hub answers is kept and said if the list
     // still stands empty. (MCP servers have no area of their own: Integrations is the one place for them.)

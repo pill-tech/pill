@@ -1110,7 +1110,7 @@ test("outcomes felt: Ask answers and row sends, settles, snoozes and pins; ticks
   const view = source("asks/AskView.tsx");
   // A step of several: felt once as its first answer goes out; each part inside it quiet.
   assert.match(view, /send\("ask\.answer_many", \{ answers, through: "web" \}\)\)\)\.answer;\s*yes\(\);\s*const res = await going;/);
-  assert.match(view, /await answered\(props\.id, pid, q\.value as Record<string, unknown>, undefined, QUIET\)/);
+  assert.match(view, /for \(const a of oneByOne\) \{\s*const refusedWhy = await answered\(props\.id, a\.part, a\.value, undefined, QUIET\);\s*if \(refusedWhy\) \{\s*hapticNotify\("warning"\);/);
   assert.match(view, /await sendDraft\(props\.id, q\.part, \{ \.\.\.QUIET, sent: yes \}\)/);
   const settle = source("shell/settle.tsx");
   assert.match(settle, /export function settleSaid\(thread: string, name\?: string\): void \{\s*joinSaid\(\[settledThread\(thread, name\)\], \[took\(settle\(thread\)\)\]\);/, "ask-toast's reading of it holds");
