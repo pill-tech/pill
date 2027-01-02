@@ -1011,7 +1011,7 @@ test("Advanced in the Add sheet: a copy is given what the sheet says and nothing
     step("a copy left as it opens: said shut, with no fact for either, and made so");
     await copy();
     assert.equal(await app.run(`${trigger}.querySelector('.adv-s')?.textContent`), "Cache 1h · Fresh over 175k");
-    assert.deepEqual(await app.run(`[...${sheet}.querySelectorAll('.rp-l')].filter((l) => l.querySelector('.rp-fact')).map((l) => l.querySelector('.rp-n').textContent.trim())`), ["Quiet timeout"]);
+    assert.deepEqual(await app.run(`[...${sheet}.querySelectorAll('.rp-l')].filter((l) => l.querySelector('.rp-fact')).map((l) => l.querySelector('.rp-n').textContent.trim())`), ["Quiet timeout", "Drafts outward messages"]);
     assert.deepEqual(await save("As it was"), ["1h", 175_000, 45]);
 
     step("put back to the usual, the copy has neither: the role's own never return");
