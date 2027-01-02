@@ -2431,22 +2431,47 @@ pub struct Node {
     /// The models harnesses signed in here list, sent to the hub
     /// ([`crate::harness_models`]).
     pub harness_models: crate::harness_models::Discovery,
-    /// What the hub was last told the node carries ([`Node::tell_carries`]),
-    /// held while it is found and told, so one told never comes after a
-    /// newer one.
-    pub carries_told: tokio::sync::Mutex<Option<Carries>>,
-    /// What a sandbox's hello said it carries, not yet taken into
-    /// [`Self::carries_told`]: a hello never waits for that one, which is held
-    /// while harnesses are asked their versions.
-    carries_greeted: std::sync::Mutex<Option<Carries>>,
-    /// The versions last found by asking the harnesses, for a sandbox's hello.
-    versions_known: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// What the hub was last told the node carries ([`Self::say_carries`]).
+    carries_told: std::sync::Mutex<CarriesTold>,
+    /// Held while what the node carries is found and told, so two looks for
+    /// the same news run one after the other. Neither a sandbox's hello nor
+    /// the end of a turn's install waits for it.
+    carries_finding: tokio::sync::Mutex<()>,
+    /// Numbers each look at what the node carries, as it begins.
+    carries_looks: std::sync::atomic::AtomicU64,
+    /// The versions last found by asking the harnesses, for a sandbox's hello,
+    /// and the look that found them.
+    versions_known: std::sync::Mutex<(u64, std::collections::HashMap<String, String>)>,
     /// Each harness's check or update under way ([`crate::harness_updates`]).
     pub harness_update_slots: crate::harness_updates::Slots,
     /// Standalone terminals opened through the hub ([`crate::terminals`]).
     pub terminals: crate::terminals::Terminals,
     /// Branch handoffs' orders, done once each ([`crate::git_handoff::Orders`]).
     pub git_orders: crate::git_handoff::Orders,
+}
+
+/// What the hub was last told a node carries, in a frame or in a hello, and
+/// the look that found it ([`Node::begin_look`]).
+#[derive(Default)]
+struct CarriesTold {
+    look: u64,
+    carries: Option<Carries>,
+}
+
+impl CarriesTold {
+    /// Keeps `carries`, found by `look`, as what the hub is told now: whether
+    /// it is news. None, with nothing kept, where a later look's was told.
+    fn take(&mut self, look: u64, carries: &Carries) -> Option<bool> {
+        if look < self.look {
+            return None;
+        }
+        self.look = look;
+        let news = self.carries.as_ref() != Some(carries);
+        if news {
+            self.carries = Some(carries.clone());
+        }
+        Some(news)
+    }
 }
 
 impl Node {
@@ -2460,7 +2485,7 @@ impl Node {
         // host proof is made for the owner's screen on this machine.
         crate::integrations::start(&shared.config.data);
         let skill_cache = crate::skill_sync::Cache::new(shared.config.data.join(crate::skill_sync::SKILL_CACHE));
-        Self { routines, shared, engine, link: Link::new(), threads: Threads::new(), helpers: Helpers::new(), sessions, lanes: crate::drive::Lanes::default(), stop_asked: tokio::sync::Notify::new(), closing: std::sync::atomic::AtomicBool::new(false), stop_why: Mutex::new(String::new()), answered: Mutex::default(), asks: crate::ask::Jobs::default(), ids: Mutex::new(IdGen::new()), gateway_tunnel: std::sync::OnceLock::new(), pending_attachments: crate::staging::Waiting::default(), staging_stops: crate::staging::Stops::default(), pending_skill_blobs: crate::skill_sync::Waiting::default(), skill_cache, harness_models: crate::harness_models::Discovery::default(), carries_told: tokio::sync::Mutex::new(None), carries_greeted: std::sync::Mutex::new(None), versions_known: std::sync::Mutex::default(), harness_update_slots: crate::harness_updates::Slots::default(), terminals: crate::terminals::Terminals::default(), git_orders: crate::git_handoff::Orders::default() }
+        Self { routines, shared, engine, link: Link::new(), threads: Threads::new(), helpers: Helpers::new(), sessions, lanes: crate::drive::Lanes::default(), stop_asked: tokio::sync::Notify::new(), closing: std::sync::atomic::AtomicBool::new(false), stop_why: Mutex::new(String::new()), answered: Mutex::default(), asks: crate::ask::Jobs::default(), ids: Mutex::new(IdGen::new()), gateway_tunnel: std::sync::OnceLock::new(), pending_attachments: crate::staging::Waiting::default(), staging_stops: crate::staging::Stops::default(), pending_skill_blobs: crate::skill_sync::Waiting::default(), skill_cache, harness_models: crate::harness_models::Discovery::default(), carries_told: std::sync::Mutex::default(), carries_finding: tokio::sync::Mutex::new(()), carries_looks: std::sync::atomic::AtomicU64::new(0), versions_known: std::sync::Mutex::default(), harness_update_slots: crate::harness_updates::Slots::default(), terminals: crate::terminals::Terminals::default(), git_orders: crate::git_handoff::Orders::default() }
     }
 
     /// From now on the node is stopping, for the reason given: no new order
@@ -2608,6 +2633,18 @@ impl Node {
     /// none, a sandbox's is its managed install's, and then the engine's, as
     /// of its last check.
     pub async fn carries(&self) -> Carries {
+        self.look_at_carries().await.1
+    }
+
+    /// Numbers a look at what the node carries that begins now: of two, the
+    /// one with the higher number listed the harnesses later.
+    fn begin_look(&self) -> u64 {
+        self.carries_looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// [`Self::carries`], and the number of the look that found it.
+    async fn look_at_carries(&self) -> (u64, Carries) {
+        let look = self.begin_look();
         let rows = self.harnesses().await;
         let installed = self.installed_in(&rows);
         let settings = self.shared.settings();
@@ -2617,7 +2654,12 @@ impl Node {
         }
         let unread: Vec<String> = installed.iter().filter(|name| !versions.contains_key(*name)).cloned().collect();
         versions.extend(crate::harness_updates::probe_installed(&settings, &unread).await);
-        self.versions_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&versions);
+        {
+            let mut known = self.versions_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if look > known.0 {
+                *known = (look, versions.clone());
+            }
+        }
         let lacks = |versions: &std::collections::HashMap<String, String>| installed.iter().any(|name| !versions.contains_key(name));
         if self.shared.is_sandbox_server() && lacks(&versions) {
             for (name, version) in self.managed_versions(&installed) {
@@ -2629,7 +2671,7 @@ impl Node {
                 versions.entry(name).or_insert(version);
             }
         }
-        self.carries_of(&rows, &versions)
+        (look, self.carries_of(&rows, &versions))
     }
 
     /// What this node carries, as far as it is known with no harness run and
@@ -2640,7 +2682,7 @@ impl Node {
         let rows = self.harnesses().await;
         let installed = self.installed_in(&rows);
         let mut versions = self.managed_versions(&installed);
-        versions.extend(self.versions_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        versions.extend(self.versions_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1.clone());
         self.carries_of(&rows, &versions)
     }
 
@@ -2696,45 +2738,60 @@ impl Node {
     /// for: what they say follows the welcome
     /// ([`crate::harness_updates::carries_after_welcome`]).
     pub async fn carries_for_hello(&self) -> Carries {
-        if self.shared.is_sandbox_server() {
-            let carries = self.carries_at_once().await;
-            *self.carries_greeted.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(carries.clone());
-            return carries;
-        }
-        let mut told = self.carries_told.lock().await;
-        let carries = self.carries().await;
-        *told = Some(carries.clone());
+        let (look, carries) = if self.shared.is_sandbox_server() {
+            (self.begin_look(), self.carries_at_once().await)
+        } else {
+            let _one = self.carries_finding.lock().await;
+            self.look_at_carries().await
+        };
+        self.carries_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(look, &carries);
         carries
     }
 
     /// What this node carries, found now and told the hub.
     pub async fn tell_carries(&self) -> Carries {
-        let mut told = self.carries_told.lock().await;
-        let carries = self.carries().await;
-        self.take_greeted(&mut told);
-        *told = Some(carries.clone());
-        self.link.send(pill_proto::wire::NodeFrame::Carries(carries.clone()));
-        carries
+        let _one = self.carries_finding.lock().await;
+        loop {
+            let (look, carries) = self.look_at_carries().await;
+            if self.say_carries(look, &carries, true) {
+                return carries;
+            }
+        }
     }
 
     /// What this node carries, found now, and told the hub only when it is
     /// not what the hub was last told.
     pub async fn tell_carries_if_changed(&self) {
-        let mut told = self.carries_told.lock().await;
-        let carries = self.carries().await;
-        // After they were asked: a hello said meanwhile is what the hub has.
-        self.take_greeted(&mut told);
-        if told.as_ref() != Some(&carries) {
-            *told = Some(carries.clone());
-            self.link.send(pill_proto::wire::NodeFrame::Carries(carries));
+        let _one = self.carries_finding.lock().await;
+        loop {
+            let (look, carries) = self.look_at_carries().await;
+            if self.say_carries(look, &carries, false) {
+                return;
+            }
         }
     }
 
-    /// A sandbox's hello, if one was said since, is what the hub was last told.
-    fn take_greeted(&self, told: &mut Option<Carries>) {
-        if let Some(greeted) = self.carries_greeted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
-            *told = Some(greeted);
+    /// [`Self::tell_carries`] beside any other look under way, never after
+    /// it: for a turn that waits on an install, and not on the harnesses a
+    /// look that began before it still asks. Nothing is said where a look
+    /// that began later was told first: it found the install too.
+    pub async fn tell_carries_beside(&self) {
+        let (look, carries) = self.look_at_carries().await;
+        self.say_carries(look, &carries, true);
+    }
+
+    /// Tells the hub `carries`, found by `look`: always, or only where it is
+    /// not what the hub was last told. False, with nothing told, where the
+    /// hub was told what a later look found: this may lack an install that
+    /// one has, and is to be found again. Kept and put on the line in one
+    /// step, so the hub's last word is the latest look's.
+    fn say_carries(&self, look: u64, carries: &Carries, always: bool) -> bool {
+        let mut told = self.carries_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(news) = told.take(look, carries) else { return false };
+        if news || always {
+            self.link.send(pill_proto::wire::NodeFrame::Carries(carries.clone()));
         }
+        true
     }
 
     /// The hub delivers the harnesses, so the engine's own probes for
@@ -5094,5 +5151,52 @@ mod tests {
             assert_eq!(journal_at_in(Some(&dir), harness, "chat-n", &merge), JournalAt::default(), "{harness}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The `carries` frames on the line, taken off it.
+    fn carries_sent(node: &Node) -> Vec<Carries> {
+        let (frames, _) = node.link.take_loose(usize::from(u8::MAX), &node.shared.tools);
+        frames.into_iter().filter_map(|frame| if let pill_proto::wire::NodeFrame::Carries(carries) = frame { Some(carries) } else { None }).collect()
+    }
+
+    /// A look at the harnesses that began before an install ended and came
+    /// back after it was told is not told: the hub's last word has the
+    /// install.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_look_never_overwrites_what_an_install_told() {
+        let place = test_node::Place::new("carries-stale");
+        let node = place.node().await;
+        let (older, mut stale) = node.look_at_carries().await;
+        stale.harnesses.clear();
+        node.tell_carries_beside().await;
+        let told = carries_sent(&node);
+        assert!(told.len() == 1 && told[0] != stale, "{told:?}");
+        for always in [false, true] {
+            assert!(!node.say_carries(older, &stale, always), "to be found again");
+        }
+        assert_eq!(carries_sent(&node), []);
+        assert_eq!(node.carries_told.lock().unwrap().carries.as_ref(), Some(&told[0]));
+        // Nor do the versions it found replace the later look's.
+        assert!(node.versions_known.lock().unwrap().0 > older);
+    }
+
+    /// A background look that finds a later one told looks again, until what
+    /// it has is the latest; and an install never waits for one under way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_look_told_too_late_is_taken_again() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let place = test_node::Place::new("carries-again");
+        let node = place.node().await;
+        let begun = node.carries_looks.load(Relaxed);
+        // As a look told while this one runs, two numbers on.
+        node.carries_told.lock().unwrap().look = begun + 2;
+        node.tell_carries_if_changed().await;
+        assert_eq!(node.carries_looks.load(Relaxed), begun + 2, "the first was told too late");
+        assert_eq!(carries_sent(&node).len(), 1, "and only the second said");
+
+        let under_way = node.carries_finding.lock().await;
+        tokio::time::timeout(std::time::Duration::from_secs(30), node.tell_carries_beside()).await.expect("an install's word waits for no look");
+        drop(under_way);
+        assert_eq!(carries_sent(&node).len(), 1);
     }
 }

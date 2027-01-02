@@ -6534,8 +6534,7 @@ async fn backing_off_on(node: &Node, harness: &str, pinned: Option<&(String, Str
 /// not be.
 async fn close_install(node: &Arc<Node>, thread: &ThreadId, noted: Option<(&str, &str)>, fresh: bool, outcome: Result<(), String>) -> Result<(), String> {
     if fresh {
-        let carries = node.carries().await;
-        node.link.send(NodeFrame::Carries(carries));
+        node.tell_carries_beside().await;
     }
     if let Some((what, name)) = noted {
         install_note(node, thread, what, name, if outcome.is_ok() { InstallStatus::Installed } else { InstallStatus::Failed });
@@ -7640,6 +7639,22 @@ pub fn project_of(store: &crate::store::Store, row: &ThreadRow) -> Option<Projec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the end of an install tells the hub is kept as what the hub was
+    /// told: the look after the welcome has no news to add to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_installs_end_is_kept_as_what_the_hub_was_told() {
+        let place = crate::node::test_node::Place::new("close-install-told");
+        let node = place.node().await;
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let told = || node.link.take_loose(255, &node.shared.tools).0.iter().filter(|frame| matches!(frame, NodeFrame::Carries(_))).count();
+        assert_eq!(close_install(&node, &thread, None, false, Ok(())).await, Ok(()));
+        assert_eq!(told(), 0, "nothing was put there");
+        assert_eq!(close_install(&node, &thread, None, true, Err("no".into())).await, Err("no".into()));
+        assert_eq!(told(), 1);
+        node.tell_carries_if_changed().await;
+        assert_eq!(told(), 0, "the hub has it already");
+    }
 
     /// A grant's take-back spares a warm session that never held a sign-in
     /// only where it is known that nothing was held to take back: one that

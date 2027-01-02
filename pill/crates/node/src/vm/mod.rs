@@ -4797,8 +4797,7 @@ pub fn report_changes(node: &Arc<crate::node::Node>) {
             // The engine has a harness it had not: the hub hears of it now,
             // not when the node next connects.
             if node.shared.vm.new_launchers.swap(false, Ordering::SeqCst) {
-                let carries = node.carries().await;
-                node.link.send(pill_proto::wire::NodeFrame::Carries(carries));
+                node.tell_carries().await;
             }
         }
     });
