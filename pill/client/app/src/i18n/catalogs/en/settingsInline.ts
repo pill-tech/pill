@@ -568,7 +568,6 @@ export const settingsInline = english("settingsInline", {
   "setupKinds.afterApprovePageMayNot.no": "After you approve, the page may not load. Copy its address from the address bar.",
   "setupKinds.copyAddressBarAfterApprove": "Copy it from the address bar after you approve.",
   "setupKinds.signMayAskWriteAccess": "Sign-in may ask for write access. Pill blocks writes.",
-  "setupKinds.waitingApprove2": "Waiting for you to approve in {who}.",
   "setupKinds.waiting2": "Waiting for {who}.",
   "setupKinds.connecting": "Connecting to {who}",
   "setupKinds.waiting3": "Waiting for {who}",

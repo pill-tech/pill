@@ -17,6 +17,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 
+// The sheet where the member brings the address back: every hub catches it itself now, unless told not to.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-oauth_loopback_capture" });
+
 const out = resolve(process.argv[2] ?? "/tmp/dropbox-shots");
 mkdirSync(out, { recursive: true });
 const J = JSON.stringify;
@@ -87,7 +90,7 @@ async function walk(app, tag, mode) {
 
   // A person's own press (`userGesture`): after a script's bare click() the sheet says the page is still to be opened.
   await app.send("Runtime.evaluate", { expression: `(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => /^Continue to Dropbox$/.test((b.textContent || '').trim())); b?.click(); return !!b; })()`, returnByValue: true, userGesture: true });
-  await shot(app, "c-paste", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, scope: ".u-sheet", must: ["Waiting for you to approve in Dropbox.", "Address you were sent to", "Finish", "Stop waiting"] });
+  await shot(app, "c-paste", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, scope: ".u-sheet", must: ["Waiting for sign-in", "www.dropbox.com", "Address you were sent to", "Finish", "Stop waiting"] });
   await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => /^Stop waiting$/.test((b.textContent || '').trim())); b?.click(); return !!b; })()`);
   await wait(600);
 }

@@ -2263,7 +2263,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
               when={testing()}
               fallback={
                 <div class="um-int-paste-now">
-                  <Wait>{started() ? t("settingsInline.setupKinds.waitingApprove2", { who }) : t("settingsInline.setupKinds.waiting2", { who })}</Wait>
+                  <Wait>{started() ? t("settingsInline.oauthCapture.waitingSign") : t("settingsInline.setupKinds.waiting3", { who })}</Wait>
                   <Show when={approvedAt()}>{(at) => <span class="um-int-paste-at">{at()}</span>}</Show>
                 </div>
               }

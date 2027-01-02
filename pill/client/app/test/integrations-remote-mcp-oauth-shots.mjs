@@ -16,6 +16,7 @@
 //   b-region-page      Vanta's, connected in Europe: the server the list names, never the default region's
 //   b-regions-page     Intercom's, connected in two regions: "2 servers"
 //   c-waiting          the wait, the vendor's page open: "Paste address instead" on the sheet's text edge (measured)
+//   c-waiting-long     the same on a site too long for the line: under the wait, at the line's end (measured)
 //   c-waiting-paste    the same, "Paste address instead" pressed: "Finish" the primary, the page
 //                      again a plain press under the field
 //   c-paste-hub        the same, the address asked for by the hub (`callback_mode: "paste"`)
@@ -135,7 +136,7 @@ const STUB = `(() => {
       case "integration.remote_mcp_oauth_start": {
         const pinned = PASTE[args.integration_id] || (globalThis.__rmPaste ? "http://127.0.0.1:51180/" : "");
         const redirect = pinned || (args.callback_origin || location.origin) + "/oauth/remote-mcp/callback";
-        return { ok: true, output: { kind: "integration_remote_mcp_oauth_started", flow_id: flow, authorize_url: "https://auth.example.com/authorize?client_id=pill&state=shots", redirect_uri: redirect, callback_mode: pinned ? "paste" : "hub", expires_in_secs: 600 } };
+        return { ok: true, output: { kind: "integration_remote_mcp_oauth_started", flow_id: flow, authorize_url: "https://" + (globalThis.__rmSite || "auth.example.com") + "/authorize?client_id=pill&state=shots", redirect_uri: redirect, callback_mode: pinned ? "paste" : "hub", expires_in_secs: 600 } };
       }
       case "integration.remote_mcp_oauth_poll":
       case "integration.remote_mcp_oauth_finish": {
@@ -211,6 +212,18 @@ const PASTE_EDGE = `(() => {
   const r = document.createRange();
   r.selectNodeContents(b);
   return { words: r.getBoundingClientRect().left, sheet: line.getBoundingClientRect().left, tall: b.getBoundingClientRect().height };
+})()`;
+/** The site a wait is on: at the line's end, and on the wait's own line, or (`wraps`) the next, one too long for it. */
+const siteCheck = (wraps = false) => `(() => {
+  const site = document.querySelector('.u-sheet .um-int-paste-at'), line = document.querySelector('.u-sheet .um-int-paste-now'), says = line?.querySelector('.um-int-wait');
+  if (!site || !says) return ['no site by the wait'];
+  const range = document.createRange();
+  range.selectNodeContents(site);
+  const [s, w, l] = [range, says, line].map((e) => e.getBoundingClientRect());
+  const out = [];
+  if (Math.abs(s.right - l.right) > 1) out.push('the site ends ' + (l.right - s.right) + "px off the line's end");
+  if (${wraps} ? s.top < w.bottom : Math.abs((s.top + s.bottom) / 2 - (w.top + w.bottom) / 2) > 2) out.push(${wraps} ? 'the site does not wrap' : 'the site is not on the line of its wait');
+  return out;
 })()`;
 /** The Connected table's chevrons, each centred on its row's words to within a pixel (none on a phone, whose rows are the kit's). */
 const CHEVRONS = `[...document.querySelectorAll('.um-int-conn tbody > tr')].flatMap((tr) => {
@@ -304,7 +317,9 @@ const PASTE_REFUSED = "that address carries no sign-in code: paste the whole add
 /** The same as the sheet says it: a sentence, closed with a full stop as the page's own errors are. */
 const PASTE_REFUSED_SAID = "That address carries no sign-in code: paste the whole address from the address bar.";
 const PINNED = /^Starts with 127\.0\.0\.1:51180$/;
-const PASTE_MUST = ["Waiting for you to approve in Better Stack.", "Address you were sent to", "Open the page again", "Stop waiting", "Finish"];
+/** Longer than any vendor's in the catalog: past the widest sheet's line beside its wait. */
+const LONG_SITE = "sign-in.northfield-production-databases.eu-central-1.auth.example.com";
+const PASTE_MUST = ["Waiting for sign-in", "Address you were sent to", "Open the page again", "Stop waiting", "Finish"];
 /** `says`: the one line under the field. `site`: what the empty field says its address starts with. `caret`: in the field. */
 const pasteCheck = ({ says, site, caret }) => `(() => {
   const words = (el) => (el?.textContent || '').trim();
@@ -654,10 +669,10 @@ async function sheets(app, tag) {
   await setStub(app, "pending");
   await openSheet(app, "better-stack");
   if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`c-${tag}: no Continue`);
-  await app.until(`${text(".u-sheet")}.includes('Waiting for you to approve')`, 15_000).catch(() => {});
+  await app.until(`${text(".u-sheet")}.includes('Waiting for sign-in')`, 15_000).catch(() => {});
   // The paste switch comes with the hub's answer to the start, a moment after the wait shows.
   await app.until(`${text(".u-sheet")}.includes('Paste address instead')`, 15_000).catch(() => {});
-  await shot(app, "c-waiting", tag, { must: ["Waiting for you to approve in Better Stack.", "auth.example.com", "Paste address instead"] });
+  await shot(app, "c-waiting", tag, { must: ["Waiting for sign-in", "auth.example.com", "Paste address instead"], check: siteCheck() });
   const edge = await app.run(PASTE_EDGE);
   notes.push(`c-waiting-${tag}: paste link ${J(edge)}`);
   if (!edge || Math.abs(edge.words - edge.sheet) > 1 || (!tag.startsWith("desktop") && edge.tall < 44)) missed.push(`c-waiting-${tag}: "Paste address instead" off the text edge, or under a finger's 44px: ${J(edge)}`);
@@ -665,6 +680,13 @@ async function sheets(app, tag) {
   await shot(app, "c-waiting-paste", tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, must: PASTE_MUST, check: pasteCheck({ says: PASTE_HINT, site: /^Starts with 127\.0\.0\.1:\d+$/, caret }) });
   await click(app, ".u-sheet", /^Stop waiting$/);
   await wait(300);
+  // A site too long for the line.
+  await app.run(`(() => { globalThis.__rmSite = ${J(LONG_SITE)}; return true; })()`);
+  if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`c-waiting-long-${tag}: no Continue`);
+  await shot(app, "c-waiting-long", tag, { ready: `${text(".u-sheet")}.includes('Paste address instead')`, must: ["Waiting for sign-in", LONG_SITE, "Paste address instead"], check: siteCheck(true) });
+  await click(app, ".u-sheet", /^Stop waiting$/);
+  await wait(300);
+  await app.run(`(() => { globalThis.__rmSite = ""; return true; })()`);
   // The hub asks for the address itself; then "Finish" pressed with nothing pasted.
   await app.run(`(() => { globalThis.__rmPaste = true; return true; })()`);
   if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`c-paste-hub-${tag}: no Continue`);
@@ -686,7 +708,7 @@ async function sheets(app, tag) {
   await setStub(app, { reason: "https://auth.example.com/token refused the code: invalid_grant: the code has expired" });
   await pressEnter(app);
   const ended = "Better Stack's sign-in could not finish. Try again.";
-  await shot(app, "c-paste-ended", tag, { ready: `${text(".u-sheet")}.includes(${J("sign-in could not finish")})`, must: [ended, "Details", "Try again"], never: ["Waiting for you to approve", "auth.example.com", "invalid_grant", "refused the code"] });
+  await shot(app, "c-paste-ended", tag, { ready: `${text(".u-sheet")}.includes(${J("sign-in could not finish")})`, must: [ended, "Details", "Try again"], never: ["Waiting for sign-in", "auth.example.com", "invalid_grant", "refused the code"] });
   await app.run(`(() => { globalThis.__rmPaste = false; return true; })()`);
   await setStub(app, "pending");
   await closeSheets(app);

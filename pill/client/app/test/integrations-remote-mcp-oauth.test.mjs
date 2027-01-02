@@ -1616,7 +1616,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   // A program's own sign-in (IC-4 `oauth_pkce`) adds the program to the machine after the wait, before the connection.
   assert.match(remote, /const gen = x\.gen\(\);\n\s+\/\/[^\n]*\n\s+if \(cli\) x\.settingUp\(\);\n\s+const cleared = await step\(back\);\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+if \(!cleared\) return void x\.to\("failed", lost\(\)\);\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const connected = await step\(x\.connection\(\)\);/, "a new try waits for the last take-back");
   assert.doesNotMatch(remote, /await x\.takeBack\(\)/, "the stage never waits on a take-back (Review 1 M1)");
-  assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\(\)\}<\/p>\}>\n\s+<Show\n\s+when=\{testing\(\)\}\n\s+fallback=\{\n\s+<div class="um-int-paste-now">\n\s+<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>\n\s+<Show when=\{approvedAt\(\)\}>[^\n]+<\/Show>\n\s+<\/div>\n\s+\}\n\s+>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
+  assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\(\)\}<\/p>\}>\n\s+<Show\n\s+when=\{testing\(\)\}\n\s+fallback=\{\n\s+<div class="um-int-paste-now">\n\s+<Wait>\{started\(\) \? "Waiting for sign-in" : `Waiting for \$\{who\}`\}<\/Wait>\n\s+<Show when=\{approvedAt\(\)\}>[^\n]+<\/Show>\n\s+<\/div>\n\s+\}\n\s+>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
 });
 
 // ------------------------------------------------------------------ the member's own client: steps, the address, the fields
@@ -2220,7 +2220,7 @@ test("a control the member moved to keeps the focus as the check begins", async 
 });
 
 const TO_OPEN = "Open Zoho Cliq to approve.";
-const WAITS = ["Waiting", "Waiting for you to approve in Zoho Cliq."];
+const WAITS = ["Waiting", "Waiting for sign-in"];
 /** Past the time in which a second press is the same one's other half. */
 const PRESS_APART = 550;
 
@@ -3158,6 +3158,7 @@ test("the wait names who is waited on, once the page is open, and is read out in
   assert.match(body, /const approvedAt = \(\) => \(opened\(\) \? siteOf\(started\(\)\?\.authorize_url\) : ""\);/);
   assert.match(body, /<div class="um-int-paste-now">\s*<Wait>[\s\S]{0,200}?<\/Wait>\s*<Show when=\{approvedAt\(\)\}>\{\(at\) => <span class="um-int-paste-at">/);
   assert.match(body, /<div class="oac-end">\s*<Show when=\{waits\(\) && !late\(\) && approvedAt\(\)\}>\{\(at\) => <span class="um-int-paste-at">\{at\(\)\}<\/span>\}<\/Show>\s*<NotWorking /);
+  assert.match(source("design/integrations.css"), /\.um-int-paste-at \{[^}]*margin-inline-start: auto;[^}]*text-align: end;/, "one too long for the line keeps to its end");
   const capture = source("design/oauth-capture.css");
   assert.match(capture, /\.oac-end \{[^}]*display: grid;[^}]*margin-inline-start: auto;/);
   assert.match(capture, /\.oac-end > \* \{\s*grid-area: 1 \/ 1;/, "one place for the two");

@@ -566,7 +566,6 @@ export const settingsInline: Translated<typeof en> = {
   "setupKinds.afterApprovePageMayNot.no": "核准後，頁面可能無法載入。請從網址列複製它的網址。",
   "setupKinds.copyAddressBarAfterApprove": "核准後，請從網址列複製它。",
   "setupKinds.signMayAskWriteAccess": "登入時可能會請求寫入權限。Pill 會封鎖寫入。",
-  "setupKinds.waitingApprove2": "正在等待你在{who}中核准。",
   "setupKinds.waiting2": "正在等待{who}。",
   "setupKinds.connecting": "正在連線到{who}",
   "setupKinds.waiting3": "正在等待{who}",

@@ -1360,8 +1360,7 @@ function challengeOf(flow, m) {
       // A QR; or, where Telegram signs in by phone (a phone's own default), the code asked for.
       return { ready: `!!document.querySelector('.u-sheet .um-int-qr svg, .u-sheet .um-int-qr img, .u-sheet .um-int-qr canvas, .u-sheet input[autocomplete="one-time-code"]')`, sev: "P1", check: (c) => (!c.widgets.qr && !/Sent by SMS/.test(c.words) ? "the QR never shows, nor a code asked for" : "") };
     case "remote_mcp_oauth":
-      // "Waiting for sign-in" on a hub that catches the return itself (`oauth_loopback_capture`), else "Waiting for you to approve in …".
-      return { ready: `!!${has("/Waiting for (you to approve|sign-in)/")}`, sev: "P1", check: (c) => (!/Waiting for (you to approve|sign-in)/.test(c.words) ? "no wait for the vendor's page" : !c.buttons.some((b) => /Stop waiting/.test(b.label)) ? 'no "Stop waiting"' : "") };
+      return { ready: `!!${has("/Waiting for sign-in/")}`, sev: "P1", check: (c) => (!/Waiting for sign-in/.test(c.words) ? "no wait for the vendor's page" : !c.buttons.some((b) => /Stop waiting/.test(b.label)) ? 'no "Stop waiting"' : "") };
     case "oauth_pkce":
       return { ready: `!!${has("/Waiting|approve|E2E7-C0DE/")}`, sev: "P2", check: (c) => (!/Waiting|approve|E2E7-C0DE/.test(c.words) ? "no wait for the browser's approval" : "") };
     case "extension_pair":

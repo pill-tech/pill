@@ -27,6 +27,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 
+// The sheet where the member may bring the address back: every hub catches it itself now, unless told not to.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-oauth_loopback_capture" });
+
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
 const out = resolve(process.argv[2] ?? process.env.SHOTS_DIR ?? "/tmp/hosted-trio-shots");
@@ -56,6 +59,8 @@ const cmd = (app, name, args, asHub = false) => {
   return said?.result?.output?.row?.id ?? said?.output?.row?.id ?? said?.result?.row?.id ?? "";
 };
 
+/** The site each is approved on, as its wait says it. */
+const AT = { linear: "mcp.linear.app", sentry: "mcp.sentry.dev", supabase: "api.supabase.com" };
 /** The page's stand-in for the hub's hosted sign-in calls: a start at the vendor's address, then pending. */
 const STUB = `(() => {
   window.open = () => null;
@@ -172,10 +177,10 @@ async function walk(app, [id, name, shelf, host], tag) {
   if (!(await click(app, SHEET, "Read-only"))) missed.push(`readonly-${id}-${tag}: no Read-only to choose`);
   await shot(app, `readonly-${id}-${tag}`, idle);
   if (!(await click(app, SHEET, `Continue to ${name}`))) missed.push(`waiting-${id}-${tag}: no Continue`);
-  await shot(app, `waiting-${id}-${tag}`, { ready: `${text(SHEET)}.includes('Waiting for you to approve')`, scope: SHEET, must: [`Waiting for you to approve in ${name}.`, "Stop waiting"], never: [/api key/i, /\bslug\b/i, /api\.supabase\.com/], more: PASTE_EDGE });
+  await shot(app, `waiting-${id}-${tag}`, { ready: `${text(SHEET)}.includes('Waiting for sign-in')`, scope: SHEET, must: ["Waiting for sign-in", AT[id], "Stop waiting"], never: [/api key/i, /\bslug\b/i], more: PASTE_EDGE });
   if (id === "supabase") {
     if (!(await click(app, SHEET, "Paste address instead"))) missed.push(`paste-${id}-${tag}: no Paste address instead`);
-    await shot(app, `paste-${id}-${tag}`, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, scope: SHEET, must: [`Waiting for you to approve in ${name}.`, "Address you were sent to", "Copy it from the address bar after you approve.", "Open the page again", "Finish", "Stop waiting"] });
+    await shot(app, `paste-${id}-${tag}`, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, scope: SHEET, must: ["Waiting for sign-in", AT[id], "Address you were sent to", "Copy it from the address bar after you approve.", "Open the page again", "Finish", "Stop waiting"] });
   }
   await click(app, SHEET, "Stop waiting");
   await wait(400);

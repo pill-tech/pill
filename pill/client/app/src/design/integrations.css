@@ -688,9 +688,12 @@ html:not([data-u-at="phone"]) .u-confirm.u-sheet-in:has(.um-int-approve-cf) {
 .um-int-paste-now {
   gap: 2px 16px;
 }
+/* One too long for the line keeps to its end on the next. */
 .um-int-paste-at {
   min-width: 0;
+  margin-inline-start: auto;
   overflow-wrap: anywhere;
+  text-align: end;
   color: var(--u-text-2);
   font: var(--u-t-small);
 }

@@ -425,7 +425,7 @@ async function integration(app, tag, mode, offered, finger) {
   if (!offered) {
     await shot(app, "int-idle-off", tag, { buttons: ["Continue to PagerDuty"], without: ["Connect PagerDuty"], says: ["then click Continue to PagerDuty"] });
     await go();
-    await shot(app, "int-off", tag, { chip: "", paste: true, says: ["Waiting for you to approve in PagerDuty.", COPY], buttons: ["Finish"] }, ["Auto-capture"]);
+    await shot(app, "int-off", tag, { chip: "", paste: true, says: ["Waiting for sign-in", "auth.example.com", COPY], buttons: ["Finish"] }, ["Auto-capture"]);
     return;
   }
   await shot(app, "int-idle", tag, { buttons: ["Connect PagerDuty"], says: ["then click Connect PagerDuty"] }, ["Continue to PagerDuty"]);

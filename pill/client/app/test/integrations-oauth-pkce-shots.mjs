@@ -341,8 +341,8 @@ async function google(app, tag, finger) {
     await focusIs(app, `${key}-open-${tag}`, `Open ${name}`);
     const before = await footAt(app);
     if (!(await click(app, ".u-sheet .u-sheet-f", /^Open /))) missed.push(`${key}-opened-${tag}: nothing to open`);
-    await shot(app, `${key}-opened`, tag, { ready: `${text(".u-sheet")}.includes('Waiting for you to approve')` });
-    await waitIs(app, `${key}-opened-${tag}`, { says: `Waiting for you to approve in ${name}.`, spins: true, foot: ["Stop waiting", "Finish"], body: ["Open the page again"] });
+    await shot(app, `${key}-opened`, tag, { ready: `${text(".u-sheet")}.includes('Waiting for sign-in')` });
+    await waitIs(app, `${key}-opened-${tag}`, { says: `Waiting for sign-in`, spins: true, foot: ["Stop waiting", "Finish"], body: ["Open the page again"] });
     await focusIs(app, `${key}-opened-${tag}`, tag.startsWith("phone") ? "Finish" : "url");
     if (id === "google-search-console") {
       // A double press on Open, where its second half would be on "Stop waiting" if the foot moves under it.
@@ -360,7 +360,7 @@ async function google(app, tag, finger) {
         await wait(120);
       }
       await wait(600);
-      await waitIs(app, `${key}-double-${tag}`, { says: `Waiting for you to approve in ${name}.`, foot: ["Stop waiting", "Finish"], body: ["Open the page again"] });
+      await waitIs(app, `${key}-double-${tag}`, { says: `Waiting for sign-in`, foot: ["Stop waiting", "Finish"], body: ["Open the page again"] });
       if (await app.run(`${text(".u-sheet")}.includes('Paste the whole address')`)) missed.push(`${key}-double-${tag}: told off for no address`);
     }
     await click(app, ".u-sheet", /^Stop waiting$/);
@@ -368,7 +368,7 @@ async function google(app, tag, finger) {
     await go("waiting");
     await shot(app, `${key}-waiting`, tag, {
       ready: `!!document.querySelector('.u-sheet input[type=url]')`,
-      must: [`Waiting for you to approve in ${name}.`, "Address you were sent to", "After you approve, the page may not load. Copy its address from the address bar.", "Finish", "Stop waiting"],
+      must: [`Waiting for sign-in`, "Address you were sent to", "After you approve, the page may not load. Copy its address from the address bar.", "Finish", "Stop waiting"],
       never: ["GOCSPX-shots", "Paste address instead"],
     });
     // Approved at Google: the program is checked, and its own check then answers that the API is off.
@@ -452,18 +452,18 @@ async function zoho(app, tag) {
   await focusIs(app, `d-zoho-open-${tag}`, "Open Zoho Cliq");
   await click(app, ".u-sheet .u-sheet-f", /^Open Zoho Cliq$/);
   await shot(app, "d-zoho-opened", tag, { ready: `${text(".u-sheet")}.includes('Open the page again')`, never: ["shots-secret"] });
-  await waitIs(app, `d-zoho-opened-${tag}`, { says: "Waiting for you to approve in Zoho Cliq.", spins: true, foot: ["Stop waiting", "Open the page again"] });
+  await waitIs(app, `d-zoho-opened-${tag}`, { says: "Waiting for sign-in", spins: true, foot: ["Stop waiting", "Open the page again"] });
   await focusIs(app, `d-zoho-opened-${tag}`, "Open the page again");
   await click(app, ".u-sheet", /^Stop waiting$/);
   await app.until(`${text(".u-sheet")}.includes('Data center')`, 10_000).catch(() => {});
   // d: the wait: the program added, the profile made, Zoho's page open; pasting one press away.
   await go();
-  await app.until(`${text(".u-sheet")}.includes('Waiting for you to approve')`, 20_000).catch(() => {});
+  await app.until(`${text(".u-sheet")}.includes('Waiting for sign-in')`, 20_000).catch(() => {});
   await app.until(`${text(".u-sheet")}.includes('Paste address instead')`, 15_000).catch(() => {});
   await click(app, ".u-sheet", /^Paste address instead$/);
   await shot(app, "d-zoho-waiting", tag, {
     ready: `!!document.querySelector('.u-sheet input[type=url]')`,
-    must: ["Waiting for you to approve in Zoho Cliq.", "Address you were sent to", "Finish", "Stop waiting", "Open the page again"],
+    must: ["Waiting for sign-in", "Address you were sent to", "Finish", "Stop waiting", "Open the page again"],
     never: ["shots-secret"],
   });
   await click(app, ".u-sheet", /^Stop waiting$/);
