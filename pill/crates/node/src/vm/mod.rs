@@ -1445,13 +1445,18 @@ impl Unremoved {
         Some(Removing { of: self, id, gone: false })
     }
 
-    /// As [`Unremoved::removing`], of one that would not go before: `None` too where it has
-    /// gone since.
-    fn again<'a>(&'a self, id: &'a str) -> Option<Removing<'a>> {
-        let mut all = self.all();
-        let now = all.get_mut(id).filter(|now| !**now)?;
-        *now = true;
-        Some(Removing { of: self, id, gone: false })
+    /// As [`Unremoved::removing`], of one that would not go before, which may have gone since.
+    /// Told of one moment: asked for a second time, one somebody else could not remove either
+    /// would be taken for gone.
+    fn again<'a>(&'a self, id: &'a str) -> Again<'a> {
+        match self.all().get_mut(id) {
+            Some(true) => Again::Going,
+            Some(now) => {
+                *now = true;
+                Again::Taken(Removing { of: self, id, gone: false })
+            }
+            None => Again::Gone,
+        }
     }
 
     /// Those that would not go, and that nobody removes now.
@@ -1475,10 +1480,26 @@ impl Unremoved {
     fn contains(&self, id: &str) -> bool {
         self.all().contains_key(id)
     }
+}
 
-    /// Whether somebody removes the folders of VM `id` now.
-    fn is_going(&self, id: &str) -> bool {
-        self.all().get(id) == Some(&true)
+/// What becomes of the folders of a VM that would not go before ([`Unremoved::again`]).
+enum Again<'a> {
+    /// Whoever asked removes them from now on.
+    Taken(Removing<'a>),
+    /// Somebody else removes them now.
+    Going,
+    /// They went meanwhile.
+    Gone,
+}
+
+#[cfg(all(test, unix))]
+impl<'a> Again<'a> {
+    fn taken(self) -> Removing<'a> {
+        match self {
+            Again::Taken(removing) => removing,
+            Again::Going => panic!("somebody else removes it"),
+            Again::Gone => panic!("it is gone"),
+        }
     }
 }
 
@@ -3687,12 +3708,15 @@ impl VmManager {
 
     /// As [`VmManager::left_keys`], and where it cannot be told whose one is, the threads it
     /// can be told of, as an error: those of the VMs loaded, of those owed
-    /// ([`VmManager::owes_vm_of`]), and of any other whose record reads.
+    /// ([`VmManager::owes_vm_of`]), and of any other whose record reads, or which a thread's
+    /// shell alone names.
     pub(crate) fn left_keys_told(&self) -> Result<HashSet<String>, HashSet<String>> {
+        // (Before the others: one that is stopped meanwhile is among those to go by then.)
+        let mut keys = self.live_keys();
         let (kept, mut all) = image::kept_ids(&self.data).map_or_else(|_| (Vec::new(), false), |kept| (kept, true));
         let mut ids: BTreeSet<String> = kept.into_iter().chain(self.unremoved.ids()).chain(self.owed.vm_ids()).collect();
         ids.extend(self.undecided.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned());
-        let (mut keys, mut nobodys) = (HashSet::new(), Vec::new());
+        let mut nobodys = Vec::new();
         for id in ids {
             if let Some(vm) = self.by_id(&id) {
                 keys.insert(vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).key.clone());
@@ -3706,8 +3730,9 @@ impl VmManager {
                 }
             }
         }
-        // (Every shell is read for it: only where one is asked about.)
-        if all && !nobodys.is_empty() {
+        // (Every shell is read for it: only where one is asked about. Also where another is not
+        // told of: whose these are is told all the same.)
+        if !nobodys.is_empty() {
             match self.shells() {
                 Ok(Some((shells, _))) => {
                     for key in shells {
@@ -4738,7 +4763,11 @@ impl VmManager {
     /// ([`VmManager::take_sessions`] found none then). False where somebody else does so just
     /// now, and nothing was done.
     fn remove_leftover(&self, id: &str) -> bool {
-        let Some(removing) = self.unremoved.again(id) else { return !self.unremoved.is_going(id) };
+        let removing = match self.unremoved.again(id) {
+            Again::Taken(removing) => removing,
+            Again::Going => return false,
+            Again::Gone => return true,
+        };
         if let Some(vm) = self.owed.vm(id).filter(|vm| vm.keep)
             && !self.take_owed_sessions(id, &vm)
         {
@@ -6337,7 +6366,8 @@ mod share_tests {
         let removing = node.unremoved.removing("vm-1").unwrap();
         node.remove_leftovers();
         node.remove_now_or_later("vm-1");
-        assert!(node.unremoved.removing("vm-1").is_none() && node.unremoved.again("vm-1").is_none());
+        assert!(node.unremoved.removing("vm-1").is_none() && matches!(node.unremoved.again("vm-1"), Again::Going));
+        assert!(!node.remove_leftover("vm-1"), "somebody else removes it");
         // Nor does one left meanwhile make it the loop's.
         node.unremoved.leave(["vm-1".to_owned()]);
         node.remove_leftovers();
@@ -6349,10 +6379,54 @@ mod share_tests {
         assert_eq!((there(), node.unremoved.left()), ((true, true), vec!["vm-1".to_owned()]));
         node.remove_leftovers();
         assert_eq!(there(), (false, false));
-        assert!(node.unremoved.again("vm-1").is_none(), "nothing is left of it to remove");
+        assert!(matches!(node.unremoved.again("vm-1"), Again::Gone) && node.remove_leftover("vm-1"), "nothing is left of it to remove");
         // One that is gone is not tried again.
         node.unremoved.removing("vm-1").unwrap().gone = true;
         assert!(node.unremoved.ids().is_empty());
+    }
+
+    /// One that somebody else tries to remove, and cannot, is never taken for gone: whoever
+    /// waits for it has it once that failed, whenever that was.
+    #[test]
+    fn a_vm_somebody_fails_to_remove_just_then_is_not_taken_for_gone() {
+        let w = World::new();
+        let node = manager(&w);
+        let dir = image::instances_dir(&w.data).join("vm-1");
+        left(&w, "vm-1", "thr_a", 1);
+        node.unremoved.leave(["vm-1".to_owned()]);
+        let done = AtomicBool::new(false);
+        let (mut taken, mut going, mut gone, mut there) = (0, 0, 0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // It would not go, over and over.
+                while !done.load(Ordering::SeqCst) {
+                    let removing = node.unremoved.removing("vm-1");
+                    std::thread::yield_now();
+                    drop(removing);
+                }
+            });
+            let start = std::time::Instant::now();
+            // (For longer where it has not met the other yet, which may be let run late.)
+            while start.elapsed().as_millis() < 500 || ((taken == 0 || going == 0) && start.elapsed().as_secs() < 10) {
+                match node.unremoved.again("vm-1") {
+                    Again::Taken(_) => taken += 1,
+                    Again::Going => going += 1,
+                    Again::Gone => gone += 1,
+                }
+            }
+            // And so of who goes by it: once it need not be waited for, it did go.
+            for _ in 0..100 {
+                left(&w, "vm-1", "thr_a", 1);
+                node.unremoved.leave(["vm-1".to_owned()]);
+                while !node.remove_leftover("vm-1") {
+                    std::thread::yield_now();
+                }
+                there += usize::from(dir.exists());
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        assert!(taken > 0 && going > 0, "the premise: {taken} taken, {going} going");
+        assert_eq!((gone, there), (0, 0));
     }
 
     /// Where it cannot be told whether a VM's thread was let out, the VM is neither its
@@ -7650,6 +7724,21 @@ mod share_tests {
         assert_eq!(node.left_keys(), Some(HashSet::new()), "nothing trusted says whose it is");
         shell_of(&w, "thr_b", "vm-b");
         assert_eq!(node.left_keys(), its("thr_b"));
+        // That is told too where what another is does not read.
+        left(&w, "vm-d", "thr_d", 1);
+        if let Some(unread) = linux::tests::unreadable(&image::meta_path(&w.data, "vm-d")) {
+            assert_eq!((node.left_keys(), node.left_keys_told()), (None, Err(HashSet::from(["thr_b".to_owned()]))));
+            drop(unread);
+        }
+
+        // So are those of the VMs loaded, though the disk went away since.
+        let w = World::new();
+        left(&w, "vm-a", "thr_a", 1);
+        let node = manager(&w);
+        let (disk, away) = on_a_disk(&w);
+        assert_eq!((node.live_keys(), node.left_keys()), (HashSet::from(["thr_a".to_owned()]), its("thr_a")));
+        std::fs::rename(&disk, &away).unwrap();
+        assert_eq!((node.left_keys(), node.left_keys_told()), (None, Err(HashSet::from(["thr_a".to_owned()]))), "the disk is away");
     }
 
     /// Something else in the place of who is isolated is as a disk that is away: a thread
@@ -8330,7 +8419,7 @@ mod share_tests {
             node.owed.owe_vm("vm-a", "thr_b", false);
             node.unremoved.leave(["vm-a".to_owned()]);
             opens(&dir, 0o300);
-            node.went(node.unremoved.removing("vm-a").unwrap_or_else(|| node.unremoved.again("vm-a").unwrap()));
+            node.went(node.unremoved.removing("vm-a").unwrap_or_else(|| node.unremoved.again("vm-a").taken()));
             assert_eq!(owed::Owed::load(&w.data).vm_ids(), ["vm-a"], "{}", dir.display());
             opens(&dir, 0o700);
             node.remove_leftovers();
@@ -10801,7 +10890,7 @@ mod tests {
             assert!(w.vm.stop_for(KEY).await.unwrap());
             std::fs::rename(&away, &disk).unwrap();
             // As the loop does, part way.
-            let mut removing = w.vm.unremoved.again(&first).unwrap();
+            let mut removing = w.vm.unremoved.again(&first).taken();
             let (manager, folder) = (w.vm.clone(), w.vm.data().join("threads").join(KEY));
             let next = tokio::spawn(async move { manager.assign_waiting(&Isolation { key: KEY.into(), compartment: None, label: String::new(), network: None }, &folder).await });
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -10833,7 +10922,7 @@ mod tests {
             assert!(w.vm.stop_for(KEY).await.unwrap());
             std::fs::rename(&away, &disk).unwrap();
             // As the loop does, part way.
-            let mut removing = w.vm.unremoved.again(&first).unwrap();
+            let mut removing = w.vm.unremoved.again(&first).taken();
             w.vm.ended_before_out(KEY).await.unwrap();
             w.vm.let_out(KEY).unwrap();
             assert!(w.vm.owes_vm_of(KEY), "{what}: the premise");
