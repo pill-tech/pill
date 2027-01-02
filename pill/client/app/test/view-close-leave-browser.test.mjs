@@ -22,6 +22,9 @@ const SETTLE = 1000; // UNLOAD_SETTLE_MS, there
 const PHONE = { width: 390, height: 844, mobile: true };
 const DESKTOP = { width: 1440, height: 900, mobile: false };
 const READY = "!!document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe.u-page-frame')";
+// Counts each `load` of a View's frame from its creation, on the frame (`__loads`). It has two: its host page, then the
+// View written in its place. The second may be heard only after the View says it is ready: a count begun then is a race.
+const COUNT_LOADS = `document.addEventListener("load", (e) => { if (e.target.matches?.("iframe.u-page-frame")) e.target.__loads = (e.target.__loads ?? 0) + 1; }, true);`;
 const CLOSES = 24;
 const SLOW = 4 * SETTLE; // how long the page the app goes to takes to answer: its `pagehide` comes that long after its `beforeunload`
 
@@ -72,7 +75,7 @@ async function openWindow(slug, size) {
   const dispose = () => app.cdp("Target.disposeBrowserContext", { browserContextId });
   await resize(size);
   await send("Page.enable");
-  await send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" });
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `globalThis.__PILL_TEST__ = true; ${COUNT_LOADS}` });
   await send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/p/${project}/view/${slug}` });
   await until(READY);
   return { targetId, send, run, until, resize, inView, dispose };
@@ -273,11 +276,12 @@ test("from a phone's size to a desktop's and back, the View's canvas and frame s
   const id = publish("resized");
   const w = await openWindow("resized", PHONE);
   try {
+    // Its two loads both in, before anything is resized: any after them is a load again.
+    await w.until("document.querySelector('iframe.u-page-frame').__loads >= 2");
     await w.run(`(() => {
       const canvas = document.querySelector(".vw-canvas");
       const frame = canvas.querySelector("iframe.u-page-frame");
-      const s = (window.__kept = { canvas, frame, moved: 0, loads: 0 });
-      frame.addEventListener("load", () => s.loads++);
+      const s = (window.__kept = { canvas, frame, moved: 0 });
       new MutationObserver((all) => {
         for (const m of all) for (const n of [...m.removedNodes, ...m.addedNodes]) if (n === canvas || n === frame || n.contains?.(canvas)) s.moved++;
       }).observe(document, { childList: true, subtree: true });
@@ -287,8 +291,8 @@ test("from a phone's size to a desktop's and back, the View's canvas and frame s
       await w.resize(to);
       await w.until(`innerWidth === ${to.width}`);
       await sleep(400);
-      const s = await w.run(`(() => { const s = window.__kept; return { moved: s.moved, loads: s.loads, canvas: document.querySelector(".vw-canvas") === s.canvas, frame: document.querySelector("iframe.u-page-frame") === s.frame, ready: ${READY} }; })()`);
-      assert.deepEqual(s, { moved: 0, loads: 0, canvas: true, frame: true, ready: true }, `at ${to.width}px`);
+      const s = await w.run(`(() => { const s = window.__kept; return { moved: s.moved, loads: s.frame.__loads, canvas: document.querySelector(".vw-canvas") === s.canvas, frame: document.querySelector("iframe.u-page-frame") === s.frame, ready: ${READY} }; })()`);
+      assert.deepEqual(s, { moved: 0, loads: 2, canvas: true, frame: true, ready: true }, `at ${to.width}px`);
     }
     assert.deepEqual(errorsOf(id), []);
   } finally {
