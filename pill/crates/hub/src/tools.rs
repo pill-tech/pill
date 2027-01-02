@@ -19580,7 +19580,7 @@ pub(crate) mod tests {
         // Every shared reader held, and as many reads again waiting in line.
         let (held, long) = hub.record.hold_every_shared_reader().await;
 
-        let (content, error) = tokio::time::timeout(FAST_ANSWER, hub.tools.run_for_socket(&thread, true, "board.read", page(), "c1".into()))
+        let (content, error) = tokio::time::timeout(crate::record::Record::FAST_ANSWER, hub.tools.run_for_socket(&thread, true, "board.read", page(), "c1".into()))
             .await
             .expect("one thread's board_read is answered while every shared reader is held");
         assert_eq!(error, None, "{content}");
@@ -19691,24 +19691,6 @@ pub(crate) mod tests {
         (hub, dir, thread, roots)
     }
 
-    /// How long a call on the short readers may take while every shared
-    /// reader is held. The readers are let go only once it has answered, so
-    /// one that waits on them never does, however long this is: it only
-    /// leaves a loaded machine room.
-    const FAST_ANSWER: std::time::Duration = std::time::Duration::from_secs(5);
-
-    /// Waits for the short readers to have taken every read queued for them:
-    /// the hub's own may be passing through at any moment. One that stays
-    /// queued fails.
-    async fn wait_fast_read_queue_drained(record: &crate::record::Record) {
-        use std::time::{Duration, Instant};
-        let until = Instant::now() + Duration::from_secs(2);
-        while record.fast_read_queue_depth() != 0 && Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(record.fast_read_queue_depth(), 0, "the short reads' queue drains");
-    }
-
     /// A thread's direct call of `tool`, as its node sends it: admitted
     /// ([`Tools::admit`]) and done as any call is.
     async fn direct_call(tools: &Tools, thread: &ThreadId, call: &str, tool: &str, arguments: Value) -> (String, Option<String>) {
@@ -19779,7 +19761,7 @@ pub(crate) mod tests {
                 tools.run_for_socket(&thread, true, "board.read", json!({ "threads": roots, "view": "full" }), "b1".into()),
             )
         };
-        let (found, page, missing, batch) = tokio::time::timeout(FAST_ANSWER, burst).await.expect("the burst is answered while every shared reader is held");
+        let (found, page, missing, batch) = tokio::time::timeout(crate::record::Record::FAST_ANSWER, burst).await.expect("the burst is answered while every shared reader is held");
         assert_eq!(found.1, None, "{}", found.0);
         assert!(found.0.contains("matches"), "{}", found.0);
         assert_eq!(page.1, None, "{}", page.0);
@@ -19789,7 +19771,7 @@ pub(crate) mod tests {
         assert_eq!(batch.1, None, "{}", batch.0);
         let batch: Value = serde_json::from_str(&batch.0).unwrap();
         assert_eq!(batch["threads"].as_array().map(Vec::len), Some(2), "{batch}");
-        wait_fast_read_queue_drained(&hub.record).await;
+        hub.record.wait_fast_read_queue_drained().await;
         // The wiki's index reads every page: it waits on the shared readers.
         let index = tokio::time::timeout(Duration::from_millis(300), tools.run_for_socket(&thread, true, "wiki.index", json!({}), "i1".into())).await;
         assert!(index.is_err(), "wiki_index waits on the shared readers: {index:?}");
@@ -19814,13 +19796,13 @@ pub(crate) mod tests {
         tools.set_limits(ToolLimits { max_read_queue: 2, ..ToolLimits::default() });
         let (held, long) = hub.record.hold_every_shared_reader().await;
         assert!(hub.record.read_queue_depth() >= 3, "{}", hub.record.read_queue_depth());
-        wait_fast_read_queue_drained(&hub.record).await;
+        hub.record.wait_fast_read_queue_drained().await;
 
         let (content, error) = direct_call(tools, &thread, "r1", "reply_formats", json!({})).await;
         let why = error.unwrap_or_else(|| panic!("another call is turned away: {content}"));
         assert!(why.contains("hub_busy"), "{why}");
 
-        let (found, error) = tokio::time::timeout(FAST_ANSWER, direct_call(tools, &thread, "f1", TOOL_FIND, json!({ "query": "wiki page" }))).await.expect("tool_find is answered while every shared reader is held");
+        let (found, error) = tokio::time::timeout(crate::record::Record::FAST_ANSWER, direct_call(tools, &thread, "f1", TOOL_FIND, json!({ "query": "wiki page" }))).await.expect("tool_find is answered while every shared reader is held");
         assert_eq!(error, None, "{found}");
         assert!(found.contains("matches"), "{found}");
         let log = tools.call_log_for_tests();
@@ -20162,7 +20144,7 @@ pub(crate) mod tests {
         let mut w = Named::new("provider-named-fast").await;
         let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
         let (held, long) = w.hub.record.hold_every_shared_reader().await;
-        let named = tokio::time::timeout(FAST_ANSWER, w.named(&w.open, "job_start", json!("boat"))).await;
+        let named = tokio::time::timeout(crate::record::Record::FAST_ANSWER, w.named(&w.open, "job_start", json!("boat"))).await;
         held.store(false, std::sync::atomic::Ordering::SeqCst);
         for read in long {
             read.await.unwrap().unwrap();

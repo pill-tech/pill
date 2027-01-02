@@ -6430,8 +6430,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_deliverables_reads_are_answered_while_every_shared_reader_is_held() {
         use pill_proto::{Command, Envelope};
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::time::Instant;
+        use std::sync::atomic::Ordering;
 
         let dir = std::env::temp_dir().join(format!("pill-hub-deliverables-fast-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6457,32 +6456,7 @@ mod tests {
         assert_eq!(head["deliverable"]["id"], json!(plan), "{head}");
 
         // Every shared reader held, and as many reads again waiting in line.
-        let held = Arc::new(AtomicBool::new(true));
-        let inside = Arc::new(AtomicUsize::new(0));
-        let long: Vec<_> = (0..record.readers() * 2)
-            .map(|_| {
-                let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
-                tokio::spawn(async move {
-                    record
-                        .read(move |_| {
-                            inside.fetch_add(1, Ordering::SeqCst);
-                            while held.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Ok(())
-                        })
-                        .await
-                })
-            })
-            .collect();
-        let until = Instant::now() + Duration::from_secs(5);
-        // Both: the last of the reads may still be on their way into the
-        // queue once every reader is held.
-        while (inside.load(Ordering::SeqCst) < record.readers() || record.read_queue_depth() < record.readers()) && Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(inside.load(Ordering::SeqCst), record.readers(), "every shared reader held");
-        assert!(record.read_queue_depth() >= record.readers(), "and more waiting behind them");
+        let (held, long) = record.hold_every_shared_reader().await;
 
         // A list waits behind the held reads.
         let list = tokio::time::timeout(Duration::from_millis(300), read(&record, &with, &me, "deliverables.list", json!({}))).await;
@@ -6495,22 +6469,20 @@ mod tests {
             ("deliverables.revisions", json!({ "deliverable": plan, "limit": 100 })),
             ("deliverables.pins", json!({ "notice": notice })),
         ] {
-            let began = Instant::now();
-            let answer = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &with, &me, name, args))
+            let answer = tokio::time::timeout(Record::FAST_ANSWER, read(&record, &with, &me, name, args))
                 .await
                 .unwrap_or_else(|_| panic!("{name} is answered while every shared reader is held"))
                 .unwrap_or_else(|err| panic!("{name}: {err}"));
             assert!(answer["rev"].is_u64(), "{name}: {answer}");
-            assert!(began.elapsed() < Duration::from_millis(1_000), "{name}: {:?}", began.elapsed());
         }
-        assert_eq!(record.fast_read_queue_depth(), 0);
+        record.wait_fast_read_queue_drained().await;
         // Compare's whole revisions, at their cap, do not wait either.
-        let whole = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &with, &me, "deliverables.revisions", json!({ "deliverable": plan, "limit": 10, "include_inline_patch": true })))
+        let whole = tokio::time::timeout(Record::FAST_ANSWER, read(&record, &with, &me, "deliverables.revisions", json!({ "deliverable": plan, "limit": 10, "include_inline_patch": true })))
             .await
             .expect("whole revisions at their cap are answered while every shared reader is held")
             .expect("whole revisions at their cap");
         assert!(whole["revisions"].is_array() && whole["rev"].is_u64(), "{whole}");
-        assert_eq!(record.fast_read_queue_depth(), 0);
+        record.wait_fast_read_queue_drained().await;
         // Whole revisions with no `limit` (50, past the cap) stay on the
         // shared readers, where the record refuses them.
         let uncapped = tokio::time::timeout(Duration::from_millis(300), read(&record, &with, &me, "deliverables.revisions", json!({ "deliverable": plan, "include_inline_patch": true }))).await;
@@ -6580,8 +6552,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_board_threads_page_is_answered_while_every_shared_reader_is_held() {
         use pill_proto::{BoardPostArgs, Command, Envelope};
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::time::Instant;
+        use std::sync::atomic::Ordering;
 
         let dir = std::env::temp_dir().join(format!("pill-hub-board-read-fast-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6623,44 +6594,17 @@ mod tests {
         assert_eq!(found["posts"].as_array().map(Vec::len), Some(1), "{found}");
 
         // Every shared reader held, and as many reads again waiting in line.
-        let held = Arc::new(AtomicBool::new(true));
-        let inside = Arc::new(AtomicUsize::new(0));
-        let long: Vec<_> = (0..record.readers() * 2)
-            .map(|_| {
-                let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
-                tokio::spawn(async move {
-                    record
-                        .read(move |_| {
-                            inside.fetch_add(1, Ordering::SeqCst);
-                            while held.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Ok(())
-                        })
-                        .await
-                })
-            })
-            .collect();
-        let until = Instant::now() + Duration::from_secs(5);
-        // Both: the last of the reads may still be on their way into the
-        // queue once every reader is held.
-        while (inside.load(Ordering::SeqCst) < record.readers() || record.read_queue_depth() < record.readers()) && Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(inside.load(Ordering::SeqCst), record.readers(), "every shared reader held");
-        assert!(record.read_queue_depth() >= record.readers(), "and more waiting behind them");
+        let (held, long) = record.hold_every_shared_reader().await;
 
         // One thread's page, for a member and for a thread: at once.
         for (who, args) in [(&me, member_page.clone()), (&agent, agent_page.clone())] {
-            let began = Instant::now();
-            let answer = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &with, who, "board.read", args))
+            let answer = tokio::time::timeout(Record::FAST_ANSWER, read(&record, &with, who, "board.read", args))
                 .await
                 .unwrap_or_else(|_| panic!("{who:?}: one thread's page is answered while every shared reader is held"))
                 .unwrap_or_else(|err| panic!("{who:?}: {err}"));
             assert_eq!(answer["posts"].as_array().map(Vec::len), Some(3), "{who:?}: {answer}");
-            assert!(began.elapsed() < Duration::from_millis(1_000), "{who:?}: {:?}", began.elapsed());
         }
-        assert_eq!(record.fast_read_queue_depth(), 0);
+        record.wait_fast_read_queue_drained().await;
 
         // Anything that may look past one page waits on the shared readers.
         let page_with = |extra: Value| {
@@ -6728,8 +6672,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_small_threads_batch_is_answered_while_every_shared_reader_is_held() {
         use pill_proto::{BoardPostArgs, Command, Envelope};
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::time::Instant;
+        use std::sync::atomic::Ordering;
 
         let dir = std::env::temp_dir().join(format!("pill-hub-board-threads-fast-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6774,43 +6717,16 @@ mod tests {
         assert_eq!(batch["threads"].as_array().map(Vec::len), Some(2), "{batch}");
 
         // Every shared reader held, and as many reads again waiting in line.
-        let held = Arc::new(AtomicBool::new(true));
-        let inside = Arc::new(AtomicUsize::new(0));
-        let long: Vec<_> = (0..record.readers() * 2)
-            .map(|_| {
-                let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
-                tokio::spawn(async move {
-                    record
-                        .read(move |_| {
-                            inside.fetch_add(1, Ordering::SeqCst);
-                            while held.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Ok(())
-                        })
-                        .await
-                })
-            })
-            .collect();
-        let until = Instant::now() + Duration::from_secs(5);
-        // Both: the last of the reads may still be on their way into the
-        // queue once every reader is held.
-        while (inside.load(Ordering::SeqCst) < record.readers() || record.read_queue_depth() < record.readers()) && Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(inside.load(Ordering::SeqCst), record.readers(), "every shared reader held");
-        assert!(record.read_queue_depth() >= record.readers(), "and more waiting behind them");
+        let (held, long) = record.hold_every_shared_reader().await;
 
         for (who, args) in [(&me, member_batch.clone()), (&agent, agent_batch.clone())] {
-            let began = Instant::now();
-            let answer = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &with, who, "board.read", args))
+            let answer = tokio::time::timeout(Record::FAST_ANSWER, read(&record, &with, who, "board.read", args))
                 .await
                 .unwrap_or_else(|_| panic!("{who:?}: a small batch is answered while every shared reader is held"))
                 .unwrap_or_else(|err| panic!("{who:?}: {err}"));
             assert_eq!(answer["threads"].as_array().map(Vec::len), Some(2), "{who:?}: {answer}");
-            assert!(began.elapsed() < Duration::from_millis(1_000), "{who:?}: {:?}", began.elapsed());
         }
-        assert_eq!(record.fast_read_queue_depth(), 0);
+        record.wait_fast_read_queue_drained().await;
 
         let batch_with = |extra: Value| {
             let mut args = member_batch.clone();
@@ -6828,7 +6744,7 @@ mod tests {
         // One thread more than a read may name: refused at once, before any
         // read is queued.
         let too_many: Vec<u64> = (1..=BOARD_READ_THREADS_MOST as u64 + 1).collect();
-        let refused = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &with, &me, "board.read", json!({ "project": project, "threads": too_many }))).await.expect("refused at once");
+        let refused = tokio::time::timeout(Record::FAST_ANSWER, read(&record, &with, &me, "board.read", json!({ "project": project, "threads": too_many }))).await.expect("refused at once");
         assert!(refused.unwrap_err().contains(&format!("reads at most {BOARD_READ_THREADS_MOST} threads")));
 
         held.store(false, Ordering::SeqCst);

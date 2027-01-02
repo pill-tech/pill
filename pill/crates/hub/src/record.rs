@@ -1415,6 +1415,14 @@ impl Record {
         }
     }
 
+    /// How long a read on the short readers may take while
+    /// [`Record::hold_every_shared_reader`] holds the shared ones. Those are
+    /// let go only once it has answered, so a read that waits on them never
+    /// does, however long this is: it only leaves a loaded machine room.
+    /// For tests.
+    #[cfg(test)]
+    pub(crate) const FAST_ANSWER: Duration = Duration::from_secs(5);
+
     /// Every shared reader held by a long read, and as many reads again
     /// waiting behind them: let go by storing `false`. For tests.
     #[cfg(test)]
@@ -1447,6 +1455,18 @@ impl Record {
         assert_eq!(inside, readers, "every shared reader held: {inside} of {readers}, {waiting} waiting");
         assert!(waiting >= readers, "and as many waiting behind them: {waiting} waiting, {readers} readers");
         (held, long)
+    }
+
+    /// Waits for the short readers to have taken every read queued for them:
+    /// the hub's own may be passing through at any moment. One that stays
+    /// queued fails. For tests.
+    #[cfg(test)]
+    pub(crate) async fn wait_fast_read_queue_drained(&self) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.fast_read_queue_depth() != 0 && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(self.fast_read_queue_depth(), 0, "the short reads' queue drains");
     }
 
     /// How many handles hold this record open now: with none its threads and
@@ -3599,22 +3619,18 @@ mod tests {
             Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
 
         // Every shared reader held, and as many reads again waiting in line.
-        let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let (long, inside) = holding(&record, record.readers() * 2, &held);
-        until("every shared reader held, and as many waiting", || inside.load(Ordering::SeqCst) == record.readers() && record.read_queue_depth() >= record.readers()).await;
+        let (held, long) = record.hold_every_shared_reader().await;
 
         // A shared read waits; a fast one does not.
         let shared = tokio::time::timeout(Duration::from_millis(300), record.read(|_| Ok(()))).await;
         assert!(shared.is_err(), "a shared read waits behind the held ones");
         let at = owner.clone();
-        // The shared readers are let go only after it: one that waited on
-        // them would never be answered, so the bound leaves room for load.
-        let found = tokio::time::timeout(Duration::from_secs(5), record.read_fast(move |store| store.find::<pill_proto::Member>(at.as_str())))
+        let found = tokio::time::timeout(Record::FAST_ANSWER, record.read_fast(move |store| store.find::<pill_proto::Member>(at.as_str())))
             .await
             .expect("a fast read is answered while every shared reader is held")
             .unwrap();
         assert!(found.is_some(), "it reads the record as it is");
-        until("the fast reads' queue drains", || record.fast_read_queue_depth() == 0).await;
+        record.wait_fast_read_queue_drained().await;
         held.store(false, Ordering::SeqCst);
         for read in long {
             read.await.unwrap().unwrap();
@@ -4389,9 +4405,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_read_behind_a_backed_up_queue_is_not_queued() {
         let (record, dir) = a_record("within-wait-backed-up");
-        let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let (reads, inside) = holding(&record, record.readers() * 2, &held);
-        until("every shared reader held, and as many waiting", || inside.load(Ordering::SeqCst) == record.readers() && record.read_queue_depth() >= record.readers()).await;
+        let (held, reads) = record.hold_every_shared_reader().await;
         let depth = record.read_queue_depth();
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();

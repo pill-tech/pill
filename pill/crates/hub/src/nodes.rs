@@ -7512,41 +7512,17 @@ pub(crate) mod door_tests {
     /// the record says.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_line_is_checked_at_once_while_every_shared_reader_is_held() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use std::time::{Duration, Instant};
+        use std::sync::atomic::Ordering;
         let dir = scratch("fast-check");
         let (record, owner, node, _transcripts) = with_a_node(&dir).await;
-        let held = Arc::new(AtomicBool::new(true));
-        let inside = Arc::new(AtomicUsize::new(0));
-        let long: Vec<_> = (0..record.readers() * 2)
-            .map(|_| {
-                let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
-                tokio::spawn(async move {
-                    record
-                        .read(move |_| {
-                            inside.fetch_add(1, Ordering::SeqCst);
-                            while held.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Ok(())
-                        })
-                        .await
-                })
-            })
-            .collect();
-        let until = Instant::now() + Duration::from_secs(5);
-        while inside.load(Ordering::SeqCst) < record.readers() && Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(inside.load(Ordering::SeqCst), record.readers(), "every shared reader held");
+        let (held, long) = record.hold_every_shared_reader().await;
 
-        let checked = tokio::time::timeout(Duration::from_millis(500), still_in(&record, &node, KEY)).await;
+        let checked = tokio::time::timeout(crate::record::Record::FAST_ANSWER, still_in(&record, &node, KEY)).await;
         assert_eq!(checked.expect("checked while every shared reader is held"), None, "still a paired node's");
-        let admit = tokio::time::timeout(Duration::from_millis(500), crate::node_in_record(&record, &node, KEY)).await.expect("read at once").unwrap();
+        let admit = tokio::time::timeout(crate::record::Record::FAST_ANSWER, crate::node_in_record(&record, &node, KEY)).await.expect("read at once").unwrap();
         assert!(matches!(admit, Admit::Yes { .. }), "{admit:?}");
         revoke(&record, &owner, &node).await;
-        let checked = tokio::time::timeout(Duration::from_millis(500), still_in(&record, &node, KEY)).await.expect("checked at once");
+        let checked = tokio::time::timeout(crate::record::Record::FAST_ANSWER, still_in(&record, &node, KEY)).await.expect("checked at once");
         assert_eq!(checked, Some(Admit::Revoked.reason()), "the row says it is revoked");
 
         held.store(false, Ordering::SeqCst);

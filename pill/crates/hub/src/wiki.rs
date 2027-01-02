@@ -1259,7 +1259,7 @@ mod tests {
     async fn wiki_read_is_answered_while_every_shared_reader_is_held() {
         use pill_proto::command::Command;
         use std::sync::atomic::Ordering;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let (record, me, project, now, _transcripts) = a_wiki("fast-read", "# Guide\nIntro.\n").await;
         let write = pill_proto::WikiWrite { project: Some(project.clone()), slug: "ops/runbook".into(), title: Some("Runbook".into()), summary: Some("What to run".into()), body: "Run it.".into(), ..Default::default() };
@@ -1283,10 +1283,7 @@ mod tests {
             let at_once = |args: Value| {
                 let record = &record;
                 async move {
-                    let began = Instant::now();
-                    let answer = tokio::time::timeout(Duration::from_millis(1_000), read(record, who, "wiki.read", args.clone(), now)).await.unwrap_or_else(|_| panic!("{who:?} {args}: answered while every shared reader is held"));
-                    assert!(began.elapsed() < Duration::from_millis(1_000), "{who:?}: {:?}", began.elapsed());
-                    answer
+                    tokio::time::timeout(Record::FAST_ANSWER, read(record, who, "wiki.read", args.clone(), now)).await.unwrap_or_else(|_| panic!("{who:?} {args}: answered while every shared reader is held"))
                 }
             };
             let page = at_once(named("guide")).await.unwrap();
@@ -1301,7 +1298,7 @@ mod tests {
             let section = at_once(with("guide", json!({ "section": "Later" }))).await.unwrap();
             assert_eq!(section["page"]["body"], json!("## Later\nAdded."), "{who:?}: {section}");
         }
-        assert_eq!(record.fast_read_queue_depth(), 0);
+        record.wait_fast_read_queue_drained().await;
         for (name, args) in [("wiki.index", json!({ "project": project })), ("wiki.search", json!({ "project": project, "query": "guide" }))] {
             let waited = tokio::time::timeout(Duration::from_millis(300), read(&record, &me, name, args, now)).await;
             assert!(waited.is_err(), "{name} waits on the shared readers: {waited:?}");
@@ -1453,7 +1450,7 @@ mod tests {
         // On the shared readers: it waits while they are held, as Rory's
         // own conversation does not, and is answered once they are free.
         let (held, long) = record.hold_every_shared_reader().await;
-        let own = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &in_rorys, "wiki.read", json!({ "contact": rory, "slug": "notes" }), now)).await.expect("a person's conversation is answered at once").unwrap();
+        let own = tokio::time::timeout(Record::FAST_ANSWER, read(&record, &in_rorys, "wiki.read", json!({ "contact": rory, "slug": "notes" }), now)).await.expect("a person's conversation is answered at once").unwrap();
         assert_eq!(own["page"]["body"], json!("Rory likes jazz."), "{own}");
         let waiting = tokio::spawn({
             let (record, in_group, rory) = (record.clone(), in_group.clone(), rory.clone());
@@ -1461,7 +1458,8 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!waiting.is_finished(), "a group's read waits on the shared readers");
-        assert_eq!(record.fast_read_queue_depth(), 0, "and holds no short reader meanwhile");
+        // And is in no short reader's queue meanwhile.
+        record.wait_fast_read_queue_drained().await;
         held.store(false, Ordering::SeqCst);
         let answered = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("answered once they are free").unwrap().unwrap();
         assert_eq!(answered["page"]["body"], json!("Rory likes jazz."), "{answered}");
