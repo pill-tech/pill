@@ -2295,8 +2295,8 @@ fn a_thread_left_to_a_place_on_no_machine_may_go_to_any() {
             ran_on(&mut c.w, &by, &mac, false, true);
             let notes: ThreadId = made(&c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Notes", own, Some(on(&mac)))));
             match by_way {
-                NoMachine::Project => offers(&mut c.w, &launch, &[nowhere.clone()]),
-                NoMachine::Role => may_use(&mut c.w, &role, &[nowhere.clone()]),
+                NoMachine::Project => offers(&mut c.w, &launch, std::slice::from_ref(&nowhere)),
+                NoMachine::Role => may_use(&mut c.w, &role, std::slice::from_ref(&nowhere)),
                 NoMachine::Both => offers(&mut c.w, &launch, &[ours, nowhere.clone()]),
                 NoMachine::LetIn => offers(&mut c.w, &launch, &[ours]),
                 NoMachine::Pinned => {
