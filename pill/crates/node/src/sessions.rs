@@ -1117,7 +1117,7 @@ impl Sessions {
             self.placed.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&continued.placed);
         }
         if continued.open_format() {
-            release_exclude(|| self.db(), Path::new(&continued.folder))?;
+            release_exclude(&self.data, || self.db(), Path::new(&continued.folder))?;
         }
         Ok(taken)
     }
@@ -1409,14 +1409,14 @@ pub fn unplace_all(data: &Path) -> anyhow::Result<usize> {
         // folder that is no more) where it was noted, never through a link.
         let folders: Vec<String> = db.prepare("SELECT DISTINCT folder FROM continued WHERE resume = ''")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
         for folder in folders {
-            release_exclude(|| &db, Path::new(&folder))?;
+            release_exclude(data, || &db, Path::new(&folder))?;
         }
         let files: Vec<String> = db.prepare("SELECT file FROM excluded")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
         let mut copies = open_copies(&db)?;
         copies.extend(forgotten);
         for file in files {
             let Some(git) = git_noted(&file) else { continue };
-            if let Some(OpenCopy { placed, .. }) = copies.iter().find(|copy| may_be_in(&git, copy)) {
+            if let Some(OpenCopy { placed, .. }) = copies.iter().find(|copy| may_be_in(data, &git, copy)) {
                 tracing::warn!(%file, placed = %placed.display(), "a copy the node placed may still be there: its line stays in the repository's exclude file");
                 continue;
             }
@@ -1541,10 +1541,10 @@ fn nearest(folder: &Path) -> Option<&Path> {
 /// it that can. Where none was noted and none can be told, though a `.git` is
 /// there or may be (a worktree's top that is shut, or a damaged or made-up
 /// one), it may be any. One not found is there only where its worktree may be
-/// on a disk that is not ([`in_absent_worktree`]).
-fn may_be_in(git: &Path, copy: &OpenCopy) -> bool {
+/// on a disk that is not ([`in_absent_worktree`]). `data` is the node's folder.
+fn may_be_in(data: &Path, git: &Path, copy: &OpenCopy) -> bool {
     if !may_be_at(&copy.placed) {
-        return in_absent_worktree(git, copy);
+        return in_absent_worktree(data, git, copy);
     }
     if copy.git.as_deref().is_some_and(|noted| same_folder(noted, git)) {
         return true;
@@ -1563,8 +1563,11 @@ fn may_be_in(git: &Path, copy: &OpenCopy) -> bool {
 /// `.git`) until `git worktree remove` takes both away. One deleted by hand
 /// looks the same as one unplugged until git lets its record go (`git worktree
 /// prune`, or in time `git gc`): till then its line stays, which hides nothing
-/// of the member's. The record is only read, and only ever keeps a line.
-fn in_absent_worktree(git: &Path, copy: &OpenCopy) -> bool {
+/// of the member's. A thread's own worktree, in the node's folder `data`, is on
+/// no disk of its own: gone, it was removed, and where no git might run for that
+/// (an Isolated VM writes the repository) its record is still there
+/// ([`is_own_tree`]). The record is only read, and only ever keeps a line.
+fn in_absent_worktree(data: &Path, git: &Path, copy: &OpenCopy) -> bool {
     if copy.git.as_deref().is_some_and(|noted| !same_folder(noted, git)) {
         return false;
     }
@@ -1577,7 +1580,29 @@ fn in_absent_worktree(git: &Path, copy: &OpenCopy) -> bool {
         let dot_git = lexical_from(&record, Path::new(&name_from_bytes(named.trim_ascii_end())));
         // Its `.git` is looked for, as git does: where a disk was, an empty
         // folder may be left.
-        !may_be_at(&dot_git) && dot_git.parent().is_some_and(|tree| folder.starts_with(as_reached(tree)))
+        !may_be_at(&dot_git)
+            && dot_git.parent().is_some_and(|tree| {
+                let tree = as_reached(tree);
+                folder.starts_with(&tree) && !is_own_tree(data, &tree)
+            })
+    })
+}
+
+/// Whether `tree` ([`as_reached`]) is where the node keeps a thread's own
+/// worktree, `threads/<id>/tree` in its folder `data`, there or gone. Not where
+/// a part of the way below `data` is a link, or may not be looked at: what it
+/// leads to may be on another disk.
+fn is_own_tree(data: &Path, tree: &Path) -> bool {
+    let Ok(mut at) = data.canonicalize() else { return false };
+    let Ok(below) = tree.strip_prefix(&at) else { return false };
+    let parts: Vec<_> = below.iter().collect();
+    let [threads, thread, last] = parts[..] else { return false };
+    if threads != crate::retention::THREADS_DIR || last != "tree" || !thread.to_str().is_some_and(|thread| pill_proto::ids::ThreadId::parse(thread).is_ok()) {
+        return false;
+    }
+    parts.iter().all(|part| {
+        at.push(part);
+        at.symlink_metadata().map_or_else(|err| says_gone(&err), |meta| meta.is_dir())
     })
 }
 
@@ -1606,8 +1631,9 @@ fn was_in(git: &Path, copy: &OpenCopy) -> bool {
 /// above it that is there: whichever repository that is in, only a line the
 /// node noted is taken out. One that cannot be entered is not taken for one
 /// that is no more: its copy may still be there. A line that cannot be
-/// changed safely is left as it is, and said, as in [`exclude`].
-fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &Path) -> anyhow::Result<()> {
+/// changed safely is left as it is, and said, as in [`exclude`]. `data` is the
+/// node's folder.
+fn release_exclude<D: Deref<Target = Connection>>(data: &Path, db: impl Fn() -> D, folder: &Path) -> anyhow::Result<()> {
     let Some(folder) = nearest(folder) else { return Ok(()) };
     let said = |why: String| tracing::warn!(folder = %folder.display(), %why, "the node's line was not taken out of the repository's exclude file");
     let git = match exclude_git(folder) {
@@ -1636,7 +1662,7 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
     // (By which folder it is: an older node noted the same file by other words.)
     let ours: Vec<&String> = files.iter().filter(|file| git_noted(file).is_some_and(|noted| folder_itself(&noted).is_ok_and(|noted| noted == here))).collect();
     if !ours.is_empty() {
-        if others.iter().chain(&forgotten).any(|copy| may_be_in(&git, copy)) {
+        if others.iter().chain(&forgotten).any(|copy| may_be_in(data, &git, copy)) {
             return Ok(());
         }
         if let Err(why) = take_line_out(&git) {
@@ -1650,7 +1676,7 @@ fn release_exclude<D: Deref<Target = Connection>>(db: impl Fn() -> D, folder: &P
     // No line of the node's is left here for a copy that is gone to keep.
     // Another repository's stays remembered, and so does one in a worktree of
     // this one that is not there: its disk may not be there now.
-    for copy in forgotten.iter().filter(|copy| !may_be_at(&copy.placed) && was_in(&git, copy) && !in_absent_worktree(&git, copy)) {
+    for copy in forgotten.iter().filter(|copy| !may_be_at(&copy.placed) && was_in(&git, copy) && !in_absent_worktree(data, &git, copy)) {
         let (db, placed) = (db(), copy.placed.to_string_lossy());
         db.execute("DELETE FROM left_behind WHERE placed = ?1", [&*placed])?;
         // (At an uninstall, the file may be as an older node left it.)
@@ -4312,7 +4338,7 @@ mod tests {
         std::os::unix::fs::symlink(other.join(".git"), repo.join(".git")).unwrap();
         // The copy of the thread in `repo` is gone, so nothing else keeps the line.
         std::fs::remove_dir_all(repo.join(".pill")).unwrap();
-        release_exclude(|| sessions.db(), &other).unwrap();
+        release_exclude(&sessions.data, || sessions.db(), &other).unwrap();
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n");
         assert_eq!(noted(&sessions), 1, "still noted where it was put");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -4343,7 +4369,7 @@ mod tests {
             std::os::unix::fs::symlink(dir.join(leads_to), dir.join(linked)).unwrap();
             assert_eq!(exclude_git(&nested), Ok(Some(other.join(".git"))), "{case}: the folder leads to the other repository");
 
-            release_exclude(|| sessions.db(), &other).unwrap();
+            release_exclude(&sessions.data, || sessions.db(), &other).unwrap();
             assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n", "{case}: a thread in the other repository archived");
             sessions.unplace("thr_open", false).unwrap();
             assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "*.log\n.pill/\n", "{case}: the thread whose folder leads there archived");
@@ -4736,6 +4762,64 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A thread's own worktree, in the node's folder, that the node removed
+    /// with no git run (an Isolated VM writes its repository) is not taken for
+    /// one on a disk that is not there, though git still has a record of it:
+    /// the line goes with the next copy taken away there, or as the node is
+    /// uninstalled. One whose way there is a link by now, or that is somewhere
+    /// else in the thread's folder, may be on such a disk: its line stays.
+    #[test]
+    fn the_line_goes_with_a_threads_own_worktree_the_node_removed() {
+        const OWN: &str = "threads/thr_01JD0000000000000000000041";
+        let dir = scratch("tree-own").canonicalize().unwrap();
+        let mut cases = vec![("removed", true), ("its folder too", true), ("elsewhere", false)];
+        if cfg!(unix) {
+            cases.push(("linked", false));
+        }
+        for (case, goes) in cases {
+            for (forget, noted_then) in [(true, true), (false, true), (true, false)] {
+                for uninstalled in [true, false] {
+                    let what = format!("{case}, thread removed: {forget}, noted: {noted_then}, uninstalled: {uninstalled}");
+                    let at = dir.join(format!("{}-{forget}-{noted_then}-{uninstalled}", case.replace(' ', "-")));
+                    let (repo, data) = (at.join("repo"), at.join("data"));
+                    git_folder(&repo.join(".git"));
+                    let tree = data.join(OWN).join(if case == "elsewhere" { "other" } else { "tree" });
+                    worktree(&repo, &tree);
+                    let file = repo.join(".git/info/exclude");
+                    let (sessions, done) = gone_on_in(&data, &tree);
+                    sessions.place_again("thr_open").unwrap();
+                    assert!(done.placed.is_file(), "{what}");
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), ".pill/\n", "{what}");
+                    if !noted_then {
+                        sessions.db().execute("DELETE FROM placed_in", []).unwrap();
+                    }
+
+                    crate::git::remove_path(&tree).unwrap();
+                    if case == "its folder too" {
+                        std::fs::remove_dir_all(data.join(OWN)).unwrap();
+                    }
+                    #[cfg(unix)]
+                    if case == "linked" {
+                        std::fs::remove_dir_all(data.join("threads")).unwrap();
+                        std::os::unix::fs::symlink(at.join("unplugged"), data.join("threads")).unwrap();
+                    }
+                    assert!(repo.join(".git/worktrees").join(tree.file_name().unwrap()).join("gitdir").is_file(), "{what}: git still has its record");
+                    assert!(!sessions.unplace("thr_open", forget).unwrap(), "{what}: gone with its worktree");
+                    if uninstalled {
+                        assert_eq!(unplace_all(&data).unwrap(), 0, "{what}");
+                    } else {
+                        goes_on_in(&sessions, &data, "thr_beside", &repo);
+                        assert!(sessions.unplace("thr_beside", true).unwrap(), "{what}");
+                        // (Where none was noted, nothing says which repository it was in.)
+                        assert_eq!(left_behind(&sessions.db()).unwrap().len(), usize::from(forget && !(goes && noted_then)), "{what}");
+                    }
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), if goes { "" } else { ".pill/\n" }, "{what}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A thread archived, its copy taken away, and then removed leaves nothing
     /// to remember.
     #[test]
@@ -4767,11 +4851,11 @@ mod tests {
         std::fs::write(&placed, "{}\n").unwrap();
         for noted in [None, Some(repo.join(".git"))] {
             let copy = OpenCopy { folder: repo.clone(), placed: placed.clone(), git: noted };
-            assert!(may_be_in(&repo.join(".git"), &copy));
-            assert!(!may_be_in(&other.join(".git"), &copy));
+            assert!(may_be_in(&dir, &repo.join(".git"), &copy));
+            assert!(!may_be_in(&dir, &other.join(".git"), &copy));
             assert!(!was_in(&other.join(".git"), &copy));
             if shouted.is_dir() {
-                assert!(may_be_in(&shouted, &copy), "the same folder by another name");
+                assert!(may_be_in(&dir, &shouted, &copy), "the same folder by another name");
                 assert!(was_in(&shouted, &copy));
             }
         }
@@ -5114,12 +5198,12 @@ mod tests {
         exclude(|| &db, &repo, &placed).unwrap();
         exclude(|| &db, &repo, &placed).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{before}.pill/\n"));
-        release_exclude(|| &db, &repo).unwrap();
+        release_exclude(&dir, || &db, &repo).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "back as it was");
         // A line the person had is theirs: never taken out.
         std::fs::write(&file, format!("{before}.pill/\n")).unwrap();
         exclude(|| &db, &repo, &placed).unwrap();
-        release_exclude(|| &db, &repo).unwrap();
+        release_exclude(&dir, || &db, &repo).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{before}.pill/\n"));
         // A repository with no exclude file yet gets one.
         let fresh = dir.join("fresh");
