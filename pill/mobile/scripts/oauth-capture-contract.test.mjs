@@ -157,7 +157,7 @@ test("the page the browser is left on is the desktop's, with its headers and lim
   assert.equal(policy(rust, ["{PAGE_STYLE_SHA256}", STYLE], ["{SCRUB_URL_SCRIPT_SHA256}", SCRIPT]), csp, "desktop: the policy");
   for (const [side, src] of [["desktop", rust], ["iOS", swift], ["Android", kotlin]]) noMatch(src, /unsafe-inline/, side);
   for (const [side, src] of [["iOS", swift], ["Android", kotlin]]) {
-    for (const header of ["Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Allow: GET"]) assert.ok(src.includes(header), `${side}: ${header}`);
+    for (const header of ["Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Permissions-Policy: camera=(), geolocation=(), microphone=()", "Allow: GET"]) assert.ok(src.includes(header), `${side}: ${header}`);
     noMatch(src, /Signed in\b/, `${side} never says it is signed in`);
     // 8 KiB of query, 32 KiB of head, 64 connections, a 512-byte path, a 1024-byte state.
     for (const limit of [/= 8 \* 1024/, /= 32 \* 1024/, /MAX_?CONNECTIONS = 64/i, /MAX_?PATH = 512/i, /MAX_?STATE = 1024/i]) match(src, limit, side);

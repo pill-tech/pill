@@ -414,7 +414,7 @@ class OauthCapture(private val clock: () -> Long, private val words: () -> PageW
             return (
                 "HTTP/1.1 $status ${reason(status)}\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
                     "Content-Security-Policy: default-src 'none'; script-src 'sha256-$SCRUB_URL_SCRIPT_SHA256'; style-src 'sha256-$PAGE_STYLE_SHA256'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n" +
-                    "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n${extra}Connection: close\r\n\r\n"
+                    "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nPermissions-Policy: camera=(), geolocation=(), microphone=()\r\n${extra}Connection: close\r\n\r\n"
                 ).toByteArray(Charsets.UTF_8) + bytes
         }
 

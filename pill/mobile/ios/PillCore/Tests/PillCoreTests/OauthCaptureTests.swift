@@ -46,7 +46,7 @@ private func assertRefusal(_ response: String, file: StaticString = #filePath, l
     }
     for header in [
         "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: \(body.utf8.count)",
+        "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Permissions-Policy: camera=(), geolocation=(), microphone=()", "Content-Length: \(body.utf8.count)",
     ] {
         XCTAssertTrue(head.contains(header), header, file: file, line: line)
     }
@@ -126,6 +126,7 @@ final class OauthCaptureRulesTests: XCTestCase {
             "Cache-Control: no-store",
             "Referrer-Policy: no-referrer",
             "X-Content-Type-Options: nosniff",
+            "Permissions-Policy: camera=(), geolocation=(), microphone=()",
             "Connection: close",
             "Content-Length: \(body.utf8.count)",
             "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

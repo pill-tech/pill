@@ -369,6 +369,7 @@ class OauthCaptureTest {
             "Cache-Control: no-store",
             "Referrer-Policy: no-referrer",
             "X-Content-Type-Options: nosniff",
+            "Permissions-Policy: camera=(), geolocation=(), microphone=()",
             "Connection: close",
             "Content-Length: ${body.toByteArray().size}",
             "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -434,7 +435,7 @@ class OauthCaptureTest {
         }
         for (header in listOf(
             "Content-Security-Policy: default-src 'none'; script-src 'sha256-JVgBvf/txvxtn0ROWp9MAGvuA9VtP+9LSYJmGJ9Xkqk='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Content-Length: ${body.toByteArray().size}",
+            "Cache-Control: no-store", "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Permissions-Policy: camera=(), geolocation=(), microphone=()", "Content-Length: ${body.toByteArray().size}",
         )) assertTrue(header, header in headers)
         for (sent in listOf(STATE, "a%2Fb", "code=", "state=", "x+y", "unsafe-inline")) assertFalse(sent, sent in response)
     }
