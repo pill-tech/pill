@@ -2442,6 +2442,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/crates/node/tests/fixtures/usage_frame.json", ["pill/crates/hub"]],
   // What a Stripe Link spend may be, one table for the three that check it.
   ["pill/crates/proto/fixtures/link-spend-amounts.json", ["pill/crates/hub", "pill/crates/record"]],
+  // A thread's title from its first words: one table of cases, held by the hub's test and the client's.
+  ["pill/crates/proto/fixtures/thread_titles.json", ["pill/crates/record"]],
   ["pill/crates/proto/src/card_payloads_kept.txt", ["pill/crates/hub"]],
   // How keys are found in a job's text: pill-record's upkeep test holds its rules' version to these sources.
   ["pill/crates/proto/src/link_tokens.rs", ["pill/crates/record"]],
