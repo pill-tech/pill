@@ -2256,6 +2256,102 @@ fn a_thread_kept_to_its_starters_machine_goes_nowhere_else() {
     }
 }
 
+/// `role` may use `places` alone from now.
+fn may_use(w: &mut World, role: &RoleId, places: &[PlaceId]) {
+    let may_use = MayUse { places: places.to_vec(), ..MayUse::default() };
+    let update = serde_json::from_value(serde_json::json!({ "role": role, "may_use": may_use })).expect("a role's change");
+    w.ok(w.member(), Command::RoleUpdate(update));
+}
+
+/// What leaves a thread to a place on no machine of the record's, the MacBook
+/// and the Studio both reaching it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoMachine {
+    /// Its project offers that place alone.
+    Project,
+    /// Its role may use that place alone.
+    Role,
+    /// Its project offers that place and the MacBook's.
+    Both,
+    /// It is started there, its project offering the MacBook's alone.
+    LetIn,
+    /// It is pinned there, its project offering the MacBook's alone.
+    Pinned,
+}
+
+/// A thread let in at a place on no machine runs on any that reaches its work:
+/// one on the MacBook that leaves another to such a place, offered by its
+/// project, its role's alone or its own, may have put it on the Studio. Refused
+/// to one that only reads, and asked first where its approvals ask everything.
+#[test]
+fn a_thread_left_to_a_place_on_no_machine_may_go_to_any() {
+    for reads_only in [true, false] {
+        for by_way in [NoMachine::Project, NoMachine::Role, NoMachine::Both, NoMachine::LetIn, NoMachine::Pinned] {
+            let (mut c, launch, role) = KeptTo::Nothing.world(reads_only);
+            let (mac, ours) = (c.mac.clone(), c.place.clone());
+            let nowhere = no_machines(&mut c.w);
+            let own = (by_way == NoMachine::LetIn).then_some(&nowhere);
+            let by = c.w.thread_in(&launch, &role, "On the Mac");
+            ran_on(&mut c.w, &by, &mac, false, true);
+            let notes: ThreadId = made(&c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Notes", own, Some(on(&mac)))));
+            match by_way {
+                NoMachine::Project => offers(&mut c.w, &launch, &[nowhere.clone()]),
+                NoMachine::Role => may_use(&mut c.w, &role, &[nowhere.clone()]),
+                NoMachine::Both => offers(&mut c.w, &launch, &[ours, nowhere.clone()]),
+                NoMachine::LetIn => offers(&mut c.w, &launch, &[ours]),
+                NoMachine::Pinned => {
+                    offers(&mut c.w, &launch, &[ours]);
+                    c.w.ok(c.w.member(), pin(&notes, &nowhere));
+                }
+            }
+            if !reads_only {
+                asks_first(&mut c.w, AsksFirst::Everything);
+            }
+            let (stood, before) = (row(&c.w, &notes), threads(&c.w));
+            assert_eq!(stood.target, Some(on(&mac)), "{by_way:?}: the premise");
+            let mut ways = vec![("its target cleared", set_target(&notes, None))];
+            if by_way != NoMachine::Pinned {
+                ways.push(("started", hands_off(&by, &launch, &role, "Left to the hub", own, None)));
+            }
+            for (way, command) in ways {
+                let what = format!("only reads {reads_only}, {by_way:?}, {way}");
+                if reads_only {
+                    let refused = c.w.refused(World::agent(&by), command);
+                    assert!(refused.to_string().contains("only reads"), "{what}: {refused}");
+                } else {
+                    let done = c.w.ok(World::agent(&by), command);
+                    assert!(matches!(done.output, Output::Raised { .. }), "{what}: {:?}", done.output);
+                }
+                assert_eq!((threads(&c.w), row(&c.w, &notes)), (before, stood.clone()), "{what}: nothing started nor moved");
+            }
+        }
+    }
+}
+
+/// One let in at a place on no machine that its role may use no more is not
+/// kept there: it goes where its project and its role leave it, here its
+/// starter's own machine alone, and nothing is refused or asked.
+#[test]
+fn a_thread_at_a_place_on_no_machine_its_role_lost_is_not_left_there() {
+    for reads_only in [true, false] {
+        let (mut c, launch, role) = KeptTo::Nothing.world(reads_only);
+        let (mac, ours) = (c.mac.clone(), c.place.clone());
+        let nowhere = no_machines(&mut c.w);
+        let by = c.w.thread_in(&launch, &role, "On the Mac");
+        ran_on(&mut c.w, &by, &mac, false, true);
+        let notes: ThreadId = made(&c.w.ok(World::agent(&by), hands_off(&by, &launch, &role, "Notes", Some(&nowhere), Some(on(&mac)))));
+        may_use(&mut c.w, &role, &[ours]);
+        if !reads_only {
+            asks_first(&mut c.w, AsksFirst::Everything);
+        }
+        assert_eq!(row(&c.w, &notes).place, Some(nowhere), "only reads {reads_only}: the premise");
+        let before = asks(&c.w);
+        let done = c.w.ok(World::agent(&by), set_target(&notes, None));
+        assert!(matches!(done.output, Output::Done), "only reads {reads_only}: {:?}", done.output);
+        assert_eq!((row(&c.w, &notes).target, asks(&c.w)), (None, before), "only reads {reads_only}: unasked");
+    }
+}
+
 /// A thread moved out of a project that offers the MacBook's place alone, into
 /// one that offers the Studio's or none of its own, may run on the Studio, which
 /// it could not before though that one reached it all along: it is weighed as

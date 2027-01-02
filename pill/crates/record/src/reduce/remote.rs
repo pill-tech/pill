@@ -621,10 +621,13 @@ impl Fleet {
     }
 
     /// [`machines_for`], of this fleet: those of the places the hub would pick
-    /// from (`fallback::offered`), and of the one `thread` was let in at where
-    /// its role may use it still: the hub keeps it there while it can, whatever
-    /// its project offers. Where no place takes threads at all, the hub's own
-    /// node runs one whose role names none: any that reaches it then.
+    /// from (`fallback::offered`), and of the thread's own, the one it is pinned
+    /// to or was let in at, where that reaches its work and its role may use it
+    /// still: the hub keeps it there while it can, whatever its project offers.
+    /// Where one of these is on no machine of the record's, any that reaches its
+    /// work: the hub lets it in there, and the runner sends it to whichever is
+    /// connected (`pill_hub::runner::dispatch`). So too where no place takes
+    /// threads at all and its role names none: the hub's own node runs it then.
     fn may_take(&self, ctx: &Ctx, thread: &Thread) -> R<Vec<&Node>> {
         let role = thread.role.as_ref().map(|id| ctx.get::<Role>(id.as_str())).transpose()?.flatten();
         let confined = crate::may::confined_to(role.as_ref());
@@ -634,7 +637,11 @@ impl Fleet {
         let project = thread.project.as_ref().map(|id| ctx.get::<Project>(id.as_str())).transpose()?.flatten();
         let reaching = super::reach::reaching(ctx, thread)?;
         let mut places = crate::fallback::offered(&self.places, &reaching, project.as_ref(), role.as_ref());
-        places.extend(self.may_leave(thread).filter(|p| reaching.covers(&p.reach) && confined.is_none_or(|only| only.contains(&p.id))));
+        let own = self.places.iter().filter(|p| p.kind.takes_threads() && p.node.is_none() && [&thread.pinned_place, &thread.place].into_iter().flatten().any(|id| *id == p.id));
+        places.extend(self.may_leave(thread).into_iter().chain(own).filter(|p| reaching.covers(&p.reach) && confined.is_none_or(|only| only.contains(&p.id))));
+        if places.iter().any(|p| p.node.is_none()) {
+            return Ok(self.reaching(ctx, thread)?.collect());
+        }
         Ok(self.nodes.iter().filter(|n| n.is_machine() && places.iter().any(|p| p.node.as_ref() == Some(&n.id))).collect())
     }
 
@@ -648,10 +655,11 @@ impl Fleet {
 
 /// The machines `thread` may be sent to when nothing names one: each of a place
 /// that reaches its work, that its project offers (where it offers any that
-/// does) and that its role may use ([`Fleet::may_take`]). One the member paused
-/// or turned off counts: the thread may be placed there once he resumes it, and
-/// no wall is weighed again then (`pill_hub::targets::exec_withheld` looks only
-/// at its remote commands).
+/// does) and that its role may use, or any that reaches its work where such a
+/// place is on no machine ([`Fleet::may_take`]). One the member paused or turned
+/// off counts: the thread may be placed there once he resumes it, and no wall is
+/// weighed again then (`pill_hub::targets::exec_withheld` looks only at its
+/// remote commands).
 fn machines_for(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
     Ok(Fleet::read(ctx)?.may_take(ctx, thread)?.into_iter().cloned().collect())
 }
