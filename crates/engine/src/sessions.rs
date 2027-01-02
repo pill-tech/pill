@@ -555,9 +555,9 @@ struct Inner {
     /// Set when this engine will serve no port at all
     /// ([`SessionsEngine::set_no_ipc_port`]): that wait ends at once.
     ipc_none: std::sync::atomic::AtomicBool,
-    /// Where this engine publishes its IPC bearer (`{data_dir}/ipc-token`),
-    /// handed to the injected `zeron mcp` as a PATH, never the token itself.
-    ipc_token_file: Mutex<Option<std::path::PathBuf>>,
+    /// The data dir the served port's tokens are published in: where a chat's
+    /// own is, handed to its injected `zeron mcp` as a PATH, never the token.
+    ipc_data_dir: Mutex<Option<std::path::PathBuf>>,
     journal: Arc<RunJournal>,
     registry: Arc<HarnessRegistry>,
     /// Set-once (first wins), cleared on runtime retirement: sessions and
@@ -1734,7 +1734,7 @@ impl SessionsEngine {
                 regular_cap_override: Mutex::new(None),
                 crash_loop: Mutex::new(CrashLoopGuard::new(CrashLoopConfig::default())),
                 ipc_none: std::sync::atomic::AtomicBool::new(false),
-                ipc_token_file: Mutex::new(None),
+                ipc_data_dir: Mutex::new(None),
                 journal,
                 registry,
                 doc_host: Mutex::new(None),
@@ -1870,11 +1870,12 @@ impl SessionsEngine {
         }
     }
 
-    /// Record where the served port's bearer lives (`{data_dir}/ipc-token`).
-    /// The injected MCP server gets `ZERON_IPC_TOKEN_FILE` and reads the file
-    /// at dial time, so it follows token rotation across engine restarts.
-    pub fn set_ipc_token_file(&self, path: std::path::PathBuf) {
-        *lock(&self.inner.ipc_token_file) = Some(path);
+    /// Record the data dir the served port's tokens were published in
+    /// ([`zeron_rpc::ipc_auth::issue_tokens`]): each run's injected MCP server
+    /// gets its chat's own token from there. Without one it gets none, and
+    /// can't dial as its chat.
+    pub fn set_ipc_data_dir(&self, data_dir: std::path::PathBuf) {
+        *lock(&self.inner.ipc_data_dir) = Some(data_dir);
     }
 
     /// Wire the plugins service: local runs get its native MCP servers.
@@ -6209,14 +6210,16 @@ impl Inner {
     /// originating chat + device so the agent's side chats link back here.
     /// None when the engine serves no port or its executable is unknown.
     ///
-    /// The bearer is the agent-scoped one (`{data_dir}/ipc-token-agent`): it
-    /// reaches what the MCP tools need and nothing that decides, signs,
-    /// updates or hands out credentials ([`zeron_rpc::agent_allowed`]).
+    /// The bearer is the chat's own ([`zeron_rpc::ipc_auth::chat_token`]): it
+    /// proves which chat asks, and reaches what the MCP tools need and nothing
+    /// that decides, signs, updates or hands out credentials
+    /// ([`zeron_rpc::agent_allowed`]).
     ///
     /// The IPC bearer travels as a file PATH (`ZERON_IPC_TOKEN_FILE`), not as
     /// `ZERON_IPC_TOKEN`: some harnesses hand this env to their CLI on the
     /// command line (Claude's inline `--mcp-config`), where any local user can
-    /// read it with `ps`. The file is owner-only and always current.
+    /// read it with `ps`. The file is owner-only, and written again at the
+    /// chat's next run after an engine restart.
     ///
     /// `side_chats_only`: the run's provider launches without its own
     /// subagents, so all delegation goes through this server.
@@ -6253,14 +6256,17 @@ impl Inner {
                 "1".to_owned(),
             );
         }
-        if let Some(path) = lock(&self.ipc_token_file)
-            .as_ref()
-            .and_then(|path| path.to_str())
-        {
-            env.insert(
-                zeron_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
-                path.to_owned(),
-            );
+        if let Some(data_dir) = lock(&self.ipc_data_dir).as_deref() {
+            use zeron_rpc::ipc_auth::{TOKEN_FILE_ENV, chat_token_path, issue_chat_token};
+            // (Named even when it couldn't be written: the server then finds
+            // no token there and is refused, never falling back to another.)
+            let path = issue_chat_token(data_dir, chat_id).unwrap_or_else(|err| {
+                tracing::warn!(%chat_id, error = %err, "no IPC token for this run's Zeron tools: the engine will refuse them");
+                chat_token_path(data_dir, chat_id)
+            });
+            if let Some(path) = path.to_str() {
+                env.insert(TOKEN_FILE_ENV.to_owned(), path.to_owned());
+            }
         }
         Some(zeron_proto::McpServer {
             name: "zeron".into(),

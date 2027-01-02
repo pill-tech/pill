@@ -13,15 +13,28 @@
 //! value), then `{data_dir}/ipc-token`.
 //! In-process (in-memory) transports never see any of this.
 //!
-//! Two tokens, two authorities ([`crate::Caller`]): the full token
-//! (`ipc-token`) is the app's and the CLI's; the agent-scoped token
-//! (`ipc-token-agent`) is what the engine hands the `zeron mcp` servers it
-//! injects into agents' runs, and the server answers it only the methods
-//! [`crate::agent_allowed`] lists. A client given `$ZERON_IPC_TOKEN_FILE`
-//! uses that file alone: it never falls back to the full token.
+//! Three tokens, two authorities ([`crate::Caller`]):
+//!
+//! - the full token (`ipc-token`) is the app's and the CLI's;
+//! - a chat's token ([`chat_token`], published by [`issue_chat_token`] under
+//!   `ipc-chat-tokens/`) is what the engine hands the `zeron mcp` server it
+//!   injects into that chat's run. It names its chat under a MAC keyed by
+//!   the full token, so the server learns who asks from the credential
+//!   itself. An agent can neither make another chat's token nor pass for
+//!   another chat with its own;
+//! - the shared agent token (`ipc-token-agent`) is for a `zeron mcp` someone
+//!   configured by hand. It speaks for no chat.
+//!
+//! The server answers the last two only the methods [`crate::agent_allowed`]
+//! lists. [`CHAT_HEADER`] grants nothing: one that says anything but what the
+//! credential proves is refused. A client given `$ZERON_IPC_TOKEN_FILE` uses
+//! that file alone: it never falls back to another token.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
 
 /// File name of the token inside the engine's data dir.
 pub const TOKEN_FILE_NAME: &str = "ipc-token";
@@ -31,9 +44,20 @@ pub const TOKEN_ENV: &str = "ZERON_IPC_TOKEN";
 pub const TOKEN_FILE_ENV: &str = "ZERON_IPC_TOKEN_FILE";
 /// File name of the agent-scoped token inside the engine's data dir.
 pub const AGENT_TOKEN_FILE_NAME: &str = "ipc-token-agent";
-/// Handshake header naming the chat an agent's MCP server serves: claimed,
-/// for the record only ([`crate::Caller::Agent`]).
+/// Handshake header naming the chat an agent's MCP server serves. It proves
+/// nothing: the chat is the one the credential proves
+/// ([`crate::Caller::Agent`]), and a header naming another is refused.
 pub const CHAT_HEADER: &str = "x-zeron-chat";
+
+/// Folder of the chats' own tokens inside the engine's data dir.
+pub const CHAT_TOKENS_DIR_NAME: &str = "ipc-chat-tokens";
+
+/// What a chat's token starts with (no other token holds a dot).
+const CHAT_TOKEN_PREFIX: &str = "zchat1.";
+/// What the MAC is for: it can never be one the full token keys elsewhere.
+const CHAT_TOKEN_DOMAIN: &[u8] = b"zeron-agent-chat-v1\0";
+/// The longest chat id a token is made for.
+const MAX_CHAT_BYTES: usize = 128;
 
 /// `{data_dir}/ipc-token`.
 pub fn token_path(data_dir: &Path) -> PathBuf {
@@ -43,6 +67,13 @@ pub fn token_path(data_dir: &Path) -> PathBuf {
 /// `{data_dir}/ipc-token-agent`.
 pub fn agent_token_path(data_dir: &Path) -> PathBuf {
     data_dir.join(AGENT_TOKEN_FILE_NAME)
+}
+
+/// Where [`issue_chat_token`] publishes `chat`'s token: a name made from the
+/// id, which may hold anything.
+pub fn chat_token_path(data_dir: &Path, chat: &str) -> PathBuf {
+    let name = hex(&Sha256::digest(chat.as_bytes())[..16]);
+    data_dir.join(CHAT_TOKENS_DIR_NAME).join(name)
 }
 
 /// The tokens one engine start serves: the full one and the agent-scoped one.
@@ -63,12 +94,69 @@ impl IpcTokens {
 }
 
 /// Mint both tokens and publish them at `{data_dir}/ipc-token` and
-/// `{data_dir}/ipc-token-agent`.
+/// `{data_dir}/ipc-token-agent`. The chats' tokens of the last start go: they
+/// stopped working with the full token that keyed them.
 pub fn issue_tokens(data_dir: &Path) -> io::Result<IpcTokens> {
+    match std::fs::remove_dir_all(data_dir.join(CHAT_TOKENS_DIR_NAME)) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!(error = %err, "rpc: the last start's chat tokens stay on disk (they no longer work)");
+        }
+        _ => {}
+    }
     let agent = generate_token()?;
     write_token(&agent_token_path(data_dir), &agent)?;
     let full = issue_token(data_dir)?;
     Ok(IpcTokens { full, agent })
+}
+
+/// The token that speaks for `chat` alone: `zchat1.<chat, hex>.<HMAC-SHA256
+/// of it, keyed by the full token, hex>`. Whoever can make one holds the full
+/// token, and already outranks every agent. It works until the next start's
+/// full token.
+pub fn chat_token(full: &str, chat: &str) -> io::Result<String> {
+    if chat.is_empty() || chat.len() > MAX_CHAT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "a chat's IPC token needs an id of 1 to {MAX_CHAT_BYTES} bytes, not {}",
+                chat.len()
+            ),
+        ));
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(full.as_bytes()).map_err(io::Error::other)?;
+    mac.update(CHAT_TOKEN_DOMAIN);
+    mac.update(chat.as_bytes());
+    let proof = hex(&mac.finalize().into_bytes());
+    Ok(format!(
+        "{CHAT_TOKEN_PREFIX}{}.{proof}",
+        hex(chat.as_bytes())
+    ))
+}
+
+/// Publish `chat`'s token for the engine now serving `data_dir`, owner-only,
+/// and say where. Called as a run of the chat starts; a file that already
+/// holds it is left alone.
+pub fn issue_chat_token(data_dir: &Path, chat: &str) -> io::Result<PathBuf> {
+    let full = read_token(&token_path(data_dir))?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the engine has published no IPC token",
+        )
+    })?;
+    let token = chat_token(&full, chat)?;
+    let path = chat_token_path(data_dir, chat);
+    if read_token(&path).ok().flatten().as_deref() == Some(token.as_str()) {
+        return Ok(path);
+    }
+    let dir = data_dir.join(CHAT_TOKENS_DIR_NAME);
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    write_token(&path, &token)?;
+    Ok(path)
 }
 
 /// 32 bytes from the OS CSPRNG, lowercase hex (64 chars).
@@ -158,7 +246,7 @@ pub fn client_tokens(data_dir: Option<&Path>) -> Vec<String> {
     };
     if let Some(file) = std::env::var_os(TOKEN_FILE_ENV).filter(|f| !f.is_empty()) {
         // The file it was given is its authority (an agent's MCP server:
-        // the scoped token). Never reach past it for another token.
+        // its chat's token). Never reach past it for another token.
         push(read_logged(Path::new(&file)));
         return tokens;
     }
@@ -170,7 +258,8 @@ pub fn client_tokens(data_dir: Option<&Path>) -> Vec<String> {
 }
 
 /// The tokens an agent's MCP server tries: the `$ZERON_IPC_TOKEN_FILE` file
-/// when set, else `{data_dir}/ipc-token-agent`. Never the full token.
+/// when set (its chat's own token), else `{data_dir}/ipc-token-agent`. Never
+/// the full token.
 pub fn agent_client_tokens(data_dir: Option<&Path>) -> Vec<String> {
     let file = std::env::var_os(TOKEN_FILE_ENV)
         .filter(|f| !f.is_empty())
@@ -190,22 +279,46 @@ fn read_logged(path: &Path) -> Option<String> {
     })
 }
 
-/// Which of `tokens` an `Authorization` header carries: `Some(false)` the
-/// full one, `Some(true)` the agent-scoped one, `None` neither.
-pub(crate) fn bearer_scope(tokens: &IpcTokens, header: Option<&[u8]>) -> Option<bool> {
+/// What an `Authorization` header proves about its sender.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Bearer {
+    /// The full token: the app or the CLI.
+    Full,
+    /// The shared agent token: an agent, of no chat it can prove.
+    Agent,
+    /// A chat's own token: an agent of this chat.
+    Chat(String),
+}
+
+/// Which of this start's tokens an `Authorization` header carries; `None`:
+/// none of them.
+pub(crate) fn bearer(tokens: &IpcTokens, header: Option<&[u8]>) -> Option<Bearer> {
     // Both compared, always, in constant time.
     let full = bearer_matches(&tokens.full, header);
     let agent = bearer_matches(&tokens.agent, header);
     match (full, agent) {
-        (true, _) => Some(false),
-        (false, true) => Some(true),
-        _ => None,
+        (true, _) => Some(Bearer::Full),
+        (false, true) => Some(Bearer::Agent),
+        _ => chat_of(&tokens.full, strip_bearer(header?)?).map(Bearer::Chat),
     }
 }
 
+/// The chat whose token `presented` is. The token is made again from the chat
+/// it names and compared whole, in constant time: it has one spelling.
+fn chat_of(full: &str, presented: &[u8]) -> Option<String> {
+    let named = presented.strip_prefix(CHAT_TOKEN_PREFIX.as_bytes())?;
+    let named = &named[..named.iter().position(|byte| *byte == b'.')?];
+    if named.len() > MAX_CHAT_BYTES * 2 {
+        return None;
+    }
+    let chat = String::from_utf8(unhex(named)?).ok()?;
+    let expected = chat_token(full, &chat).ok()?;
+    constant_time_eq(presented, expected.as_bytes()).then_some(chat)
+}
+
 /// Does an `Authorization` header value carry exactly `expected` as its bearer?
-/// Constant-time over the token bytes (the length is not secret: every token
-/// is 64 hex chars).
+/// Constant-time over the token bytes (the length is not secret: these tokens
+/// are 64 hex chars).
 pub(crate) fn bearer_matches(expected: &str, header: Option<&[u8]>) -> bool {
     let Some(header) = header else {
         return false;
@@ -240,6 +353,21 @@ fn hex(bytes: &[u8]) -> String {
         out.push(DIGITS[usize::from(byte & 0x0f)] as char);
     }
     out
+}
+
+fn unhex(digits: &[u8]) -> Option<Vec<u8>> {
+    let (pairs, []) = digits.as_chunks::<2>() else {
+        return None;
+    };
+    let digit = |byte: u8| {
+        char::from(byte)
+            .to_digit(16)
+            .and_then(|value| u8::try_from(value).ok())
+    };
+    pairs
+        .iter()
+        .map(|&[high, low]| Some((digit(high)? << 4) | digit(low)?))
+        .collect()
 }
 
 #[cfg(test)]
@@ -306,6 +434,108 @@ mod tests {
         assert_eq!(read_token(&token_path(dir.path())).unwrap(), None);
         std::fs::write(token_path(dir.path()), "\n").unwrap();
         assert_eq!(read_token(&token_path(dir.path())).unwrap(), None);
+    }
+
+    /// A chat's token proves that chat, to the start whose full token made
+    /// it, and nothing else does.
+    #[test]
+    fn a_chat_token_proves_its_chat_alone() {
+        let tokens = IpcTokens::generate().unwrap();
+        let proves = |token: &str| bearer(&tokens, Some(format!("Bearer {token}").as_bytes()));
+        for chat in [
+            "parent",
+            "0b1c-4f",
+            "with.dots and \u{e9}",
+            &"x".repeat(128),
+        ] {
+            let token = chat_token(&tokens.full, chat).unwrap();
+            assert_eq!(proves(&token), Some(Bearer::Chat(chat.to_owned())));
+            assert!(!token.contains(&tokens.full) && !token.contains(&tokens.agent));
+        }
+        assert_eq!(proves(&tokens.full), Some(Bearer::Full));
+        assert_eq!(proves(&tokens.agent), Some(Bearer::Agent));
+
+        let mine = chat_token(&tokens.full, "parent").unwrap();
+        let (_, proof) = mine.rsplit_once('.').unwrap();
+        let named = |chat: &str| hex(chat.as_bytes());
+        for forged in [
+            // Another chat's name beside this one's proof.
+            format!("zchat1.{}.{proof}", named("helper")),
+            // What an agent can make with the tokens it may hold.
+            chat_token(&tokens.agent, "helper").unwrap(),
+            chat_token(&mine, "helper").unwrap(),
+            chat_token("", "helper").unwrap(),
+            // Another start's.
+            chat_token(&generate_token().unwrap(), "parent").unwrap(),
+            // Unproven, cut short, run on, respelled.
+            format!("zchat1.{}.", named("parent")),
+            format!("zchat1.{}", named("parent")),
+            format!("zchat1..{proof}"),
+            "zchat1.".to_owned(),
+            mine[..mine.len() - 1].to_owned(),
+            format!("{mine}0"),
+            mine.replace(&named("parent"), &named("parent").to_uppercase()),
+            mine.replace("zchat1", "zchat2"),
+            format!("zchat1.zz.{proof}"),
+            format!("zchat1.7.{proof}"),
+            format!("zchat1.ff.{proof}"),
+            format!("zchat1.{}.{proof}", "70".repeat(4096)),
+        ] {
+            assert_eq!(proves(&forged), None, "{forged}");
+        }
+
+        assert!(chat_token(&tokens.full, "").is_err());
+        assert!(chat_token(&tokens.full, &"x".repeat(129)).is_err());
+    }
+
+    /// A chat's token is published owner-only, for the engine now serving,
+    /// and goes with the next start.
+    #[test]
+    fn a_chat_token_is_published_for_this_start_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            issue_chat_token(dir.path(), "main").is_err(),
+            "no engine has served here"
+        );
+
+        let first = issue_tokens(dir.path()).unwrap();
+        // An id is never a path.
+        for chat in ["main", "../../ipc-token", "/etc/passwd"] {
+            let path = issue_chat_token(dir.path(), chat).unwrap();
+            assert_eq!(
+                path.parent(),
+                Some(dir.path().join(CHAT_TOKENS_DIR_NAME).as_path())
+            );
+            assert_eq!(
+                read_token(&path).unwrap(),
+                Some(chat_token(&first.full, chat).unwrap())
+            );
+        }
+        assert_eq!(
+            read_token(&token_path(dir.path())).unwrap(),
+            Some(first.full.clone())
+        );
+        let path = issue_chat_token(dir.path(), "main").unwrap();
+        assert_eq!(path, chat_token_path(dir.path(), "main"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+            // The chat's next run writes nothing.
+            let inode = std::fs::metadata(&path).unwrap().ino();
+            issue_chat_token(dir.path(), "main").unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+        }
+
+        let second = issue_tokens(dir.path()).unwrap();
+        assert!(!path.exists(), "the last start's went");
+        issue_chat_token(dir.path(), "main").unwrap();
+        assert_eq!(
+            read_token(&path).unwrap(),
+            Some(chat_token(&second.full, "main").unwrap())
+        );
     }
 
     #[test]

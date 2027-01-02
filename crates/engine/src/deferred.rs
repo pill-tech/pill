@@ -187,8 +187,8 @@ impl DeferredEngine {
         let workspace_scope = self.workspace_scope;
         let runtime_slot = self.runtime.clone();
         let assembled = self.assembled.clone();
-        // Agents' MCP servers get the scoped token, never the app's.
-        let ipc_token_file = zeron_rpc::ipc_auth::agent_token_path(&config.data_dir);
+        // Agents' MCP servers get their chat's own token, never the app's.
+        let ipc_data_dir = config.data_dir.clone();
         // The instance lock rides into the boot task and is consumed by
         // assembly — held through sign-in onboarding too, because this
         // process owns the data dir from the moment it decided to host it.
@@ -229,9 +229,9 @@ impl DeferredEngine {
                 Ok(runtime) => {
                     let service: Arc<dyn RpcService> = runtime.core().rpc_service();
                     if let Some(port) = served_ipc_port {
-                        // (Its bearer first: a run revived on boot waits
+                        // (Its tokens' folder first: a run revived on boot waits
                         // on the port, then reads both.)
-                        runtime.core().sessions.set_ipc_token_file(ipc_token_file);
+                        runtime.core().sessions.set_ipc_data_dir(ipc_data_dir);
                         runtime.core().sessions.set_ipc_port(port);
                     } else {
                         // None is coming: a revived run needn't wait for one.

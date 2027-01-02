@@ -2309,12 +2309,14 @@ impl EngineSocket {
         Self::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token-agent"), None).await
     }
 
-    /// Connect as the tool bridge of the thread the engine knows by `serves`.
+    /// Connect as the tool bridge of the thread the engine knows by `serves`,
+    /// with that thread's own key, which the engine's full one makes.
     pub async fn connect_for(node: &NodeProcess, serves: &str) -> EngineSocket {
-        Self::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token-agent"), Some(serves)).await
+        Self::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token"), Some(serves)).await
     }
 
-    /// Connect to an engine on `port` with the key in `key_file`.
+    /// Connect to an engine on `port` with the key in `key_file`, or the one
+    /// it makes for the thread `serves`.
     pub async fn connect_to(port: u16, key_file: &Path, serves: Option<&str>) -> EngineSocket {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -2322,7 +2324,11 @@ impl EngineSocket {
             let attempt = async {
                 let key = std::fs::read_to_string(key_file).map_err(|err| err.to_string())?;
                 let mut request = format!("ws://127.0.0.1:{port}/").into_client_request().map_err(|err| err.to_string())?;
-                let value = format!("Bearer {}", key.trim()).parse().map_err(|_| "the key is not a header value".to_owned())?;
+                let key = match serves {
+                    Some(serves) => zeron_rpc::ipc_auth::chat_token(key.trim(), serves).map_err(|err| err.to_string())?,
+                    None => key.trim().to_owned(),
+                };
+                let value = format!("Bearer {key}").parse().map_err(|_| "the key is not a header value".to_owned())?;
                 request.headers_mut().insert("Authorization", value);
                 if let Some(serves) = serves {
                     let value = serves.parse().map_err(|_| "the thread's id is not a header value".to_owned())?;

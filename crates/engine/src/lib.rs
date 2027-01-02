@@ -1683,12 +1683,12 @@ impl Engine {
         // The port it got, from here on: 0 asks the system for one.
         config.ipc_port = port;
         // Only a port this process actually serves goes to agents: the
-        // injected MCP server must dial back into THIS engine. (Its bearer
-        // first: a run revived on boot waits on the port, then reads both.)
+        // injected MCP server must dial back into THIS engine. (Its tokens'
+        // folder first: a run revived on boot waits on the port, then reads both.)
         runtime
             .core()
             .sessions
-            .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&config.data_dir));
+            .set_ipc_data_dir(config.data_dir.clone());
         runtime.core().sessions.set_ipc_port(config.ipc_port);
         update_trial::prove_and_commit(runtime.core(), &config);
         wake_update::start(runtime.core());
@@ -1812,9 +1812,9 @@ async fn shutdown_signal() -> std::io::Result<()> {
 ///
 /// Every call mints a fresh bearer at `{data_dir}/ipc-token` (0600) that each
 /// handshake must present ([`zeron_rpc::ipc_auth`]); viewports and the CLI
-/// read it at dial time. Agents' `zeron mcp` servers get the agent-scoped
-/// one (`{data_dir}/ipc-token-agent`), which reaches only their tools'
-/// methods ([`zeron_rpc::agent_allowed`]). The caller owns `data_dir` (it holds the
+/// read it at dial time. Agents' `zeron mcp` servers get their own chat's
+/// ([`zeron_rpc::ipc_auth::chat_token`]), which proves that chat and reaches
+/// only their tools' methods ([`zeron_rpc::agent_allowed`]). The caller owns `data_dir` (it holds the
 /// [`InstanceLock`]), so rotating the file before binding cannot strand
 /// another engine's clients — and a client that sees the port open always
 /// finds the new token already published.

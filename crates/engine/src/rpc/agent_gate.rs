@@ -48,10 +48,11 @@
 //!   drops that). A message that reaches the host only after an agent used its
 //!   id there goes under a new one.
 //!
-//! The calling chat is the one its MCP server names (`x-zeron-chat`): the
-//! engine sets that server's environment, so a sandboxed agent can't change
-//! it. A server with no chat (one someone configured by hand) is capped by
-//! nothing but still can't forge a header.
+//! The calling chat is the one its MCP server's IPC token proves
+//! ([`zeron_rpc::ipc_auth::chat_token`]), never one it only names: the
+//! transport refuses an `x-zeron-chat` that says another. A server with no
+//! chat (one someone configured by hand, on the shared agent token) is capped
+//! by nothing but still can't forge a header.
 
 use serde_json::{Value, json};
 use zeron_proto::{AccessMode, Chat, SandboxLevel, agent_messages, cap_access};

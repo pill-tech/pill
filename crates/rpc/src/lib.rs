@@ -1364,7 +1364,7 @@ mod tests {
             .into_client_request()
             .unwrap();
         for (name, value) in headers {
-            req.headers_mut().insert(
+            req.headers_mut().append(
                 tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())
                     .unwrap(),
                 value.parse().unwrap(),
@@ -1482,6 +1482,58 @@ mod tests {
             let asked = app.call(method, serde_json::json!({})).await.unwrap();
             assert_eq!(asked, serde_json::json!("Local"), "{method}");
         }
+    }
+
+    /// An agent is the chat its credential proves. Its header may repeat that
+    /// chat and name no other: a forged one is refused at the handshake, with
+    /// whichever agent's token it comes.
+    #[tokio::test]
+    async fn an_agent_is_the_chat_its_token_proves_whatever_its_header_says() {
+        let tokens = ipc_auth::IpcTokens::generate().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve_ws_listener_scoped(listener, Arc::new(WhoAsked), tokens.clone()));
+        let url = format!("ws://127.0.0.1:{port}");
+        let bearer = |token: &str| format!("Bearer {token}");
+        let dial = |auth: String, chats: Vec<&'static str>| async move {
+            let mut headers = vec![("authorization", auth.as_str())];
+            headers.extend(chats.iter().map(|chat| (ipc_auth::CHAT_HEADER, *chat)));
+            handshake_status(port, &headers).await
+        };
+        let parents = ipc_auth::chat_token(&tokens.full, "parent").unwrap();
+
+        // Its own chat, said or not.
+        assert_eq!(dial(bearer(&parents), vec![]).await, None);
+        assert_eq!(dial(bearer(&parents), vec!["parent"]).await, None);
+        // A helper, another parent, or anything else it isn't.
+        for forged in [vec!["helper"], vec!["other-parent"], vec![""], vec!["PARENT"], vec!["parent", "helper"], vec!["helper", "parent"]] {
+            assert_eq!(dial(bearer(&parents), forged.clone()).await, Some(403), "{forged:?}");
+        }
+        // The shared token speaks for no chat, so it may name none.
+        assert_eq!(dial(bearer(&tokens.agent), vec![]).await, None);
+        assert_eq!(dial(bearer(&tokens.agent), vec!["helper"]).await, Some(403));
+        // A token of another start, or one an agent made itself.
+        for key in [&ipc_auth::generate_token().unwrap(), &tokens.agent, &parents] {
+            let made = ipc_auth::chat_token(key, "helper").unwrap();
+            assert_eq!(dial(bearer(&made), vec!["helper"]).await, Some(401));
+        }
+
+        // Who the service is told is asking.
+        let asked = |token: String| {
+            let url = url.clone();
+            async move {
+                let client = connect_ws(&url, Some(&token)).await.unwrap();
+                client.call(methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap()
+            }
+        };
+        assert_eq!(asked(parents.clone()).await, serde_json::json!(r#"Agent { chat: Some("parent") }"#));
+        assert_eq!(asked(tokens.agent.clone()).await, serde_json::json!("Agent { chat: None }"));
+        assert_eq!(asked(tokens.full.clone()).await, serde_json::json!("Local"));
+        // A chat's token reaches no more than the shared one.
+        let client = connect_ws(&url, Some(&parents)).await.unwrap();
+        assert!(client.call(methods::DECIDE_PLUGIN, serde_json::json!({})).await.is_err());
+        // The app outranks every agent: it stays itself, whatever it names.
+        assert_eq!(dial(bearer(&tokens.full), vec!["helper"]).await, None);
     }
 
     /// Your other devices review, allow and install plugins here (the

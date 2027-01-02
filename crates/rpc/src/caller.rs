@@ -6,9 +6,11 @@
 //!   (`{data_dir}/ipc-token`), or an in-process client. The default when
 //!   nothing set one.
 //! - [`Caller::Agent`]: a `zeron mcp` server the engine injected into an
-//!   agent's run, holding the agent-scoped token
-//!   (`{data_dir}/ipc-token-agent`). It reaches only what the MCP tools need
-//!   ([`crate::agent_allowed`]); nothing that grants power.
+//!   agent's run, holding that chat's own token
+//!   ([`crate::ipc_auth::chat_token`]), or one someone configured by hand,
+//!   holding the shared agent token (`{data_dir}/ipc-token-agent`). It
+//!   reaches only what the MCP tools need ([`crate::agent_allowed`]); nothing
+//!   that grants power.
 //! - [`Caller::Peer`]: another device, through the device-room relay
 //!   ([`crate::peer_refused`] keeps decisions and credentials local).
 //!
@@ -24,8 +26,9 @@ use std::future::Future;
 pub enum Caller {
     /// Full-token local IPC (the app, the CLI) or an in-process client.
     Local,
-    /// Local IPC with the agent-scoped token. `chat` is the chat the MCP
-    /// server says it serves (`x-zeron-chat`): claimed, for the record only.
+    /// Local IPC with an agent's token. `chat` is the chat its credential
+    /// proves it serves, never one it only names: fit to decide by. `None`
+    /// for the shared agent token, which speaks for no chat.
     Agent { chat: Option<String> },
     /// Another device through the device-room relay. The relay doesn't say
     /// which device yet, so `device` is `None` until it does.

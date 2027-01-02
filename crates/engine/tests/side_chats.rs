@@ -158,8 +158,9 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
     client.call(methods::FORK_SIDE_CHAT, params).await.unwrap();
     assert_eq!(target.doc().read_entries().unwrap().len(), 3);
     core.sessions.set_ipc_port(27699);
-    core.sessions
-        .set_ipc_token_file(std::path::PathBuf::from("/data/ipc-token"));
+    let served = tempfile::tempdir().unwrap();
+    let tokens = zeron_rpc::ipc_auth::issue_tokens(served.path()).unwrap();
+    core.sessions.set_ipc_data_dir(served.path().to_path_buf());
     core.sessions
         .dispatch(
             "side",
@@ -210,7 +211,18 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
     assert_eq!(mcp.env["ZERON_DEVICE_ID"], core.device_id);
     // The IPC bearer rides as a path to the owner-only file, never inline:
     // harness CLIs may receive this env on their (world-readable) argv.
-    assert_eq!(mcp.env["ZERON_IPC_TOKEN_FILE"], "/data/ipc-token");
+    // The token there speaks for this chat alone.
+    let file = std::path::PathBuf::from(&mcp.env["ZERON_IPC_TOKEN_FILE"]);
+    assert_eq!(
+        file,
+        zeron_rpc::ipc_auth::chat_token_path(served.path(), "side")
+    );
+    let token = zeron_rpc::ipc_auth::read_token(&file).unwrap().unwrap();
+    assert_eq!(
+        token,
+        zeron_rpc::ipc_auth::chat_token(&tokens.full, "side").unwrap()
+    );
+    assert!(!mcp.env.values().any(|value| value.contains(&token)));
     assert!(!mcp.env.contains_key("ZERON_IPC_TOKEN"));
     assert!(request.prompt.contains("PINEAPPLE"));
     assert!(!request.prompt.contains("unfinished turn"));

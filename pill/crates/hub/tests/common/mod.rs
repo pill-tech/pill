@@ -1700,9 +1700,28 @@ impl EngineSocket {
         Self::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token-agent"), None).await
     }
 
-    /// Connects as the tool bridge of the thread the engine knows by `serves`.
+    /// Connects as the tool bridge of the thread the engine knows by `serves`,
+    /// with that thread's own key.
     pub async fn connect_for(node: &NodeProcess, serves: &str) -> EngineSocket {
-        Self::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token-agent"), Some(serves)).await
+        Self::connect_to(node.engine_port, &node.data.join("engine").join("ipc-token"), Some(serves)).await
+    }
+
+    /// The engine's answer to a dial with the key of the thread `holds` (none:
+    /// the one all agents share) that names the thread `names`: the status it
+    /// is refused with, or `None` where it is let in.
+    pub async fn dial_as(node: &NodeProcess, holds: Option<&str>, names: &str) -> Option<u16> {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+        let file = if holds.is_some() { "ipc-token" } else { "ipc-token-agent" };
+        let key = std::fs::read_to_string(node.data.join("engine").join(file)).expect("the engine's key");
+        let key = holds.map_or_else(|| key.trim().to_owned(), |holds| key_of_thread(key.trim(), holds));
+        let mut request = format!("ws://127.0.0.1:{}/", node.engine_port).into_client_request().expect("the engine's address");
+        request.headers_mut().insert("Authorization", format!("Bearer {key}").parse().expect("a header value"));
+        request.headers_mut().insert("x-zeron-chat", names.parse().expect("a header value"));
+        match tokio_tungstenite::connect_async(request).await {
+            Ok(_) => None,
+            Err(Error::Http(answer)) => Some(answer.status().as_u16()),
+            Err(err) => panic!("the engine's socket: {err}"),
+        }
     }
 
     async fn connect_to(port: u16, key_file: &Path, serves: Option<&str>) -> EngineSocket {
@@ -1712,7 +1731,8 @@ impl EngineSocket {
             let attempt = async {
                 let key = std::fs::read_to_string(key_file).map_err(|err| err.to_string())?;
                 let mut request = format!("ws://127.0.0.1:{port}/").into_client_request().map_err(|err| err.to_string())?;
-                let value = format!("Bearer {}", key.trim()).parse().map_err(|_| "the key is not a header value".to_owned())?;
+                let key = serves.map_or_else(|| key.trim().to_owned(), |serves| key_of_thread(key.trim(), serves));
+                let value = format!("Bearer {key}").parse().map_err(|_| "the key is not a header value".to_owned())?;
                 request.headers_mut().insert("Authorization", value);
                 if let Some(serves) = serves {
                     let value = serves.parse().map_err(|_| "the thread's id is not a header value".to_owned())?;
@@ -1769,6 +1789,15 @@ impl EngineSocket {
     }
 }
 
+/// The engine's key for the thread `chat` alone, as its `ipc_auth::chat_token`
+/// makes it from the engine's full one.
+fn key_of_thread(full: &str, chat: &str) -> String {
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, full.as_bytes());
+    let proof = ring::hmac::sign(&key, format!("zeron-agent-chat-v1\0{chat}").as_bytes());
+    format!("zchat1.{}.{}", hex(chat.as_bytes()), hex(proof.as_ref()))
+}
+
 /// An id in the engine's own shape, made from what it is for.
 pub fn uuid_like(a: &str, b: &str) -> String {
     use std::hash::{Hash, Hasher};
@@ -1801,6 +1830,11 @@ impl Asker {
         let folder = dir.join("helper-folder");
         std::fs::create_dir_all(&folder).expect("a folder for helpers");
         Asker { bridge, parent, device, folder }
+    }
+
+    /// The engine's id of the thread served.
+    pub fn serves(&self) -> &str {
+        &self.parent
     }
 
     fn run(&self, chat: &str, prompt: &str) -> Value {

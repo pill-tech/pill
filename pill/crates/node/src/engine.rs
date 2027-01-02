@@ -671,14 +671,14 @@ impl Engine {
         });
         let (socket, port) = listen(options.port, &options.data_dir, door).await?;
         // No run starts the engine's own server (the run hook drops it), but
-        // these stay set: the engine adds that server to a run's request only
-        // with a port (and its own executable) to give it, and the server's
-        // `ZERON_WAITS_ON_BACKGROUND` marker on that request is how the hook
-        // learns the run's agent is woken as background work ends
-        // ([`Waking`]). Without them no Claude Code or Muse thread would be
-        // offered `wait_on_background`.
-        core.sessions
-            .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&options.data_dir));
+        // the port stays set: the engine adds that server to a run's request
+        // only with a port (and its own executable) to give it, and the
+        // server's `ZERON_WAITS_ON_BACKGROUND` marker on that request is how
+        // the hook learns the run's agent is woken as background work ends
+        // ([`Waking`]). Without it no Claude Code or Muse thread would be
+        // offered `wait_on_background`. The engine is not told its data
+        // folder (`set_ipc_data_dir`): a server that never starts needs no
+        // key, so no thread's own is ever left on disk for another to read.
         core.sessions.set_ipc_port(port);
 
         #[cfg(debug_assertions)]
@@ -4665,6 +4665,120 @@ print('accepted', flush=True)";
         for caller in [agent(&gone.chat), Caller::Local, Caller::Peer { device: None }] {
             assert_eq!(sent(caller.clone(), &gone.chat, plain("q-gone")).await, (None, vec![plain("q-gone")], Vec::new()), "{caller:?}");
         }
+        node.engine.shutdown().await;
+    }
+
+    /// The door behind the engine's own socket, on a real node. A thread that
+    /// moved leaves a full-access process here, which holds the key its run was
+    /// given and the one all agents share. With neither can it pass for its
+    /// helper, whose own thread nobody is asked about, or for another parent,
+    /// of whom the hub says yes: a dial that names one is refused before any
+    /// call. As itself it is asked about as itself. What each thread does in
+    /// its own, and what the person does, goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_displaced_parent_passes_for_no_other_thread_over_the_socket() {
+        use crate::node::test_node::{Place, chat_in_engine};
+        use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+        use zeron_rpc::ipc_auth::{CHAT_HEADER, IpcTokens, chat_token};
+        /// Says yes of every thread but the one that moved.
+        struct Hub {
+            moved: String,
+            asked: std::sync::Mutex<Vec<(String, String)>>,
+        }
+        #[async_trait::async_trait]
+        impl StartGate for Hub {
+            async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted> {
+                self.asked.lock().unwrap().push((ask.asking.clone(), ask.chat));
+                if ask.asking == self.moved { Err(NotStarted { reason: "it moved".into(), leave_nothing: false }) } else { Ok(()) }
+            }
+        }
+        let place = Place::new("door-forged");
+        let node = place.node().await;
+        let moved = place.thread(node.store(), "moved", None);
+        let helper = place.thread(node.store(), "helper", Some(&moved));
+        let other = place.thread(node.store(), "other", None);
+        for chat in [&moved.chat, &helper.chat, &other.chat] {
+            chat_in_engine(&node, chat, &place.work()).await;
+        }
+        let core = node.engine.runtime.core();
+        for chat in [&helper.chat, &other.chat] {
+            let question = json!({ "id": "q", "header": "Pick", "question": "Which one?", "options": [], "multiSelect": false });
+            let entry = json!({
+                "id": "asked-q-gone", "role": "assistant", "createdAt": 1, "deviceId": core.device_id, "status": "complete",
+                "parts": [{ "kind": "input", "id": "q-gone", "requestId": "q-gone", "questions": [question], "resolved": false }],
+            });
+            core.doc_host.open_local(chat).unwrap().doc().push_message(&serde_json::from_value(entry).unwrap()).unwrap();
+        }
+        let took = Arc::new(Took::default());
+        let hub = Arc::new(Hub { moved: moved.chat.clone(), asked: std::sync::Mutex::default() });
+        let door = Door { inner: took.clone(), workspace: core.workspace.clone(), sessions: core.sessions.clone(), docs: core.doc_host.clone(), gate: hub.clone() };
+        let tokens = IpcTokens::generate().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let served = tokio::spawn(zeron_rpc::serve_ws_listener_scoped(listener, Arc::new(door), tokens.clone()));
+        let key_of = |chat: &str| chat_token(&tokens.full, chat).unwrap();
+        let reached = || std::mem::take(&mut *took.0.lock().unwrap()).len();
+        let asked = || std::mem::take(&mut *hub.asked.lock().unwrap());
+
+        // What it could forge: each key it holds beside another's name, and
+        // keys it makes itself from those.
+        let own = key_of(&moved.chat);
+        let dial = async |key: &str, named: &str| {
+            let mut request = url.as_str().into_client_request().unwrap();
+            request.headers_mut().insert("authorization", format!("Bearer {key}").parse().unwrap());
+            request.headers_mut().insert(CHAT_HEADER, named.parse().unwrap());
+            match tokio_tungstenite::connect_async(request).await {
+                Ok(_) => None,
+                Err(Error::Http(answer)) => Some(answer.status().as_u16()),
+                Err(err) => panic!("{err}"),
+            }
+        };
+        for named in [&helper.chat, &other.chat] {
+            for key in [&own, &tokens.agent] {
+                assert_eq!(dial(key, named).await, Some(403), "it passed for {named}");
+                assert_eq!(dial(&chat_token(key, named).unwrap(), named).await, Some(401), "it made a key of {named}");
+            }
+        }
+        assert_eq!((reached(), asked()), (0, Vec::new()), "a forged dial got as far as a call");
+
+        let commands = [
+            json!({ "kind": "interrupt" }),
+            json!({ "kind": "respondInput", "requestId": "q-gone", "answers": [{ "questionId": "q", "labels": ["Yes"] }] }),
+            json!({ "kind": "steer", "prompt": "go on" }),
+        ];
+        // What came back of each command sent to `chat` with `key`.
+        let sent = async |key: &str, chat: &str| {
+            let client = zeron_rpc::connect_ws(&url, Some(key)).await.unwrap();
+            let mut came = Vec::new();
+            for command in &commands {
+                came.push(client.call(methods::QUEUE_COMMAND, json!({ "chatId": chat, "command": command })).await.map_err(|err| err.to_string()));
+            }
+            came
+        };
+        let all = commands.len();
+        // As itself, each is asked about as its own, and the hub's no holds.
+        for target in [&helper.chat, &other.chat] {
+            for came in sent(&own, target).await {
+                assert!(came.as_ref().is_err_and(|why| why.contains("it moved")), "{came:?}");
+            }
+            assert_eq!((reached(), asked()), (0, vec![(moved.chat.clone(), target.clone()); all]));
+        }
+        // With the shared key it is no thread at all: refused, unasked.
+        for came in sent(&tokens.agent, &helper.chat).await {
+            assert!(came.as_ref().is_err_and(|why| why.contains(crate::helpers::ASKER_UNKNOWN)), "{came:?}");
+        }
+        assert_eq!((reached(), asked()), (0, Vec::new()));
+
+        // A thread that runs here, in the helper: asked about, and let on.
+        assert!(sent(&key_of(&other.chat), &helper.chat).await.iter().all(Result::is_ok));
+        assert_eq!((reached(), asked()), (all, vec![(other.chat.clone(), helper.chat.clone()); all]));
+        // Each in its own thread, and the person's side: nobody is asked.
+        for (key, chat) in [(own, &moved.chat), (key_of(&helper.chat), &helper.chat), (tokens.full.clone(), &helper.chat)] {
+            let came = sent(&key, chat).await;
+            assert!(came.iter().all(Result::is_ok), "{came:?}");
+            assert_eq!((reached(), asked()), (all, Vec::new()));
+        }
+        served.abort();
         node.engine.shutdown().await;
     }
 

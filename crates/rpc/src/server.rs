@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 };
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
-use crate::ipc_auth::IpcTokens;
+use crate::ipc_auth::{Bearer, IpcTokens};
 use crate::{ClientFrame, RpcError, RpcReply, RpcService, ServerFrame};
 
 /// The terminal a call must take effect in order for: its input and size.
@@ -209,10 +209,10 @@ pub async fn serve_ws_listener(listener: TcpListener, service: Arc<dyn RpcServic
     serve_ws_listener_scoped(listener, service, tokens).await
 }
 
-/// [`serve_ws_listener`] answering two tokens: the full one, and the
-/// agent-scoped one, whose connections reach only
-/// [`crate::agent_allowed`] methods and are served as
-/// [`crate::Caller::Agent`].
+/// [`serve_ws_listener`] answering agents too: the shared agent token and
+/// every chat's own ([`crate::ipc_auth::chat_token`]). Their connections reach
+/// only [`crate::agent_allowed`] methods and are served as
+/// [`crate::Caller::Agent`], of the chat the credential proves.
 pub async fn serve_ws_listener_scoped(listener: TcpListener, service: Arc<dyn RpcService>, tokens: IpcTokens) {
     let tokens = Arc::new(tokens);
     loop {
@@ -252,7 +252,7 @@ impl RpcService for AgentGuard {
 }
 
 async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens: Arc<IpcTokens>) {
-    // Two independent gates, both required:
+    // Three independent gates, all required:
     //
     // 1. Origin. Native viewports dial this socket without an `Origin`
     //    header. A browser always attaches `Origin` to a WebSocket handshake
@@ -263,11 +263,15 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
     // 2. Bearer. Any local process can still dial without `Origin`; only one
     //    that can read the owner-only `{data_dir}/ipc-token` knows the token.
     //    Compared in constant time; the presented value is never logged.
+    // 3. Chat. An agent speaks for the chat its credential proves and no
+    //    other. What it says in `x-zeron-chat` is never believed: anything but
+    //    that same chat is a forgery (or a mix-up), and is refused outright
+    //    rather than served under either name.
     //
     // The large `Err` (ErrorResponse) is the shape tungstenite's Callback
     // trait requires; it can't be boxed away here.
-    // Set by the handshake when the agent-scoped token was presented: the
-    // chat it says it serves.
+    // Set by the handshake when an agent's token was presented: the chat it
+    // proves, if it is a chat's.
     let scope: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
     #[allow(clippy::result_large_err)]
     let authorize = |req: &HandshakeRequest, resp: HandshakeResponse| {
@@ -284,7 +288,7 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
             .headers()
             .get(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION)
             .map(|value| value.as_bytes());
-        let Some(agent) = crate::ipc_auth::bearer_scope(&tokens, presented) else {
+        let Some(bearer) = crate::ipc_auth::bearer(&tokens, presented) else {
             tracing::warn!(
                 presented = presented.is_some(),
                 "rpc: rejecting IPC handshake without the engine's bearer token"
@@ -295,12 +299,24 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
             *err.status_mut() = StatusCode::UNAUTHORIZED;
             return Err(err);
         };
-        if agent {
-            let chat = req
-                .headers()
-                .get(crate::ipc_auth::CHAT_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(|chat| chat.chars().take(128).collect::<String>());
+        let chat = match bearer {
+            Bearer::Full => None,
+            Bearer::Agent => Some(None),
+            Bearer::Chat(chat) => Some(Some(chat)),
+        };
+        if let Some(chat) = chat {
+            let proven = chat.as_deref().map(str::as_bytes);
+            let mut claims = req.headers().get_all(crate::ipc_auth::CHAT_HEADER).iter();
+            if let Some(claimed) = claims.find(|claimed| Some(claimed.as_bytes()) != proven) {
+                tracing::warn!(
+                    claimed = %String::from_utf8_lossy(claimed.as_bytes()).chars().take(128).collect::<String>(),
+                    proven = ?chat,
+                    "rpc: rejecting an agent's handshake naming a chat its token doesn't prove"
+                );
+                let mut err = ErrorResponse::new(Some("this IPC token doesn't speak for that chat".to_string()));
+                *err.status_mut() = StatusCode::FORBIDDEN;
+                return Err(err);
+            }
             *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chat);
         }
         Ok(resp)

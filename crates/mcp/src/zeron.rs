@@ -155,7 +155,8 @@ pub enum TurnOutcome {
 pub struct Zeron {
     /// Engine IPC port; `None` = wrapped client only (no redial).
     port: Option<u16>,
-    /// Data dir whose `ipc-token` authenticates each (re)dial.
+    /// Data dir whose `ipc-token-agent` authenticates each (re)dial when the
+    /// engine injected no token file.
     data_dir: Option<std::path::PathBuf>,
     origin: Origin,
     rpc: Mutex<Option<Arc<RpcClient>>>,
@@ -164,7 +165,7 @@ pub struct Zeron {
 impl Zeron {
     /// Lazy dialer: nothing connects until the first tool call, so `zeron
     /// mcp` starts (and answers `initialize`) even before the engine is up.
-    /// Every (re)dial re-reads the engine's agent-scoped IPC token
+    /// Every (re)dial re-reads this server's agent IPC token
     /// ([`connect_ipc_as_agent`]).
     pub fn new(port: u16, data_dir: Option<std::path::PathBuf>, origin: Origin) -> Self {
         Self {

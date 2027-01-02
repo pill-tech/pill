@@ -1273,6 +1273,15 @@ fn a_machine_its_thread_left_neither_answers_nor_stops_a_helper() {
     waits_on(&mut w, &mut asker);
     refused(rt.block_on(asker.stop(chat, SOON)), "was not stopped");
     waits_on(&mut w, &mut asker);
+    // Nor by another name: neither its own key nor the one all agents share
+    // passes for the helper, or for the thread that still runs here.
+    for named in [chat, stays.serves()] {
+        for holds in [Some(asker.serves()), None] {
+            assert_eq!(rt.block_on(EngineSocket::dial_as(&w.node, holds, named)), Some(403), "{holds:?} passed for {named}");
+        }
+    }
+    assert_eq!(rt.block_on(EngineSocket::dial_as(&w.node, Some(asker.serves()), asker.serves())), None, "its own name is its own");
+    waits_on(&mut w, &mut asker);
 
     // The person's answer is taken, and is the one the helper goes on with.
     let fold = "Event-driven fold with coalesced commits";
