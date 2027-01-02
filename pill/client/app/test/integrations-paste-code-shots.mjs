@@ -1,6 +1,6 @@
 // Pictures of a sign-in finished with a pasted code (Google Cloud, Firebase) for the UI quality gate's Layer 2
 // (engineering/ui-quality-gate), at desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a
-// finger), in Ink (dark) and Paper (light), on the real app against the branch's own hub and stand-in node:
+// finger), and narrow (360x780, a finger: the session wraps), in Ink (dark) and Paper (light), on the real app against the branch's own hub and stand-in node:
 //
 //   gcp-1-ready      as it opens: its level, the machine it runs on, "Continue in browser"
 //   gcp-3-code       the page open, the field for its code
@@ -15,7 +15,7 @@
 //
 // The machine's calls are answered in the page (integrations-paste-code-stand-in.mjs): nothing reaches Google.
 //
-//   CHROME=… node test/integrations-paste-code-shots.mjs [folder]   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper
+//   CHROME=… node test/integrations-paste-code-shots.mjs [folder]   SHOTS_VIEWS=desktop,tablet,phone,narrow  SHOTS_MODES=ink,paper
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -78,7 +78,12 @@ async function shot(app, name, tag, must, way = "") {
     if (Math.abs(r(b).left - r(f).left) > 1) out.push('Open the page again ' + (r(b).left - r(f).left) + "px off the field's edge");
     if (c && Math.abs(r(c).right - r(f).right) > 1) out.push('Session ID ' + (r(c).right - r(f).right) + "px off the field's end");
     if (c && Math.abs(drawn(b) - drawn(c)) > 0.5) out.push('the row is drawn ' + drawn(b) + ' and ' + drawn(c) + ' high');
-    if (c && Math.abs(r(b).top - r(c).top) > 1) out.push('the row wraps');
+    if (c && innerWidth < 390) {
+      const k = c.querySelector('.u-ib');
+      if (r(c).top < r(b).bottom) out.push('the row does not wrap');
+      if (Math.abs(r(c).left - r(f).left) > 1) out.push('Session ID ' + (r(c).left - r(f).left) + "px off the field's edge");
+      if (Math.abs(r(k).right - r(c).right) > 1) out.push('its copy ' + (r(k).right - r(c).right) + "px off the pill's end");
+    } else if (c && Math.abs(r(b).top - r(c).top) > 1) out.push('the row wraps');
     return out; })()`);
   faults.push(...row);
   if (/Connected as (Firebase|Google Cloud)/.test(await app.run(text))) faults.push("connected as the product");
@@ -134,7 +139,7 @@ async function walk(app, tag, mode) {
   await shot(app, "gitlab-1-ways", tag, ["New GitLab profile", "Access token"], "Browser sign-in");
 }
 
-const VIEWS = [["desktop", 1440, 900, false], ["tablet", 834, 1194, true], ["phone", 390, 844, true]].filter(([v]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(v));
+const VIEWS = [["desktop", 1440, 900, false], ["tablet", 834, 1194, true], ["phone", 390, 844, true], ["narrow", 360, 780, true]].filter(([v]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(v));
 const MODES = ["ink", "paper"].filter((m) => !process.env.SHOTS_MODES || process.env.SHOTS_MODES.split(",").includes(m));
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, plugins: true });

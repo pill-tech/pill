@@ -430,13 +430,16 @@ async function integration(app, tag, mode, offered, finger) {
   }
   await shot(app, "int-idle", tag, { buttons: ["Connect PagerDuty"], says: ["then click Connect PagerDuty"] }, ["Continue to PagerDuty"]);
   const GONE = ["Auto-capture", "Paste URL", "Finishes automatically", "Paste address", "Waiting for approval", "New PagerDuty profile"];
+  /** The site it is approved on, at the end of the wait's line (oauth-capture-device.mjs's `authorize_url`). */
+  const SITE = "auth.example.com";
   const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on.", "It's fine if that page doesn't load.", "Paste it here."];
   const turned = "!!document.querySelector('.u-sheet .um-int-steps input[placeholder^=\"Starts with\"]')";
   await go();
-  await shot(app, "int-listening", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Open the page again", "Stop waiting"], without: ["Finish", "Not working?"] }, [...GONE, COPY]);
+  await shot(app, "int-listening", tag, { chip: "", paste: false, says: ["Waiting for sign-in", SITE], buttons: ["Open the page again", "Stop waiting"], without: ["Finish", "Not working?"] }, [...GONE, COPY]);
   check(`int-${tag}`, "nothing listened for has to be pressed", await app.run("!document.querySelector('.u-sheet .u-sheet-f .u-btn.pri') && document.querySelectorAll('.u-sheet .oac [role=status], .u-sheet .oac[role=status]').length === 1"), null);
   await late(app, "int", tag);
-  await shot(app, "int-late", tag, { chip: "", paste: false, says: ["Connect PagerDuty", "Waiting for sign-in"], buttons: ["Not working?", "Open the page again", "Stop waiting"], without: ["Finish"] }, [...GONE, COPY]);
+  // "Not working?" comes where the site stood.
+  await shot(app, "int-late", tag, { chip: "", paste: false, says: ["Connect PagerDuty", "Waiting for sign-in"], buttons: ["Not working?", "Open the page again", "Stop waiting"], without: ["Finish"] }, [...GONE, COPY, SITE]);
   await press(app, "/^Not working\\?$/");
   await shot(app, "int-help", tag, { paste: true, says: HELP, buttons: ["Open the page again", "Keep waiting", "Finish"], without: ["Stop waiting", "Not working?"] }, [...GONE, "Connect PagerDuty", "Waiting for sign-in"]);
   const focus = await app.run(FOCUS);

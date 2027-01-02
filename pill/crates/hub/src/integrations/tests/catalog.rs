@@ -146,6 +146,11 @@ fn the_catalog_read_gives_each_way_in_whole_and_each_secrets_key() {
     assert_eq!(browser["runtime"]["local_host_only"], json!(catalog.get("your-browser").unwrap().machine_local()));
     let notion = catalog_entry(catalog.get("notion").unwrap());
     assert!(notion["official_remote_mcp"].as_str().is_some_and(|url| url.starts_with("https://")), "{notion}");
+    let several = catalog.get("google-workspace").unwrap();
+    assert!(several.manifest.runtime.remote_mcp_servers.len() > 1, "the premise: one sign-in, several servers");
+    let google = catalog_entry(several);
+    assert!(google["official_remote_mcp"].is_null(), "no one server's address is the service's: {}", google["official_remote_mcp"]);
+    assert_eq!((google["tier"].as_str(), google["runtime"]["mode"].as_str()), (Some("official_remote_mcp"), Some("remote_mcp")), "still said to be hosted");
     let keys: Vec<&str> = aws.as_object().unwrap().keys().map(String::as_str).collect();
     for key in ["id", "manifest_id", "name", "display_name", "summary_line", "category", "subcategory", "aliases", "tags", "about", "instead", "auth", "install", "runtime", "profiles", "triggers", "quick_examples", "official_remote_mcp", "agent_managed_node", "is_builtin", "program", "tier", "license", "upstream_repo", "icon", "setup_url", "setup_label", "setup_note", "setup_steps"] {
         assert!(keys.contains(&key), "{key}");

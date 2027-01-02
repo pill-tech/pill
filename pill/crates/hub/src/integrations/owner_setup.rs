@@ -96,7 +96,10 @@ pub fn catalog_entry(entry: &Entry) -> Value {
         "profiles": profiles,
         "triggers": at("triggers"),
         "quick_examples": hints.get("quick_examples").cloned().unwrap_or_else(|| json!([])),
-        "official_remote_mcp": runtime.get("remote_mcp_url").or_else(|| runtime.pointer("/remote_mcp_servers/0/url")).cloned().unwrap_or(Value::Null),
+        // The one address it is at. A service of several servers
+        // (`remote_mcp_servers`) is at none of them alone, so none is said:
+        // `tier` and `runtime.mode` say that it is hosted.
+        "official_remote_mcp": runtime.get("remote_mcp_url").cloned().unwrap_or(Value::Null),
         "retention": at("retention"),
         "agent_managed_node": hints.get("agent_managed_node").cloned().unwrap_or(Value::Null),
         "is_builtin": raw.get("built_in").and_then(Value::as_bool).unwrap_or(false),

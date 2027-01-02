@@ -65,6 +65,18 @@
   opacity: 1;
   transition: opacity 180ms var(--u-ease);
 }
+/* A sheet's: the site it is approved on, and "Not working?" where that stood. */
+.oac-end {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+  margin-inline-start: auto;
+  min-width: 0;
+  text-align: end;
+}
+.oac-end > * {
+  grid-area: 1 / 1;
+}
 .oac-only {
   margin: 0;
   color: var(--u-text);
@@ -157,8 +169,8 @@ html[data-u-at="phone"] .oac-help .um-int-steps .u-btn {
 :is(.phn, .phw) .oac-go > :is(.btn.acx-go, .oac-line) {
   flex: 1 1 100%;
 }
-/* At the row's far end, under a thumb: a sheet's, and an account's on a phone. */
-:is(.oac-wait, :is(.phn, .phw) .oac-line) > .oac-late {
+/* At the row's far end, under a thumb: an account's on a phone, as a sheet's is (`.oac-end`). */
+:is(.phn, .phw) .oac-line > .oac-late {
   margin-inline-start: auto;
 }
 @media (max-width: 699px) {

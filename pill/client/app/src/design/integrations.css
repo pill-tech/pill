@@ -757,6 +757,15 @@ html[data-u-at="phone"] .um-int-session > .u-ib {
   margin-block: -4px;
   padding: 8px;
 }
+/* A phone too narrow for the two on one line: the session takes the whole of its own, its copy at the field's end. */
+@media (max-width: 389px) {
+  .um-int-paste-row > .um-int-session {
+    flex: 1 1 auto;
+  }
+  .um-int-session > .u-ib {
+    margin-inline-start: auto;
+  }
+}
 
 /* ── a QR code: ink on its own paper plate in both modes, so a phone's camera reads it ─────────────────────── */
 /* Drawn a whole number of px a module (`qrSide`: ≥3, about 200px across), so every edge falls on a pixel at 1x:

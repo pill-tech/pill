@@ -461,9 +461,8 @@ const VENDORS: ReadonlyMap<string, string> = new Map([["jira", "Atlassian"], ["c
  */
 export const vendorOf = (e: Pick<Entry, "id" | "name">): string => VENDORS.get(e.id) ?? e.name;
 
-/** "Open source, MIT"; a hosted server says where it runs, never who runs it. */
-export function licenseSays(e: Pick<Entry, "tier" | "runs" | "name">): string {
-  if (e.tier === "remote") return e.runs.customHost ? t("settingsInline.catalog.runOwnServer") : t("settingsInline.catalog.runHostedServer");
+/** "Open source, MIT": a program Pill runs. A hosted server is never said by it: its Source is that Pill cannot inspect it. */
+export function licenseSays(e: Pick<Entry, "runs">): string {
   return e.runs.license ? t("settingsInline.catalog.openSource", { license: e.runs.license }) : t("settingsInline.setupKinds.openSource");
 }
 

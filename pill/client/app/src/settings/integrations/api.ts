@@ -195,7 +195,7 @@ export interface CatalogEntryWire {
   profiles?: RawManifest["profiles"];
   triggers?: RawManifest["triggers"];
   quick_examples?: string[];
-  /** The vendor's own server's address (`runtime.remote_mcp_url`), where it runs one; else null. */
+  /** The vendor's own server's address (`runtime.remote_mcp_url`), where it runs one; else null, as where it runs several. */
   official_remote_mcp?: string | null;
   is_builtin?: boolean;
   program?: string | null;
@@ -497,8 +497,8 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     if (auth?.providers) auth.providers = auth.providers.map((w) => (w.permissions || !words.get(w.id) ? w : { ...w, permissions: words.get(w.id) }));
     const account = h.profiles?.account_fields ?? b.profiles?.account_fields;
     const runtime = { ...said(b.runtime), ...said(h.runtime) };
-    // A service of several hosted servers (Google Workspace's nine) names no one address in its manifest; the hub gives
-    // its first server's (Gmail's), which is not where the service runs.
+    // A service of several hosted servers (Google Workspace's nine) names no one address in its manifest; an older hub
+    // gives its first server's (Gmail's), which is not where the service runs.
     if (b.tier === "official_remote_mcp" && !b.runtime?.remote_mcp_url) delete runtime.remote_mcp_url;
     const { setup_label: named, ...rest } = b;
     const label = h.setup_label ?? (h.setup_url && h.setup_url !== b.setup_url ? undefined : named);

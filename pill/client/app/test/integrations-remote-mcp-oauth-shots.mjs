@@ -657,7 +657,7 @@ async function sheets(app, tag) {
   await app.until(`${text(".u-sheet")}.includes('Waiting for you to approve')`, 15_000).catch(() => {});
   // The paste switch comes with the hub's answer to the start, a moment after the wait shows.
   await app.until(`${text(".u-sheet")}.includes('Paste address instead')`, 15_000).catch(() => {});
-  await shot(app, "c-waiting", tag, { must: ["Waiting for you to approve in Better Stack.", "Paste address instead"] });
+  await shot(app, "c-waiting", tag, { must: ["Waiting for you to approve in Better Stack.", "auth.example.com", "Paste address instead"] });
   const edge = await app.run(PASTE_EDGE);
   notes.push(`c-waiting-${tag}: paste link ${J(edge)}`);
   if (!edge || Math.abs(edge.words - edge.sheet) > 1 || (!tag.startsWith("desktop") && edge.tall < 44)) missed.push(`c-waiting-${tag}: "Paste address instead" off the text edge, or under a finger's 44px: ${J(edge)}`);

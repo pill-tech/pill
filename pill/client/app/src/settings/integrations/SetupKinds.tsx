@@ -1806,6 +1806,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   };
   const openSays = () => (unopened() ? t("settingsInline.setupKinds.open", { who }) : t("settingsInline.captureStatus.openPageAgain"));
   const asksToOpen = () => t("settingsInline.setupKinds.openApprove", { who });
+  /** The site it is approved on, across from the wait as under a pasted code (`PasteKind`); "" until its page is open. */
+  const approvedAt = () => (opened() ? siteOf(started()?.authorize_url) : "");
   const checks = () => t("settingsInline.setupKinds.checking", { name: x.entry.name, hostName: x.hostName() });
   /** Approved, and its program being tested: said as that, with nothing left to open or paste. */
   const saysCheck = () => {
@@ -2257,7 +2259,15 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       <Show when={!auto()}>
         <SettingUp x={x}>
           <Show when={!started() || testing() || opened()} fallback={<p class="um-int-say um-int-now">{asksToOpen()}</p>}>
-            <Show when={testing()} fallback={<Wait>{started() ? t("settingsInline.setupKinds.waitingApprove2", { who }) : t("settingsInline.setupKinds.waiting2", { who })}</Wait>}>
+            <Show
+              when={testing()}
+              fallback={
+                <div class="um-int-paste-now">
+                  <Wait>{started() ? t("settingsInline.setupKinds.waitingApprove2", { who }) : t("settingsInline.setupKinds.waiting2", { who })}</Wait>
+                  <Show when={approvedAt()}>{(at) => <span class="um-int-paste-at">{at()}</span>}</Show>
+                </div>
+              }
+            >
               <Wait label={t("settingsInline.updates.checking")}>{checks()}</Wait>
             </Show>
           </Show>
@@ -2298,8 +2308,12 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
                 </Show>
                 <Show when={chipOf(view())}>{(word) => <Chip>{word()}</Chip>}</Show>
               </div>
+              {/* One place at the line's end: the site, until "Not working?" comes where it stood. */}
               <Show when={offersHelp(view())}>
-                <NotWorking shown={late() && !asks()} onClick={() => setTurned(true)} />
+                <div class="oac-end">
+                  <Show when={waits() && !late() && approvedAt()}>{(at) => <span class="um-int-paste-at">{at()}</span>}</Show>
+                  <NotWorking shown={late() && !asks()} onClick={() => setTurned(true)} />
+                </div>
               </Show>
             </div>
             <Show when={asks()}>{address()}</Show>

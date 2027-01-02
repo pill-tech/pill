@@ -63,7 +63,6 @@ test("Splunk's server is the member's own: no vendor host, never a brace", () =>
   assert.equal(splunk.tier, "remote");
   assert.equal(splunk.runs.customHost, true);
   assert.equal(splunk.runs.host, undefined, "no vendor host for a server at the member's own address");
-  assert.equal(C.licenseSays(splunk), "Run on your own server");
   assert.equal(C.serverHost(splunk.runs.host, splunk.setup), "", "nothing to draw in a <code>");
   const mac = { id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false, sandboxes: false, screen: true };
   assert.equal(C.runsOn(splunk, { default_node_id: "m" }, [], [mac]), "Your server", "never the machine its connection names");
@@ -74,7 +73,6 @@ test("every other hosted server keeps its vendor host and words", () => {
   const bu = byId("browser-use-cloud");
   assert.equal(bu.runs.customHost, false);
   assert.equal(bu.runs.host, "api.browser-use.com");
-  assert.equal(C.licenseSays(bu), "Run on a hosted server");
   for (const e of CAT.filter((e) => e.id !== "splunk")) assert.equal(e.runs.customHost, false, e.id);
   // A host filled from a select's part stays a template for `serverHost` to fill (PayPal's `{environment.host}`).
   const paypal = byId("paypal");
@@ -108,7 +106,6 @@ test("hostOf: a template naming an input a member types has no host; a select's 
 test("a company's own subdomain is drawn once the hub would take what is typed, tidied, and not until then", () => {
   const bamboo = byId("bamboohr");
   assert.equal(bamboo.runs.customHost, false);
-  assert.equal(C.licenseSays(bamboo), "Run on a hosted server");
   const at = (subdomain) => C.serverHost(bamboo.runs.host, bamboo.setup, subdomain === undefined ? {} : { subdomain });
   assert.equal(at(), "");
   for (const typed of ["acme", " Acme ", "acme.bamboohr.com", "https://acme.bamboohr.com/home"]) assert.equal(at(typed), "acme.bamboohr.com", typed);

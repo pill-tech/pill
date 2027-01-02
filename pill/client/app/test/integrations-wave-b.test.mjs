@@ -105,7 +105,6 @@ test("a hosted server is said by where it runs, never by who runs it: not its na
     // Google Workspace's nine servers, or a company's own subdomain before one is typed: no one address yet.
     else if (!e.runs.host || C.pinnedSubdomain(e.runs.host, e.setup)) assert.equal(on, "Hosted server", e.id);
     else assert.match(on, /^[a-z0-9-]+(\.[a-z0-9-]+)+$/, `${e.id}: its address, filled in`);
-    assert.equal(C.licenseSays(e), e.runs.customHost ? "Run on your own server" : "Run on a hosted server");
   }
   assert.ok(remote.some((e) => e.runs.customHost), "Splunk: the member's own server");
   assert.deepEqual(remote.filter((e) => !e.runs.customHost && !e.runs.host).map((e) => e.id), ["google-workspace"], "every other one has an address to say");

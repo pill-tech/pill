@@ -246,11 +246,17 @@ test("the hub's catalog entry keeps what the roster says and the hub leaves out"
   assert.equal(notion.tier, "official_remote_mcp");
   const merged = A.mergeManifests(BUNDLED_MANIFESTS, hub);
   const cat = C.buildCatalog(BUNDLED_MANIFESTS, merged);
-  // Several servers behind one sign-in: the hub gives the first one's address, which is not said as the service's.
+  // Several servers behind one sign-in: the hub gives no address, and an older one the first's, which is not said as the service's.
   const google = { id: "google-workspace", manifest_id: "dev.pill.google-workspace", name: "Google Workspace", summary_line: "Mail", category: "everyday_personal", is_builtin: true, official_remote_mcp: "https://gmailmcp.googleapis.com/mcp/v1", runtime: { mode: "remote_mcp" }, auth: { flow: "remote_mcp_oauth" } };
-  const gw = C.buildCatalog(BUNDLED_MANIFESTS, A.mergeManifests(BUNDLED_MANIFESTS, A.readCatalogAnswer({ entries: [google, raw.entries[1]], node_capabilities: {} }).manifests));
-  const runs = (id) => C.runsOn(gw.find((e) => e.id === id), undefined, [], []);
-  assert.deepEqual([gw.find((e) => e.id === "google-workspace").tier, runs("google-workspace"), runs("notion")], ["remote", "Hosted server", "mcp.notion.com"]);
+  for (const official_remote_mcp of [google.official_remote_mcp, null]) {
+    const gw = C.buildCatalog(BUNDLED_MANIFESTS, A.mergeManifests(BUNDLED_MANIFESTS, A.readCatalogAnswer({ entries: [{ ...google, tier: "official_remote_mcp", official_remote_mcp }, raw.entries[1]], node_capabilities: {} }).manifests));
+    const runs = (id) => C.runsOn(gw.find((e) => e.id === id), undefined, [], []);
+    assert.deepEqual([gw.find((e) => e.id === "google-workspace").tier, runs("google-workspace"), runs("notion")], ["remote", "Hosted server", "mcp.notion.com"], String(official_remote_mcp));
+  }
+  // One the app does not carry yet is still a hosted service, with no address to go by.
+  const unknown = A.readCatalogAnswer({ entries: [{ ...google, id: "several", manifest_id: "dev.pill.several", tier: "official_remote_mcp", official_remote_mcp: null }], node_capabilities: {} }).manifests;
+  const several = C.buildCatalog(BUNDLED_MANIFESTS, A.mergeManifests(BUNDLED_MANIFESTS, unknown)).find((e) => e.id === "several");
+  assert.deepEqual([several.tier, C.runsOn(several, undefined, [], [])], ["remote", "Hosted server"]);
   const yb = cat.find((e) => e.id === "your-browser");
   const bundledYb = C.buildCatalog(BUNDLED_MANIFESTS).find((e) => e.id === "your-browser");
   assert.equal(yb.perMachine, bundledYb.perMachine, "per_machine is not lost when the hub leaves it out");

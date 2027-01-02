@@ -3153,6 +3153,14 @@ test("the wait names who is waited on, once the page is open, and is read out in
   assert.equal(body.match(/role="status"/g).length, 1);
   assert.match(body, /<Wait quiet>/);
   assert.match(body, /<NotWorking shown=\{late\(\) && !asks\(\)\}/, "beside what is read out, never in it");
+  // The site it is approved on, at the line's end as under a pasted code: once the page is open, never read out with the
+  // wait, and gone as "Not working?" takes its place.
+  assert.match(body, /const approvedAt = \(\) => \(opened\(\) \? siteOf\(started\(\)\?\.authorize_url\) : ""\);/);
+  assert.match(body, /<div class="um-int-paste-now">\s*<Wait>[\s\S]{0,200}?<\/Wait>\s*<Show when=\{approvedAt\(\)\}>\{\(at\) => <span class="um-int-paste-at">/);
+  assert.match(body, /<div class="oac-end">\s*<Show when=\{waits\(\) && !late\(\) && approvedAt\(\)\}>\{\(at\) => <span class="um-int-paste-at">\{at\(\)\}<\/span>\}<\/Show>\s*<NotWorking /);
+  const capture = source("design/oauth-capture.css");
+  assert.match(capture, /\.oac-end \{[^}]*display: grid;[^}]*margin-inline-start: auto;/);
+  assert.match(capture, /\.oac-end > \* \{\s*grid-area: 1 \/ 1;/, "one place for the two");
   // A program put on the machine first is said to be setting up, whether or not its return is caught.
   assert.match(body, /<Show when=\{!auto\(\)\}>\s*<SettingUp x=\{x\}>\s*<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\}/);
   assert.match(body, /<Show when=\{auto\(\) && !helping\(\)\}>\s*<SettingUp x=\{x\}>\s*<div class="oac" data-k="paste">/);

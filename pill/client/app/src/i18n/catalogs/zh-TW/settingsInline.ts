@@ -294,8 +294,6 @@ export const settingsInline: Translated<typeof en> = {
   "catalog.signMayStillWhichNot.many": "{said}未連線，其中可能仍有登入資訊。",
   "catalog.builtOwn": "{builtIns}個內建，{plugins}個你自己的",
   "catalog.built": "{builtIns}個內建",
-  "catalog.runOwnServer": "在你自己的伺服器上執行",
-  "catalog.runHostedServer": "在託管伺服器上執行",
   "catalog.openSource": "開放原始碼，{license}",
   "catalog.comesPill": "隨 Pill 提供",
   "catalog.ownInstall": "你自行安裝的版本",

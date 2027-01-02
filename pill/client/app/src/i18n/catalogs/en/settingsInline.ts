@@ -296,8 +296,6 @@ export const settingsInline = english("settingsInline", {
   "catalog.signMayStillWhichNot.many": " A sign-in may still be on {said}, which are not connected.",
   "catalog.builtOwn": "{builtIns} built in, {plugins} of your own",
   "catalog.built": "{builtIns} built in",
-  "catalog.runOwnServer": "Run on your own server",
-  "catalog.runHostedServer": "Run on a hosted server",
   "catalog.openSource": "Open source, {license}",
   "catalog.comesPill": "Comes with Pill",
   "catalog.ownInstall": "Your own install",
