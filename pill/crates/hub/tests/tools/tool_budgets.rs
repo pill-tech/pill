@@ -3166,14 +3166,14 @@ fn lazy_first_reached_fit_the_opening() {
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in; 31A took `item_stuck` and `outcome_propose` out);
     // `HIVE_FULL` is the full surface's. Edited only on purpose.
-    // Headroom (`LAZY-TRACE`, 2027-01-01): tiered, 17 tools in 14,315 B
-    // (2,069 B left), `job_start` (slim, 1,589 B) the last taken, so growth
-    // past 2,069 B evicts `job_start` and fails here at once; full, 22 in
-    // 16,044 B (340 B left), every one of `HIVE_FULL` among them, but the six
-    // after `wiki_index` are outside it, so growth past 340 B evicts
+    // Headroom (`LAZY-TRACE`, 2027-01-02): tiered, 17 tools in 14,345 B
+    // (2,039 B left), `job_start` (slim, 1,628 B) the last taken, so growth
+    // past 2,039 B evicts `job_start` and fails here at once; full, 22 in
+    // 16,035 B (349 B left), every one of `HIVE_FULL` among them, but the six
+    // after `wiki_index` are outside it, so growth past 349 B evicts
     // one of them unseen (as `job_output`, 871 B, was by `thread_create`'s
     // `worktree`: 855 B were left where it is tried), and
-    // `HIVE_PREFIX_SPARE` is the first to fail (past 1,080 B). Either way
+    // `HIVE_PREFIX_SPARE` is the first to fail (past 1,089 B). Either way
     // re-weigh `HIVE_FIRST_REACHED` or trim on purpose, never bump a
     // constant to pass.
     const HIVE_TIERED: &[&str] = &[
@@ -3619,6 +3619,15 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
 /// is short enough to be registered whole). `thread_create` ranks ahead of
 /// them and is never picked ([`PI_EAGER_SKIP`]), so the same holds however
 /// short it gets.
+///
+/// `WORKER` is what a worker is guaranteed. Pi picks it a tenth tool today,
+/// `board_list_channels`, which is best effort and left out on purpose: it is
+/// not one of `PI_FIRST_REACHED`, and only fills the room the nine leave
+/// (2027-01-02: they take 11,785 B of 12,288 B, it takes 408 B, 95 B left).
+/// Should the nine grow by more than 95 B it no longer fits; should they
+/// shrink by 23 B or more, `item_renew` (526 B), ranked ahead of it, takes its
+/// place. Neither is a fault, and a worker without it still reaches it through
+/// Pi's meta-tools.
 #[test]
 fn pi_eager_tools_keep_the_board_and_channels_bare() {
     const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_hold", "item_renew", "board_read", "board_post", "board_reply"];

@@ -660,6 +660,8 @@ mod tests {
     /// `board_read`, `wiki_read`, `item_hold` or `item_renew`: those are
     /// behind Pi's meta-tools, as the hub's own schemas say too
     /// (`tool_budgets.rs`, `pi_eager_tools_keep_the_board_and_channels_bare`).
+    /// `board_list_channels` takes the room the nine leave only while it fits,
+    /// so, as there, `WORKER` does not name it.
     #[test]
     fn pi_is_never_given_thread_create_eagerly_however_small() {
         const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
@@ -695,13 +697,13 @@ mod tests {
     /// measured). A worker's full one is too (`PI worker Full`).
     #[test]
     fn the_live_fixture_is_as_large_as_pi_registers_it() {
-        for (tier, in_project, used) in [(Core::Hive, true, 12_006), (Core::Home, false, 11_361)] {
+        for (tier, in_project, used) in [(Core::Hive, true, 11_980), (Core::Home, false, 11_320)] {
             let tools = live_tiered(tier);
-            assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_206, "{tier:?}");
+            assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_237, "{tier:?}");
             assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
         }
         let worker = live_full(Core::Worker);
-        assert_eq!(pi_used(&worker, &pi_eager_tools(true, &worker)), 11_898);
+        assert_eq!(pi_used(&worker, &pi_eager_tools(true, &worker)), 12_193);
     }
 
     #[test]
@@ -898,7 +900,7 @@ mod tests {
     /// `LAZY_SLIM_OVER`, [`said_schema`]; else the same) and its
     /// description's, escapes counted and quotes not, measured on its catalog
     /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
-    /// `LAZY-SIZE` lines, on main at `ee06e416`, 2026-12-30). `node_pair` and
+    /// `LAZY-SIZE` lines, on main at `e2091ea991`, 2027-01-02). `node_pair` and
     /// `board_task_move`, which no tier ranks and no `LAZY-SIZE` line says,
     /// were measured there the same day by a one-off print of the same sizes.
     /// `item_file`, `thread_create` and `threads_index` are as their tools
@@ -930,24 +932,24 @@ mod tests {
         ("item_release", 152, 152, 112),
         ("item_renew", 357, 357, 116),
         ("item_stuck", 379, 379, 149),
-        ("job_output", 941, 941, 374),
-        ("job_start", 4_163, 1_525, 395),
+        ("job_output", 871, 871, 372),
+        ("job_start", 4_166, 1_628, 394),
         ("node_pair", 121, 121, 85),
         ("outcome_propose", 174, 174, 347),
         ("project_create", 1_682, 1_682, 279),
-        ("recall_ask", 2_062, 864, 381),
-        ("recall_search", 2_022, 2_022, 398),
-        ("record_rows", 1_263, 1_263, 397),
-        ("sandboxes_list", 934, 934, 396),
+        ("recall_ask", 2_046, 2_046, 381),
+        ("recall_search", 2_006, 2_006, 398),
+        ("record_rows", 1_254, 1_254, 397),
+        ("sandboxes_list", 878, 878, 396),
         ("thread_answer_peer", 245, 245, 164),
         ("thread_ask_peer", 442, 442, 399),
-        ("thread_create", 2_784, 1_085, 366),
-        ("thread_register", 817, 817, 253),
-        ("thread_send", 1_149, 1_149, 374),
+        ("thread_create", 2_815, 1_124, 366),
+        ("thread_register", 801, 801, 253),
+        ("thread_send", 1_133, 1_133, 374),
         ("threads_index", 1_263, 1_263, 194),
-        ("wiki_check_watch_paths", 246, 246, 128),
+        ("wiki_check_watch_paths", 414, 414, 178),
         ("wiki_index", 541, 541, 382),
-        ("wiki_read", 333, 333, 175),
+        ("wiki_read", 333, 333, 174),
         ("wiki_search", 590, 590, 185),
     ];
 
@@ -958,8 +960,8 @@ mod tests {
     /// The tools that differ under the tiered surface (its `$ref`s inlined),
     /// and its two meta-tools, measured as [`LIVE_SIZES`] (none of them
     /// slimmed). `tool_find`'s description, an index of the caller's other
-    /// tools, is the Hive's (Home's is 1,295 bytes).
-    const LIVE_TIERED_SIZES: &[(&str, usize, usize, usize)] = &[("tool_find", 281, 281, 917), ("tool_run", 204, 204, 222), ("project_create", 1_916, 1_916, 279)];
+    /// tools, is the Hive's (Home's is 1,304 bytes).
+    const LIVE_TIERED_SIZES: &[(&str, usize, usize, usize)] = &[("tool_find", 281, 281, 922), ("tool_run", 204, 204, 222), ("project_create", 1_900, 1_900, 279)];
 
     fn schemas_said(said: &str) -> usize {
         said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum()
@@ -1055,12 +1057,12 @@ mod tests {
     ///
     /// The tripwire's headroom on this fixture (as the hub's own list, held
     /// by `hub/tests/tools/tool_budgets.rs`): the tiered Hive says 17 tools
-    /// in 14,228 B of [`BUDGET`] (2,156 B left), `job_start` (slim, 1,525 B)
-    /// the last taken, so a schema there that grows by more than 2,156 B
+    /// in 14,345 B of [`BUDGET`] (2,039 B left), `job_start` (slim, 1,628 B)
+    /// the last taken, so a schema there that grows by more than 2,039 B
     /// evicts `job_start` and fails here at once. The full Hive says 22 in
-    /// 15,869 B (515 B left), every one of its golden set among them; those
+    /// 16,035 B (349 B left), every one of its golden set among them; those
     /// ranked after `wiki_index` are not in that set, so growth past
-    /// 515 B evicts one of them first, and `wiki_index`, with 2,111 B left
+    /// 349 B evicts one of them first, and `wiki_index`, with 2,113 B left
     /// after it, is the first golden tool to trip. Either way: re-weigh
     /// [`HIVE_FIRST_REACHED`](pill_proto::command::HIVE_FIRST_REACHED) or
     /// trim the schema on purpose, never just add to a set or a constant.
@@ -1129,9 +1131,9 @@ mod tests {
                 "thread_create", "thread_send", "wiki_read",
             ]
         );
-        assert_eq!(schemas_said(&tiered), 14_228);
+        assert_eq!(schemas_said(&tiered), 14_345);
         let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
-        assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 15_869), "every one said before 5B, and more");
+        assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 16_035), "every one said before 5B, and more");
         let marker = pill_proto::command::HIVE_TIER_MARKER.replace('.', "_");
         for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send", "item_stuck", "outcome_propose"] {
             assert!(tools.iter().any(|tool| tool.name == name), "{name} is offered");
@@ -1165,10 +1167,10 @@ mod tests {
         assert!(pill_proto::command::note_lazy(Core::Worker).is_empty());
         assert_eq!(pill_proto::command::note_lazy(Core::Home), pill_proto::command::HOME_NOTE_LAZY);
         for (tier, surface, tools, names, bytes) in [
-            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 16_369),
-            (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 12_625),
-            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_149),
-            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_243),
+            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 16_327),
+            (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 12_631),
+            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_123),
+            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_234),
         ] {
             let said = note("antigravity", "pill", tier != Core::Home, &tools).unwrap();
             assert_eq!(names_said(&said), names, "{tier:?} {surface}");
@@ -1237,7 +1239,7 @@ mod tests {
     /// Hill-Climb 25A and 31A: a tiered Hive's check-in is told the schemas
     /// it reads first, whole: its ledger and its state. They take the room
     /// `job_start` is given in any other Hive's opening, which says everything
-    /// else it did. The 1,271 B left at these sizes hold `integration_exec`
+    /// else it did. The 1,257 B left at these sizes hold `integration_exec`
     /// first where it is listed, then the smallest of its unranked tools
     /// ([`note_rank`]). The hub's
     /// `a_check_ins_opening_says_its_ledger_state_and_integration_exec_whole`
@@ -1264,7 +1266,7 @@ mod tests {
             let mut names = names_said(said);
             names.sort_unstable();
             assert_eq!(names, wanted);
-            assert_eq!(schemas_said(said), 15_113 + filled);
+            assert_eq!(schemas_said(said), 15_127 + filled);
             assert!(schemas_said(said) <= BUDGET);
         }
 
@@ -1418,12 +1420,12 @@ mod tests {
     /// Slim is the Hive's alone: Home, the owner's assistant (the same
     /// tier: [`tier`] reads no project from its turn) and a worker are said
     /// every schema byte for byte as served, those over 2 KB too
-    /// (`thread_create`, `job_start`, `recall_ask`), and never the slim
+    /// (`thread_create`, `job_start`, `item_file`), and never the slim
     /// header, on either surface.
     #[test]
     fn only_a_hive_is_said_slim_schemas() {
         let header = "(the largest without their optional fields' words";
-        let large = ["thread_create", "job_start", "recall_ask"];
+        let large = ["thread_create", "job_start", "item_file"];
         // The owner's assistant is of Home's tier ([`tier`] reads no project
         // from its turn): "home" covers it.
         for (who, in_project, tier) in [("home", false, Core::Home), ("worker", true, Core::Worker)] {
