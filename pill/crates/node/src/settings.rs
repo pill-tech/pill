@@ -2037,6 +2037,18 @@ fn name_opened(name: &str, ends_dropped: bool) -> &str {
     if ends_dropped { name.trim_end_matches(['.', ' ']) } else { name }
 }
 
+/// That each file of one mode's that `harness`'s settings name is where its
+/// mode home takes one, and never in its sign-in's place: Codex's
+/// ([`codex_own_names`]) and Muse's ([`muse_own_names`]). Every other
+/// harness's pass.
+fn check_mode_files(harness: &HarnessSettings, ends_dropped: bool) -> Result<(), String> {
+    match mode_home_kind(harness) {
+        Some(ModeHomeKind::Codex) => codex_own_names(harness, ends_dropped).map(drop),
+        Some(ModeHomeKind::Muse) => muse_own_names(harness, ends_dropped).map(drop),
+        Some(ModeHomeKind::Antigravity | ModeHomeKind::OpenCode) | None => Ok(()),
+    }
+}
+
 /// Each of `names` in `dir`, a folder of a mode's home, linked to the same
 /// name in `shared` (relative to `dir`). Something the harness made there
 /// meanwhile (since the names were read) is its own: kept, never a reason to
@@ -2869,8 +2881,13 @@ pub fn write_files(settings: &Settings, only: Option<(&str, RunAuth)>, paths: &P
 /// OpenCode's `opencode.json` is written in its account's mode home
 /// ([`prepare_mode_home`]), the one [`home_env`] names to a sign-in: never
 /// in its shared home.
+///
+/// Codex's and Muse's are written in the shared home, where their sign-in
+/// is: a table with a file that their mode homes refuse is refused here too,
+/// before anything is written ([`check_mode_files`]).
 pub fn write_account_files(settings: &Settings, harness: &str, paths: &Paths) -> Result<usize, String> {
     let Some(table) = settings.harnesses.iter().find(|entry| entry.harness == harness) else { return Ok(0) };
+    check_mode_files(table, cfg!(windows))?;
     let files = files_in(table, table.account.as_ref());
     let (tools, targets) = (Tools::of(settings), harness_tools::targets(settings));
     if mode_home_kind(table) == Some(ModeHomeKind::OpenCode) {
@@ -7432,6 +7449,52 @@ mod tests {
             assert!(!api.join("theme.json").exists() && !home.join(MUSE_CONFIG_DIR).join("theme.json").exists());
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Before a sign-in, an account's file in a folder or in the sign-in's
+    /// place (in any letters; on Windows, with dots or spaces after its name
+    /// too) is refused as a mode's home refuses it, with nothing written: the
+    /// shared sign-in stays as it was.
+    #[test]
+    fn an_account_file_in_a_folder_or_the_sign_ins_place_is_refused_before_a_sign_in() {
+        for (harness, folder, sign_in, lock) in [("codex", "", "auth.json", "auth.lock"), ("codex-security", "", "auth.json", "auth.lock"), ("muse", "xdg/config/muse/", "auth.json", ".auth.json.lock")] {
+            let dir = scratch(&format!("{harness}-account-file-place"));
+            let (paths, settings, shipped) = if harness == "muse" { muse_settings(&dir) } else { codex_settings(&dir, harness) };
+            prepare_home(&shipped, &paths).unwrap();
+            let home = paths.harness_home(harness).unwrap();
+            let at = home.join(folder);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join(sign_in), "signed in").unwrap();
+            let with = |name: &str| {
+                let mut table = shipped.clone();
+                table.account.as_mut().unwrap().files.push(SettingsFile { path: format!("{{home}}/{folder}{name}"), body: "one mode's\n".into() });
+                table
+            };
+            let write = |table: HarnessSettings| write_account_files(&Settings { harnesses: vec![table], ..settings.clone() }, harness, &paths);
+            let signed_in = || assert_eq!(std::fs::read_to_string(at.join(sign_in)).unwrap(), "signed in", "{harness}");
+            let refused = |name: &str, why: String| assert!(why.contains(name) && why.contains("straight in {home}") && why.contains("never as its sign-in"), "{harness} {name:?}: {why}");
+
+            let before = (names_in(&home).unwrap(), names_in(&at).unwrap());
+            for name in [sign_in, lock, &sign_in.to_uppercase(), &lock.to_uppercase(), "nested/theme.json", &format!("nested/{sign_in}")] {
+                refused(name, write(with(name)).unwrap_err());
+                assert_eq!((names_in(&home).unwrap(), names_in(&at).unwrap()), before, "{harness} {name:?}: nothing written");
+                signed_in();
+            }
+            // Dots and spaces after the sign-in's name: the sign-in's on
+            // Windows, another file's elsewhere.
+            for name in [format!("{sign_in}."), format!("{}. .", sign_in.to_uppercase()), format!("{lock} .")] {
+                let table = with(&name);
+                refused(&name, check_mode_files(&table, true).unwrap_err());
+                assert_eq!(check_mode_files(&table, false), Ok(()), "{harness} {name:?}");
+                assert_eq!(write(table).is_err(), cfg!(windows), "{harness} {name:?}");
+                signed_in();
+            }
+            // Straight in it, by a name of its own: written.
+            write(with("theme.json")).unwrap();
+            assert_eq!(std::fs::read_to_string(at.join("theme.json")).unwrap(), "one mode's\n", "{harness}");
+            signed_in();
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// B126-FU2 (B126 M4): a Muse table with no account still has its
