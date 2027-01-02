@@ -105,11 +105,7 @@ impl Host {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = Child::new(crate::process::spawn_agent(&mut cmd).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                HarnessError::NotInstalled(crate::executable::binary_hint(exe))
-            } else {
-                HarnessError::Io(e)
-            }
+            crate::executable::spawn_error(e, Some(cwd), || crate::executable::binary_hint(exe))
         })?);
         let tail = crate::StderrTail::default();
         let mut lines = crate::lossy_lines::LossyLines::new(child.stderr.take().expect("piped stderr"));
@@ -294,4 +290,50 @@ impl Host {
 /// A refusal as the run's error.
 pub(super) fn failed(method: &str, failure: &Failure) -> HarnessError {
     HarnessError::Protocol(format!("Muse {method} failed: {}", failure.message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawn_failure(exe: &Path, cwd: &Path) -> HarnessError {
+        let mode = Mode::Session { sandbox: true, trusted: true };
+        match Host::spawn(exe, cwd, mode, &Default::default()) {
+            Ok(_) => panic!("{} started in {}", exe.display(), cwd.display()),
+            Err(error) => error,
+        }
+    }
+
+    /// A thread's deleted folder fails the spawn with `NotFound` on Unix, as
+    /// a missing binary does: it is said as the folder's, never as Muse not
+    /// being installed.
+    #[tokio::test]
+    async fn a_missing_working_directory_is_not_a_missing_muse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("deleted-worktree");
+        // A binary that is there: only the folder is missing.
+        let exe = std::env::current_exe().unwrap();
+        match spawn_failure(&exe, &gone) {
+            HarnessError::Io(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
+                assert_eq!(
+                    error.to_string(),
+                    format!("working directory {} does not exist", gone.display())
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_muse_in_a_folder_that_is_there_is_not_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("no-such-muse");
+        match spawn_failure(&exe, tmp.path()) {
+            HarnessError::NotInstalled(hint) => {
+                assert!(hint.contains(&exe.display().to_string()), "{hint}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
