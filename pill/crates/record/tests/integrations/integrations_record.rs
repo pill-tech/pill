@@ -3382,9 +3382,9 @@ fn forge_profile(integration: &str, host: Option<&str>, node: Option<&NodeId>, f
 
 /// The member's own profile a Git account moves onto is not checked yet where
 /// that gives it another machine: what its last check found, good or not, is of
-/// the place it left. (Never another server: an account moves onto one on its
-/// own host alone.) Where it stays (its own machine or its connection's, an
-/// account of no machine, its forge's usual host named), its check is kept.
+/// the place it left. Where it stays (its own machine or its connection's, an
+/// account of no machine, its forge's usual host named), its check is kept. The
+/// event says which. (Another server: the test after this one.)
 #[test]
 fn a_git_account_moving_onto_the_members_own_profile_unchecks_it_only_where_it_moves() {
     use ProfileAuthState::{Expired, Ok as Good, Unchecked};
@@ -3405,12 +3405,52 @@ fn a_git_account_moving_onto_the_members_own_profile_unchecks_it_only_where_it_m
             failed(&mut w, &id);
         }
         let sign_in = if cli { GitSignIn::Cli { node: studio.clone(), program: String::new() } } else { GitSignIn::App { secret_ref: "git:octo".into(), how: GitAuth::Token } };
-        w.ok(w.member(), forge_add(Forge::Gitlab, "", None, sign_in));
+        let added = w.ok(w.member(), forge_add(Forge::Gitlab, "", None, sign_in));
         let row: IntegrationProfileRow = get(&w, id.as_str()).unwrap();
         assert!(row.git_config.is_some_and(|git| git.legacy_git_account.is_some()), "the premise: moved onto it; {case}");
         assert_eq!(row.host.as_deref(), Some("gitlab.com"), "the premise: its host filled in; {case}");
         let machine = if pinned { Some(studio) } else { own.then_some(laptop) };
         assert_eq!(stands(&w, &id), (machine, after), "{case}");
+        assert_eq!(move_changed(&added, &id), if pinned { vec!["git", "auth_state"] } else { vec!["git"] }, "{case}");
+    }
+}
+
+/// What the one move of a Git account onto the member's own profile says it
+/// changed.
+fn move_changed(added: &Applied, id: &IntegrationProfileId) -> Vec<String> {
+    let moved = events_of(&added.events, EventKind::IntegrationGitMigrated);
+    assert_eq!((moved.len(), &moved[0].detail["profile"], &moved[0].detail["onto_existing"]), (1, &serde_json::json!(id), &serde_json::json!(true)));
+    serde_json::from_value(moved[0].detail["changed"].clone()).unwrap()
+}
+
+/// An account named by its host alone may have an address with a port of its
+/// own, and moves onto the member's own profile on that host: the address it
+/// fills in is another server's, so the profile is not checked yet, though it
+/// stays on its machine. The usual port is where it was.
+#[test]
+fn a_git_account_moving_onto_the_members_own_profile_unchecks_it_where_its_address_names_another_port() {
+    use ProfileAuthState::{Expired, Ok as Good, Unchecked};
+    for (base_url, good, after) in [
+        ("https://git.example.org:8443", true, Unchecked),
+        ("https://git.example.org:8443", false, Unchecked),
+        ("https://git.example.org:443", true, Good),
+        ("https://git.example.org", true, Good),
+        ("https://git.example.org", false, Expired),
+    ] {
+        let case = format!("{base_url}, last check good: {good}");
+        let mut w = World::new();
+        let studio = node(&mut w, "Mac Studio", 1);
+        connect(&mut w, "gitlab", None);
+        let id = made::<IntegrationProfileId>(&w.ok(w.member(), forge_profile("gitlab", Some("git.example.org"), Some(&studio), &[])));
+        passed(&mut w, &id);
+        if !good {
+            failed(&mut w, &id);
+        }
+        let added = w.ok(w.member(), forge_add(Forge::Gitlab, "git.example.org", Some(base_url), GitSignIn::Cli { node: studio.clone(), program: String::new() }));
+        let row: IntegrationProfileRow = get(&w, id.as_str()).unwrap();
+        assert_eq!(row.git_config.and_then(|git| git.base_url).as_deref(), Some(base_url), "the premise: its address filled in; {case}");
+        assert_eq!(stands(&w, &id), (Some(studio), after), "{case}");
+        assert_eq!(move_changed(&added, &id), if after == Unchecked { vec!["git", "auth_state"] } else { vec!["git"] }, "{case}");
     }
 }
 

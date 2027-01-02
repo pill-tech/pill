@@ -2002,7 +2002,8 @@ pub fn git_account_node(profile: &IntegrationProfileRow, account: &GitAccountId,
 /// what it had already kept as the member's (`kept_by_member`), so the Git
 /// screen never writes over it. Every place the account reached is given
 /// it by name, never lowering a grant there already. Where that moves it to
-/// another machine or server, it is not checked yet ([`unchecked_if_moved`]).
+/// another machine or server, it is not checked yet ([`unchecked_if_moved`]),
+/// and the event says so (`changed`).
 fn attach_one(ctx: &mut Ctx, account: &GitAccount, mut profile: IntegrationProfileRow, projects: &[Project]) -> R<()> {
     let integration_id = profile.integration_id.clone();
     let connection_node = connection_of(ctx, &integration_id)?.and_then(|c| c.default_node_id);
@@ -2049,7 +2050,10 @@ fn attach_one(ctx: &mut Ctx, account: &GitAccount, mut profile: IntegrationProfi
         }
     }
     profile.kept_by_member.sort();
-    unchecked_if_moved(&mut profile, &was, connection_node.as_ref());
+    let mut changed = vec!["git"];
+    if unchecked_if_moved(&mut profile, &was, connection_node.as_ref()) {
+        changed.push("auth_state");
+    }
     profile.updated_at = ctx.now;
     ctx.put(&mut profile)?;
     let mut moved = account.clone();
@@ -2076,6 +2080,7 @@ fn attach_one(ctx: &mut Ctx, account: &GitAccount, mut profile: IntegrationProfi
             "connection": connection,
             "integration_id": integration_id,
             "onto_existing": true,
+            "changed": changed,
             "places": places.iter().map(IntegrationPlace::key).collect::<Vec<_>>(),
         }),
     );

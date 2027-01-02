@@ -851,7 +851,9 @@ event_kinds! {
     IntegrationAccessRequested => "integration.access_requested",
     /// The member answered an access request: `{request, decision, by}`.
     IntegrationAccessResolved => "integration.access_resolved",
-    /// Git accounts were moved to integration profiles: `{accounts, profiles, connections, grants}`.
+    /// A Git account was moved to an integration profile: `{git_account, profile, connection, integration_id, places}`;
+    /// onto one the member had already, `{onto_existing: true, changed}` too (`changed` names `auth_state` where it is
+    /// not checked yet by that).
     IntegrationGitMigrated => "integration.git_migrated",
     HubMoveSet => "workspace.hub_move_set",
     HubNodeSet => "workspace.hub_node_set",

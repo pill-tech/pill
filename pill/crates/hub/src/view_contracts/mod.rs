@@ -836,8 +836,12 @@ impl ViewContracts {
                 // An integration, a profile, a place's access, a plugin or
                 // a machine moved (F3): the leases reading that integration,
                 // profile or machine go, told `reset`; each read, prepare
-                // and commit checks access again anyway.
-                K::IntegrationConnected | K::IntegrationDisconnected | K::IntegrationUpdated | K::IntegrationProfileRemoved | K::IntegrationProfileUpdated | K::IntegrationProfileChecked | K::IntegrationAccessSet => {
+                // and commit checks access again anyway. A Git account moved
+                // onto a profile of the member's own may take it to another
+                // machine or server, said in that event alone; one made for
+                // the account is new, so no lease reads it.
+                K::IntegrationGitMigrated if event.detail["onto_existing"] != true => continue,
+                K::IntegrationConnected | K::IntegrationDisconnected | K::IntegrationUpdated | K::IntegrationProfileRemoved | K::IntegrationProfileUpdated | K::IntegrationProfileChecked | K::IntegrationAccessSet | K::IntegrationGitMigrated => {
                     let said = |k: &str| event.detail.get(k).and_then(Value::as_str).map(str::to_owned);
                     match (said("integration_id"), said("profile")) {
                         (None, None) => touched.push(Touched::Everything),

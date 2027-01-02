@@ -897,6 +897,29 @@ async fn lifecycle_removal_disconnect_and_archive_let_leases_go_and_restore_noth
     assert_eq!(code(&list(&mut w.ana, &lease)), "unavailable");
 }
 
+/// A Git account moved onto the profile a View reads, its address on another
+/// port: the profile is not checked yet there, so the lease goes. The place was
+/// given the profile by name already, so the move changes no access and its own
+/// event alone says it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lifecycle_a_git_account_moved_onto_the_profile_lets_its_lease_go() {
+    let mut w = world("vc-conformance-git-moved").await;
+    let profile = connect(&mut w, "github", "admin", json!({ "kind": "home" }), "standard").await;
+    w.ana.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard", "profiles": [{ "profile": profile, "max_capability_tier": "standard" }] }));
+    let page = publish(&mut w, None, "work", "read_write");
+    let lease = bound(&mut w, &page, "GitHub", "read_write").await;
+    assert_eq!(list(&mut w.ana, &lease)["ok"], true);
+
+    let before = w.hub.record.read(|store| store.last_seq()).await.unwrap();
+    w.ana.done("git_account.add", json!({ "forge": "github", "host": "github.com", "base_url": "https://github.com:8443", "login": "octo", "sign_in": { "kind": "cli", "node": w.studio } }));
+    let (moved, access) = w.hub.record.read(move |store| Ok((store.events_of_kind_after(EventKind::IntegrationGitMigrated, before, 10)?, store.events_of_kind_after(EventKind::IntegrationAccessSet, before, 10)?))).await.unwrap();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!((&moved[0].detail["profile"], &moved[0].detail["onto_existing"], &moved[0].detail["changed"]), (&json!(profile), &json!(true), &json!(["git", "auth_state"])));
+    assert!(access.is_empty(), "the premise: no access changed: {access:?}");
+
+    let gone = list(&mut w.ana, &lease);
+    assert_eq!((gone["code"].clone(), gone["lease_gone"].clone()), (json!("unavailable"), json!(true)), "{gone}");
+}
 
 // ------------------------------------------- 3. Boundaries (walls, more)
 
