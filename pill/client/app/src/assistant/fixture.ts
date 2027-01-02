@@ -43,6 +43,8 @@ export interface FixtureOptions {
   claimMoves?: boolean;
   /** How long the hub takes to answer a command, in ms: at once, left out. */
   slow?: number;
+  /** How long after that answer the rows show what it changed, in ms, as the hub sends the two apart: with it, left out. */
+  rowsLate?: number;
   /** Where Sara's pre-approval runs is gone from Places (its sandbox provider removed since), and Sam's assistant's too.
    * `named`: hers is a place still known by name, on a machine removed since. */
   lostPlace?: boolean | "named";
@@ -943,5 +945,5 @@ function build(asked: FixtureOptions): Fixture {
     return { media_type: "image/png", bytes_b64: PNG };
   };
 
-  return { rows: rows as unknown as Fixture["rows"], ...(opts.placesUnread ? { placesUnread: true } : {}), ...(opts.slow ? { slow: opts.slow } : {}), threads, apply, attachment };
+  return { rows: rows as unknown as Fixture["rows"], ...(opts.placesUnread ? { placesUnread: true } : {}), ...(opts.slow ? { slow: opts.slow } : {}), ...(opts.rowsLate ? { rowsLate: opts.rowsLate } : {}), threads, apply, attachment };
 }

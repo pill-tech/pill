@@ -11,7 +11,7 @@
 // walkthrough instead: what the assistant (Pill-E, until named) is, and the way
 // to its first channel.
 
-import { Match, Show, Switch, createContext, createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from "solid-js";
+import { Match, Show, Switch, createContext, createEffect, createMemo, createRoot, createSignal, onCleanup, untrack, useContext } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
@@ -476,6 +476,27 @@ export function refocus(row?: string | null, ifLost = false): void {
       next?.focus({ preventScroll: true });
     }),
   );
+}
+
+/** How long a row may outlast the answer that takes it away, in ms: its change is sent on its own, later on a slow line. */
+const ROW_GOES_MS = 5_000;
+/**
+ * A late answer took a list row away (`listed`: whether it is still in the list), and that row may have the focus. The
+ * hub's answer can come before the change to its rows, and until the row goes its focus is not lost: so it is looked at
+ * once the row has gone, or after `ROW_GOES_MS`. Its own root, as the page that asked has closed.
+ */
+export function refocusOnceGone(listed: () => boolean): void {
+  createRoot((dispose) => {
+    const look = () => {
+      clearTimeout(late);
+      dispose();
+      refocus(null, true);
+    };
+    const late = setTimeout(look, ROW_GOES_MS);
+    createEffect(listed, (still) => {
+      if (!still) look();
+    });
+  });
 }
 
 /** A list row's mark for the one open: `aria-current` beside the list, none on a list shown on its own. */

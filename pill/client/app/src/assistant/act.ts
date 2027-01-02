@@ -24,6 +24,8 @@ export interface Fixture {
   placesUnread?: boolean;
   /** How long the hub takes to answer a command, in ms. */
   slow?: number;
+  /** How long after its answer a command's change to the rows shows, in ms. */
+  rowsLate?: number;
   threads: Record<string, ThreadPage>;
   apply(name: string, args: Record<string, unknown>): { ok: true; output?: Record<string, unknown> } | { ok: false; reason: string };
   /** A held attachment, once revealed; throws for one that is not. */
@@ -61,7 +63,9 @@ export async function act(name: string, args: Record<string, unknown>): Promise<
     sent.push({ name, args: JSON.parse(JSON.stringify(args)) });
     if (f.slow) await new Promise((done) => setTimeout(done, f.slow));
     const out = f.apply(name, args);
-    setTick((x) => x + 1);
+    const show = () => setTick((x) => x + 1);
+    if (f.rowsLate) setTimeout(show, f.rowsLate);
+    else show();
     return out.ok ? { ok: true, output: out.output ?? {} } : { ok: false, reason: humanError(out.reason) };
   }
   try {

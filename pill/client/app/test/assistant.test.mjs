@@ -1709,26 +1709,34 @@ test("an answer that lands once something else is open says what was done, and l
         if (to) assert.equal(await app.run(`document.activeElement === window.__kept && window.__kept.isConnected`), true, `${at}: focus is on ${await app.run(FOCUSED)}`);
       }
     }
-    // One at a time, Back while the hub is slow puts the focus on the row it came from, and the answer takes that row away.
-    for (const [width, height] of [[834, 1112], [390, 844]]) {
-      for (const [tab, sel, words, ask, sends, told] of ASKS.filter(([, sel, words, , , , to]) => to && !(sel === asId("ctc", 2) && words === "Block"))) {
-        const at = `${words} at ${width}, then Back`;
-        step(at);
-        await fresh(app, { width, height, opts: { claim: true, slow: 2500 }, tab });
-        await app.run(`__pill.toasts.dismissAll()`);
-        await app.until(`!(${TOLD})`);
-        await app.run(`(() => { const r = document.querySelector('.asx .alp .ait[data-id="${sel}"]'); r.focus(); r.click(); })()`);
-        await app.until(`!!document.querySelector('.asx.adet') && ${FOCUSED}.startsWith('h2:')`);
-        assert.ok(await ask(), at);
-        await app.until(`__pill.assistant.sent().at(-1)?.name === ${J(sends)}`);
-        await app.run(`(() => { const b = document.querySelector(${J(BACK)}); b.focus(); b.click(); })()`);
-        await app.until(`!document.querySelector('.asx.adet') && ${FOCUSED} === ${J("row:" + sel)}`);
-        assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: answered before the move, so nothing is tried here`);
-        await app.until(`!!(${TOLD})`);
-        assert.match(await app.run(TOLD), told, at);
-        await sleep(250);
-        assert.equal(await app.run(`!!document.querySelector('.asx .alp .ait[data-id="${sel}"]')`), false, `${at}: its row stays`);
-        assert.match(await app.run(FOCUSED), /^row:/, `${at}: the focus went with the row`);
+    // One at a time, Back while the hub is slow puts the focus on the row it came from, and the answer takes that row away:
+    // at once, or later than the answer, as the hub sends the two apart (a contact's goes before the answer: `predict.ts`).
+    for (const rowsLate of [0, ROWS_LATE]) {
+      for (const [width, height] of [[834, 1112], [390, 844]]) {
+        for (const [tab, sel, words, ask, sends, told] of ASKS.filter(([, sel, words, , sends, , to]) => to && !(sel === asId("ctc", 2) && words === "Block") && !(rowsLate && sends === "contact.remove"))) {
+          const at = `${words} at ${width}, then Back${rowsLate ? ", its row gone after the answer" : ""}`;
+          const row = `!!document.querySelector('.asx .alp .ait[data-id="${sel}"]')`;
+          await t.test(at, async () => {
+            step(at);
+            await fresh(app, { width, height, opts: { claim: true, slow: 2500, rowsLate }, tab });
+            await app.run(`__pill.toasts.dismissAll()`);
+            await app.until(`!(${TOLD})`);
+            await app.run(`(() => { const r = document.querySelector('.asx .alp .ait[data-id="${sel}"]'); r.focus(); r.click(); })()`);
+            await app.until(`!!document.querySelector('.asx.adet') && ${FOCUSED}.startsWith('h2:')`);
+            assert.ok(await ask(), at);
+            await app.until(`__pill.assistant.sent().at(-1)?.name === ${J(sends)}`);
+            await app.run(`(() => { const b = document.querySelector(${J(BACK)}); b.focus(); b.click(); })()`);
+            await app.until(`!document.querySelector('.asx.adet') && ${FOCUSED} === ${J("row:" + sel)}`);
+            assert.equal(await app.run(`${TOLD} ?? null`), null, `${at}: answered before the move, so nothing is tried here`);
+            if (rowsLate) await app.run(rowWatch(TOLD, row));
+            await app.until(`!!(${TOLD})`);
+            assert.match(await app.run(TOLD), told, at);
+            if (rowsLate) await outlasted(app, at);
+            await sleep(250);
+            assert.equal(await app.run(row), false, `${at}: its row stays`);
+            assert.match(await app.run(FOCUSED), /^row:/, `${at}: the focus went with the row`);
+          });
+        }
       }
     }
 
@@ -1867,26 +1875,36 @@ test("a channel or a plugin removed once something else is open says so and leav
       assert.equal(await told(), "Removed In-app", at);
     }
 
-    // One at a time, Back while the hub is slow puts the focus on the row it came from, and the answer takes that row away.
-    for (const [width, height] of [[834, 1112], [390, 844]]) {
-      for (const [name, words, sure] of [["In-app", "Remove In-app", "Remove"], ["WhatsApp", "Remove channel", "Remove channel"]]) {
-        const at = `${name} removed at ${width}, then Back`;
-        const row = `line:${name}`;
-        step(at);
-        await fresh(app, { width, height, opts: { inApp: true, slow: SLOW }, tab: "lines" });
-        await quiet();
-        await app.run(`(() => { const r = document.querySelector('.asx .alp .chrow[data-id="${row}"]'); r.focus(); r.click(); })()`);
-        await app.until(`!!document.querySelector('.asx.adet') && ${FOCUSED}.startsWith('h2:')`);
-        await ask(words, sure, at);
-        assert.ok(await press(app, ".u-confirm .u-sheet-f", "Cancel"), at);
-        await app.until(`!document.querySelector('.u-confirm')`);
-        await app.run(`(() => { const b = document.querySelector(${J(BACK)}); b.focus(); b.click(); })()`);
-        await app.until(`!document.querySelector('.asx.adet') && ${FOCUSED} === ${J("row:" + row)}`);
-        await early(at);
-        await answered();
-        assert.equal(await app.run(`!!document.querySelector('.asx .alp .chrow[data-id="${row}"]')`), false, `${at}: its row stays`);
-        assert.match(await app.run(FOCUSED), /^row:/, `${at}: the focus went with the row`);
-        assert.equal(await told(), `Removed ${name}`, at);
+    // One at a time, Back while the hub is slow puts the focus on the row it came from, and the answer takes that row away:
+    // at once, or later than the answer, as the hub sends the two apart.
+    for (const rowsLate of [0, ROWS_LATE]) {
+      for (const [width, height] of [[834, 1112], [390, 844]]) {
+        for (const [name, words, sure] of [["In-app", "Remove In-app", "Remove"], ["WhatsApp", "Remove channel", "Remove channel"]]) {
+          const at = `${name} removed at ${width}, then Back${rowsLate ? ", its row gone after the answer" : ""}`;
+          const id = `line:${name}`;
+          const row = `!!document.querySelector('.asx .alp .chrow[data-id="${id}"]')`;
+          await t.test(at, async () => {
+            step(at);
+            await fresh(app, { width, height, opts: { inApp: true, slow: SLOW, rowsLate }, tab: "lines" });
+            await quiet();
+            await app.run(`(() => { const r = document.querySelector('.asx .alp .chrow[data-id="${id}"]'); r.focus(); r.click(); })()`);
+            await app.until(`!!document.querySelector('.asx.adet') && ${FOCUSED}.startsWith('h2:')`);
+            await ask(words, sure, at);
+            assert.ok(await press(app, ".u-confirm .u-sheet-f", "Cancel"), at);
+            await app.until(`!document.querySelector('.u-confirm')`);
+            await app.run(`(() => { const b = document.querySelector(${J(BACK)}); b.focus(); b.click(); })()`);
+            await app.until(`!document.querySelector('.asx.adet') && ${FOCUSED} === ${J("row:" + id)}`);
+            await early(at);
+            if (rowsLate) {
+              await app.run(rowWatch(TOLD, row));
+              await outlasted(app, at);
+            }
+            await answered();
+            assert.equal(await app.run(row), false, `${at}: its row stays`);
+            assert.match(await app.run(FOCUSED), /^row:/, `${at}: the focus went with the row`);
+            assert.equal(await told(), `Removed ${name}`, at);
+          });
+        }
       }
     }
 
@@ -2309,6 +2327,16 @@ test("the Assistant at an iPad's width beside the sidebar: the list, then what i
 const SIDEWAYS = `[document.documentElement, ...[...document.querySelectorAll('.asx, .asx *')].filter((e) => /(auto|scroll)/.test(getComputedStyle(e).overflowX))].filter((e) => e.scrollWidth > e.clientWidth + 2).map((e) => (e.className || e.tagName) + ' +' + (e.scrollWidth - e.clientWidth))`;
 /** What has focus, as a test reads it: the open one's heading, a list row (by its id), or anything else by its tag. */
 const FOCUSED = `(() => { const a = document.activeElement; if (!a || a === document.body) return 'body'; if (a.matches('.asx .adp .adh h2')) return 'h2:' + a.textContent; if (a.matches('.asx .alp :is(.ait, .chrow)')) return 'row:' + (a.dataset.id || a.textContent.trim()); return a.tagName.toLowerCase() + ':' + (a.getAttribute('aria-label') || a.textContent.trim()).slice(0, 40); })()`;
+/** How long a row outlasts the answer that takes it away, in ms, where a test sends the two apart as the hub does. */
+const ROWS_LATE = 400;
+/** Watches, frame by frame, for how many frames a row (`row`) was still listed once the answer was said (`told`), until it goes. */
+const rowWatch = (told, row) => `(() => { const w = (window.__row = { frames: 0, gone: false }); const look = () => { if (window.__row !== w) return; if (!(${row})) return void (w.gone = true); if (${told}) w.frames++; requestAnimationFrame(look); }; look(); })()`;
+/** The row has gone, and outlasted its answer by more than the two frames the focus is looked at in: else nothing is tried. */
+const outlasted = async (app, at) => {
+  await app.until(`window.__row.gone`, 15_000);
+  const frames = await app.run(`window.__row.frames`);
+  assert.ok(frames > 3, `${at}: its row went ${frames} frames after the answer, so nothing is tried here`);
+};
 
 test("the Assistant at an iPad's 834 by keyboard: a row opens to its heading, Back returns to that row, Block keeps focus on what is open", async (t) => {
   const app = await openApp({ width: 834, height: 1112, signal: t.signal });

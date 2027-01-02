@@ -16,7 +16,7 @@ import { PhoneFoot } from "../kit/PhoneFoot";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { hasFeature } from "../features";
 import { Sheet } from "../kit/Sheet";
-import { current, refocus, useAs } from "./Assistant";
+import { current, refocus, refocusOnceGone, useAs } from "./Assistant";
 import type { Ctx } from "./Assistant";
 import { act, auditOf, heldBlob, readAttachment } from "./data";
 import type { AssistantData } from "./data";
@@ -281,11 +281,11 @@ function Request(props: { r: Row }): JSX.Element {
   /**
    * The request leaves Waiting: what was done is said with Undo, which takes the focus. Whom it names is read before the
    * hub is asked, as it was when pressed. `here`: it is still what is open (`ctx.stay`); if not, what was done is said
-   * and nothing closes. The focus then moves only if it is on nothing, as when the row it was on went with the request:
+   * and nothing closes. The focus then moves only if it is on nothing once `request` has gone, as when its row had it:
    * to the list's first row where the list is shown on its own, else to the heading of the page that is open.
    */
-  const leave = (here: boolean, text: string, entry: string | undefined) => {
-    if (!here) return say(text, entry), refocus(null, true);
+  const leave = (here: boolean, request: string, text: string, entry: string | undefined) => {
+    if (!here) return say(text, entry), refocusOnceGone(() => ctx.d.requests().some((r) => str(r.id) === request));
     ctx.pick("requests", null);
     sayWithUndo(text, entry, () => refocus());
   };
@@ -340,7 +340,7 @@ function Request(props: { r: Row }): JSX.Element {
     const out = await act("assistant.contact.approve", { request, access: accessArg(dr.tier, dr.caps), ...((pre ? to : dr.runs) ? { runs_at: pre ? to : dr.runs } : {}), ...(named ? { name: named } : {}), ...(pre ? { confirm_preapproval: true, preapproval: str(pre.id) } : {}), ...(messages.length ? { messages } : {}) });
     setBusy(false);
     if (!out.ok) return setWhy(out.reason, confirm), focusBack(pressed);
-    leave(here(), t("assistant.req.approvedAs", { name: whom, tier: TIER_NAME[tier] }), auditOf(out));
+    leave(here(), request, t("assistant.req.approvedAs", { name: whom, tier: TIER_NAME[tier] }), auditOf(out));
   };
   /** Several of a person's, some by SMS: each may be someone else's, so each is added by itself, or all shown. */
   const oneByOne = () => !!holder() && bySms() && !isGroup(props.r) && several() && holderTier() !== "blocked" && hasFeature("owner_sms_policy");
@@ -357,21 +357,23 @@ function Request(props: { r: Row }): JSX.Element {
     const runs = draft().runs;
     if (holderNeedsPlace() && !runs) return void setWhy(PLACES_WORDS.unset);
     const whom = holderName();
+    const request = id();
     const here = ctx.stay();
     setBusy(true);
     setWhy("");
-    const out = await act("assistant.contact.approve", { request: id(), contact: str(into.id), access: accessArg("read_only", null), ...(runs ? { runs_at: runs } : {}), ...(messages.length ? { messages } : {}) });
+    const out = await act("assistant.contact.approve", { request, contact: str(into.id), access: accessArg("read_only", null), ...(runs ? { runs_at: runs } : {}), ...(messages.length ? { messages } : {}) });
     setBusy(false);
     if (!out.ok) return void setWhy(out.reason);
     if (stays && here()) return void sayWithUndo(t("assistant.req.addedTo", { name: whom }), auditOf(out), () => refocus());
-    leave(here(), t("assistant.req.addedTo", { name: whom }), auditOf(out));
+    leave(here(), request, t("assistant.req.addedTo", { name: whom }), auditOf(out));
   };
   const block = async () => {
     const whom = nameIn();
+    const request = id();
     const here = ctx.stay();
-    const out = await act("assistant.contact.block", { request: id() });
+    const out = await act("assistant.contact.block", { request });
     if (!out.ok) return void setWhy(out.reason);
-    leave(here(), t("assistant.approved.blocked", { name: whom }), auditOf(out));
+    leave(here(), request, t("assistant.approved.blocked", { name: whom }), auditOf(out));
   };
   /** Said of the one shown: the hub refuses it if the match is another by then, which is shown with why. */
   const dismiss = async () => {
@@ -835,11 +837,12 @@ function Preapproved(props: { p: Row }): JSX.Element {
   const first = () => (str(props.p.name_hint) ? str(props.p.name_hint).split(" ")[0]! : "them");
   const revoke = async () => {
     const whom = named();
+    const preapproval = id();
     const here = ctx.stay();
-    const out = await act("assistant.contact.revoke_preapproval", { preapproval: id() });
+    const out = await act("assistant.contact.revoke_preapproval", { preapproval });
     if (!out.ok) return void setWhy(out.reason);
     const said = t("assistant.req.revoked", { name: whom });
-    if (!here()) return say(said, auditOf(out)), refocus(null, true);
+    if (!here()) return say(said, auditOf(out)), refocusOnceGone(() => ctx.d.preapprovals().some((p) => str(p.id) === preapproval));
     ctx.pick("requests", null);
     sayWithUndo(said, auditOf(out), () => refocus());
   };
