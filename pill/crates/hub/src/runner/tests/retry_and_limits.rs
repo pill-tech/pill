@@ -6775,6 +6775,31 @@ fn pill_router_serving_a_gated_model_again_wakes_its_held_turns() {
     assert!(!pill_router_may_serve_again(&watch_event(EventKind::ModelStateSet, RowKind::Model, "claude-opus-5-5", Actor::Hub, serde_json::json!({}))));
 }
 
+/// A machine seen again (every few minutes while it is connected, and as it
+/// comes or goes) has no node's tools read again. Whatever else is said of a
+/// node or a place does, and of a project only while its folders are sent.
+#[test]
+fn a_machine_only_seen_never_has_the_nodes_tools_read_again() {
+    let event = |kind: EventKind, row: RowKind| watch_event(kind, row, "a-row", Actor::Hub, serde_json::json!({}));
+    for project_folders in [false, true] {
+        assert!(!tools_may_change(&event(EventKind::NodeSeen, RowKind::Node), project_folders));
+        for (kind, row) in [
+            (EventKind::NodeToolsSet, RowKind::Node),
+            (EventKind::NodePaired, RowKind::Node),
+            (EventKind::NodeRevoked, RowKind::Node),
+            (EventKind::NodeVmSet, RowKind::Node),
+            (EventKind::NodeRetentionConfigured, RowKind::Node),
+            (EventKind::NodeSpotlightConfigured, RowKind::Node),
+            (EventKind::PlaceUpdated, RowKind::Place),
+            (EventKind::HubLocalNodeSet, RowKind::Workspace),
+        ] {
+            assert!(tools_may_change(&event(kind, row), project_folders), "{kind:?}");
+        }
+        assert_eq!(tools_may_change(&event(EventKind::ProjectArchived, RowKind::Project), project_folders), project_folders);
+        assert!(!tools_may_change(&event(EventKind::DeviceSeen, RowKind::Device), project_folders));
+    }
+}
+
 /// The Crpko incident (itm_01MAB3S574JANMQ1DXYZDAKFFR), as a held turn's
 /// look reads it: `claude-code` / `claude-opus-5-5` on pill-router, its
 /// legacy model row up (pill-router's limit never sets it), pill-router not

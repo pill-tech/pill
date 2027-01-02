@@ -842,6 +842,20 @@ fn slow_dispatch(thread: &ThreadId, event: &Event, now: Millis) -> Option<String
     (lag >= SLOW_DISPATCH_MS).then(|| format!("pill-hub: slow dispatch: thread={thread} member_origin={} lag_ms={lag}", member_started(event)))
 }
 
+/// Whether `event` may change what a node is sent of its tools
+/// ([`Runner::send_tools`]): a node's skills or MCP servers, which place is
+/// the hub's machine, or, while `project_folders` are sent (to a Mac that
+/// keeps them out of Spotlight), a project's: its own changed, or it was
+/// archived. Never a machine only seen: that comes every few minutes from
+/// each one connected, and moves nothing but when it was.
+fn tools_may_change(event: &Event, project_folders: bool) -> bool {
+    match event.kind {
+        EventKind::NodeSeen => false,
+        EventKind::NodeToolsSet | EventKind::HubLocalNodeSet => true,
+        _ => matches!(event.row.kind, RowKind::Place | RowKind::Node) || (project_folders && event.row.kind == RowKind::Project),
+    }
+}
+
 /// Whether `event` may say pill-router serves a held turn's model again:
 /// a sync of it, a model of it set, pill-router or the routing set.
 fn pill_router_may_serve_again(event: &Event) -> bool {
@@ -3373,16 +3387,10 @@ impl Runner {
         });
         let mut seen = std::collections::HashSet::new();
         placed_again.retain(|thread| seen.insert(thread.clone()));
-        // A node's skills or MCP servers changed, or which place is the
-        // hub's machine: each node whose tools changed is sent its settings
-        // again. One that is away is sent them when it is welcomed.
-        if events.iter().any(|event| {
-            matches!(event.row.kind, RowKind::Place | RowKind::Node)
-                || matches!(event.kind, pill_proto::EventKind::NodeToolsSet | pill_proto::EventKind::HubLocalNodeSet)
-                // A project's folders, sent to a Mac that keeps them out of
-                // Spotlight: its own changed, or it was archived.
-                || (event.row.kind == RowKind::Project && self.settings.sends_project_folders())
-        }) {
+        // Each node whose tools changed is sent its settings again. One that
+        // is away is sent them when it is welcomed.
+        let project_folders = self.settings.sends_project_folders();
+        if events.iter().any(|event| tools_may_change(event, project_folders)) {
             self.send_tools().await;
         }
         // A member asked a node to stop one of its VMs: the node is told.
