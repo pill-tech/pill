@@ -2452,7 +2452,7 @@ fn opening_words(opening: Option<&Opening>, turn_rules: &[String]) -> String {
 /// its list has changed.
 fn take_tools(node: &Arc<Node>, order: ToolsOrder) -> anyhow::Result<()> {
     let row = row_of(node, &order.thread)?;
-    node.store().set_tools(&row.thread, &order.tools)?;
+    aside(|| node.store().set_tools(&row.thread, &order.tools))?;
     node.shared.tools.list_changed(&row.thread);
     Ok(())
 }
@@ -2460,7 +2460,7 @@ fn take_tools(node: &Arc<Node>, order: ToolsOrder) -> anyhow::Result<()> {
 /// [`take_tools`], with the list the node holds under the order's hash.
 fn take_tools_ref(node: &Arc<Node>, order: ToolsRef) -> anyhow::Result<()> {
     let row = row_of(node, &order.thread)?;
-    node.store().set_tools_ref(&row.thread, &order.hash)?;
+    aside(|| node.store().set_tools_ref(&row.thread, &order.hash))?;
     node.shared.tools.list_changed(&row.thread);
     Ok(())
 }
@@ -2474,7 +2474,7 @@ fn keep_catalog(node: &Arc<Node>, catalog: ToolCatalog) {
     if own != catalog.hash {
         tracing::debug!(said = %catalog.hash, own = %own, "a list of tools whose hash, as this node reads it, is not the hub's: kept under the hub's");
     }
-    if let Err(err) = node.store().put_catalog(&catalog.hash, &catalog.tools) {
+    if let Err(err) = aside(|| node.store().put_catalog(&catalog.hash, &catalog.tools)) {
         tracing::warn!(error = %err, hash = %catalog.hash, "a list of tools was not kept");
     }
 }
@@ -3458,7 +3458,7 @@ async fn end_all_processes(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<
 /// The chats a thread's processes are up in: its own, and each of its slots'.
 fn chats_of(node: &Node, row: &ThreadRow) -> anyhow::Result<std::collections::BTreeSet<String>> {
     let mut chats = std::collections::BTreeSet::from([row.chat.clone()]);
-    chats.extend(node.store().harness_sessions(&row.thread)?.into_iter().map(|slot| slot.chat_id).filter(|chat| !chat.is_empty()));
+    chats.extend(aside(|| node.store().harness_sessions(&row.thread))?.into_iter().map(|slot| slot.chat_id).filter(|chat| !chat.is_empty()));
     Ok(chats)
 }
 
@@ -16035,6 +16035,125 @@ mod tests {
         node.store().take("a-harness", &serde_json::to_string(&harness).unwrap(), 1).unwrap();
         node.store().finish("a-harness", false, Some("no network")).unwrap();
         looks.of(&node, &ticks, "a harness asked for again", &["store::Store::take < drive::apply_at", "store::Store::take_again < drive::apply_at"], applied(harness)).await;
+
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    impl Looks {
+        /// Runs `work` twice: as [`Looks::of`], then for whether every look it
+        /// takes is kept aside itself ([`crate::held_store::asides`]), one
+        /// that comes after another in the same poll too.
+        async fn each_aside<T: Send + 'static, F: std::future::Future<Output = T> + Send + 'static>(&mut self, node: &Arc<Node>, ticks: &std::sync::atomic::AtomicU64, what: &str, expected: &[&str], work: impl Fn() -> F) -> T {
+            self.of(node, ticks, what, expected, work()).await;
+            let (came_to, looks) = crate::held_store::asides(work()).await;
+            self.wrong.extend(looks.iter().filter(|(_, aside)| !aside).map(|(from, _)| format!("{what}: not kept aside: {from}")));
+            self.wrong.extend(expected.iter().filter(|at| !looks.iter().any(|(from, _)| from.starts_with(**at))).map(|at| format!("{what}: never asked at {at}, only at {looks:?}")));
+            came_to
+        }
+    }
+
+    /// The premise of [`Looks::each_aside`]: a bare look after one kept aside,
+    /// in the same poll, is told from it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_bare_look_after_one_kept_aside_is_told() {
+        let place = crate::node::test_node::Place::new("bare-after-aside");
+        let node = place.node().await;
+        let thread = place.thread(node.store(), "looked-at", None).thread;
+        let on = node.clone();
+        let ((), looks) = crate::held_store::asides(async move {
+            row_of(&on, &thread).unwrap();
+            on.store().reads_only(&thread).unwrap();
+        })
+        .await;
+        let told: Vec<(&str, bool)> = looks.iter().map(|(from, aside)| (from.split(" < ").next().unwrap(), *aside)).collect();
+        assert_eq!(told, [("store::Store::thread", true), ("store::Store::reads_only", false)], "{looks:?}");
+        node.engine.shutdown().await;
+    }
+
+    /// As [`what_taking_a_frame_asks_of_a_held_store_stalls_nothing_else`],
+    /// for a list of tools the hub sends, and a thread's order that says its
+    /// tools or names such a list. What each does and refuses is as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_taking_tools_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("tools-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+        let row = place.thread(node.store(), "tools", None);
+        let named = |name: &str| vec![pill_proto::wire::ToolSpec { name: name.into(), ..Default::default() }];
+
+        let (listed, told) = (named("listed"), named("told"));
+        let catalog = ToolCatalog { hash: pill_proto::wire::tool_catalog_hash(&listed), tools: listed.clone() };
+        let keeps = || {
+            let (node, catalog) = (node.clone(), catalog.clone());
+            async move { keep_catalog(&node, catalog) }
+        };
+        looks.each_aside(&node, &ticks, "a list is kept", &["store::Store::put_catalog < drive::keep_catalog"], keeps).await;
+        assert!(node.store().has_catalog(&catalog.hash).unwrap());
+        // As the hub's line takes it: no look comes before it.
+        let taken = || {
+            let (node, frame) = (node.clone(), HubFrame::ToolCatalog(catalog.clone()));
+            let raw = serde_json::to_string(&frame).unwrap();
+            async move { take_from(&node, frame, raw, None).await }
+        };
+        looks.each_aside(&node, &ticks, "a list comes", &["store::Store::put_catalog < drive::keep_catalog < drive::take_from"], taken).await;
+
+        let says = || {
+            let (node, order) = (node.clone(), ToolsOrder { id: "says".into(), thread: row.thread.clone(), tools: told.clone() });
+            async move { take_tools(&node, order) }
+        };
+        let at = ["store::Store::thread < drive::row_of < drive::take_tools", "store::Store::set_tools < drive::take_tools"];
+        looks.each_aside(&node, &ticks, "a thread's tools", &at, says).await.unwrap();
+        assert_eq!(node.store().tools(&row.thread).unwrap(), told);
+
+        let names = |hash: &str| {
+            let (node, order) = (node.clone(), ToolsRef { id: "names".into(), thread: row.thread.clone(), hash: hash.into() });
+            move || {
+                let (node, order) = (node.clone(), order.clone());
+                async move { take_tools_ref(&node, order) }
+            }
+        };
+        let at = ["store::Store::thread < drive::row_of < drive::take_tools_ref", "store::Store::set_tools_ref < drive::take_tools_ref"];
+        let refused = looks.each_aside(&node, &ticks, "a list not held", &at, names("not held")).await.unwrap_err();
+        assert!(refused.to_string().starts_with(TOOL_CATALOG_MISSING), "{refused:#}");
+        assert_eq!(node.store().tools(&row.thread).unwrap(), told, "nothing is changed");
+        looks.each_aside(&node, &ticks, "a thread's list", &at, names(&catalog.hash)).await.unwrap();
+        assert_eq!(node.store().tools(&row.thread).unwrap(), listed);
+
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// As [`what_a_turns_start_asks_of_a_held_store_stalls_nothing_else`], for
+    /// the chats whose processes end as a thread moves into an Isolated VM.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_move_into_a_vm_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("moves-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+        let row = thread_in_engine(&place, &node, "moves").await;
+        left_draining(&node, &row.thread, "codex");
+        let slots = node.store().harness_sessions(&row.thread).unwrap();
+        let all: std::collections::BTreeSet<String> = slots.into_iter().map(|slot| slot.chat_id).chain([row.chat.clone()]).collect();
+        assert_eq!(all.len(), 2, "the premise: a chat of its own and a slot's");
+        assert!(!node.shared.vm.keep_in(row.thread.as_str()).unwrap(), "the premise: not settled in yet");
+
+        let asked = || {
+            let (node, row) = (node.clone(), row.clone());
+            async move { chats_of(&node, &row) }
+        };
+        let chats = looks.each_aside(&node, &ticks, "a thread's chats", &["store::Store::harness_sessions < drive::chats_of"], asked).await.unwrap();
+        assert_eq!(chats, all);
+
+        let settles = || {
+            let (node, row) = (node.clone(), row.clone());
+            async move { settle_in_vm(&node, &row, Duration::from_secs(5), |_| false).await }
+        };
+        let at = ["store::Store::harness_sessions < drive::chats_of < drive::end_all_processes", "store::Store::harness_sessions < drive::chats_of < drive::end_all_for_vm_by"];
+        looks.each_aside(&node, &ticks, "a thread settles in a VM", &at, settles).await.unwrap();
+        assert!(node.shared.vm.keep_in(row.thread.as_str()).unwrap(), "settled in");
 
         node.engine.shutdown().await;
         looks.none_wrong();

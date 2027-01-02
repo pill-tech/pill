@@ -75,20 +75,27 @@ impl Drop for Waits<'_> {
 /// The node's functions a look at the store came through, the store's own
 /// that was asked first: `store::Store::thread < drive::watch_run < …`.
 fn named(from: &Backtrace) -> String {
+    let mut names = own_functions(from);
+    // How a wait is kept off the runtime is no part of where it came from.
+    names.retain(|name| !(name.starts_with("held_store::") || name == ASIDE || name == "store::Store::db"));
+    names.dedup();
+    let inner = names.iter().take_while(|name| name.starts_with("store::")).count().saturating_sub(1);
+    names[inner..].join(" < ")
+}
+
+/// [`crate::vm::driver::aside`], as [`own_functions`] names it.
+const ASIDE: &str = "vm::driver::aside";
+
+/// The node's functions a backtrace came through, the innermost first.
+fn own_functions(from: &Backtrace) -> Vec<String> {
     let text = from.to_string();
-    let mut names: Vec<String> = Vec::new();
+    let mut names = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let at = lines.next_if(|next| next.trim_start().starts_with("at "));
-        let Some(name) = own_function(line).or_else(|| own_bare_function(line, at?)) else { continue };
-        // How a wait is kept off the runtime is no part of where it came from.
-        let passed = name.starts_with("held_store::") || name == "vm::driver::aside" || name == "store::Store::db";
-        if !passed && names.last() != Some(&name) {
-            names.push(name);
-        }
+        names.extend(own_function(line).or_else(|| own_bare_function(line, at?)));
     }
-    let inner = names.iter().take_while(|name| name.starts_with("store::")).count().saturating_sub(1);
-    names[inner..].join(" < ")
+    names
 }
 
 /// The node's function a line of a backtrace names, its closures counted as
@@ -521,6 +528,28 @@ pub(crate) async fn steps<T: Send + 'static>(node: &Arc<Node>, ticks: &AtomicU64
 /// The looks among `steps` the runtime stood still for.
 pub(crate) fn stalled(steps: &[(String, bool)]) -> Vec<&str> {
     steps.iter().filter(|(_, stalled)| *stalled).map(|(from, _)| from.as_str()).collect()
+}
+
+/// Runs `work` on the runtime, the store held by none, and says of each look
+/// it takes at it where it came from and whether that was within an
+/// [`crate::vm::driver::aside`]. Once one look of a poll was, the runtime's
+/// other tasks are off its thread until the poll is over, and [`steps`] sees
+/// no later look of that poll stall them, kept aside or not: this does.
+pub(crate) async fn asides<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> (T, Vec<(String, bool)>) {
+    let (asks, asked) = mpsc::channel();
+    let work = tokio::spawn(ASKS.scope(asks, work));
+    let mut looks = Vec::new();
+    loop {
+        match asked.recv_timeout(Duration::from_secs(60)) {
+            Ok(ask) => {
+                looks.push((named(&ask.from), own_functions(&ask.from).iter().any(|name| name == ASIDE)));
+                ask.go.send(()).unwrap();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("neither over nor at the store; before it: {looks:?}"),
+        }
+    }
+    (work.await.unwrap(), looks)
 }
 
 /// What `beside` comes to on the runtime while `holder`, on a thread of its
