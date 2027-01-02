@@ -3947,12 +3947,14 @@ pub enum SeedFailKind {
     /// The hub, the forge, a key or the project's settings: would fail at
     /// every provider alike.
     Hub,
-    /// The hub's bulk uploads ([`crate::sandboxes::BulkUploadLimiter`]) had no
-    /// place for it in time, at any provider: another would keep it waiting
-    /// as long, and nothing was asked of the sandbox.
+    /// It waited for the hub's bulk uploads, over all providers
+    /// ([`crate::sandboxes::BulkWait::Hub`]), until its time was up: another
+    /// would keep it waiting as long, and nothing was asked of the sandbox.
     HubBusy,
-    /// Its provider's uploads had their whole share of those all that time:
-    /// another may do, and nothing was asked of the sandbox either.
+    /// It waited for its own provider's share of those, held by uploads as
+    /// slow as that provider's line ([`crate::sandboxes::BulkWait::Provider`]),
+    /// whether or not the hub had another place by then: another provider may
+    /// do, and nothing was asked of the sandbox either.
     ShareBusy,
     /// The sandbox (its workspace, what it was sent, its checkout) or the
     /// way to it: a fresh one elsewhere may do.
@@ -4119,12 +4121,14 @@ async fn discard(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &st
 
 /// A place among the hub's bulk uploads ([`crate::sandboxes::BulkUploadLimiter`])
 /// for what is sent to `provider`, waited for until `until`. Past that, the
-/// seeding is out of time, and whether the hub had none for any provider or
-/// this one its whole share while another had room.
+/// seeding is out of time, and which kept it: the hub's uploads to every
+/// provider, or those to this one ([`crate::sandboxes::BulkWait`]).
 async fn bulk_place(sandboxes: &Sandboxes, provider: &SandboxProvider, until: tokio::time::Instant) -> Result<crate::sandboxes::BulkUploadPermit, SeedError> {
-    let bulk = sandboxes.bulk_uploads();
-    tokio::time::timeout_at(until, bulk.acquire(provider.id.as_str())).await.map_err(|_| {
-        let kind = if bulk.available() == 0 { SeedFailKind::HubBusy } else { SeedFailKind::ShareBusy };
+    sandboxes.bulk_uploads().acquire_by(provider.id.as_str(), until).await.map_err(|kept| {
+        let kind = match kept {
+            crate::sandboxes::BulkWait::Hub => SeedFailKind::HubBusy,
+            crate::sandboxes::BulkWait::Provider => SeedFailKind::ShareBusy,
+        };
         SeedError { kind, why: SEEDING_TIMED_OUT.into() }
     })
 }
@@ -4909,6 +4913,12 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
     };
     if behind {
         guest.times.sent_whole.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    // It was cloned in time, so what the sandbox came with took the rest:
+    // packing it with none left would fail as the hub's doing, and no other
+    // provider be tried.
+    if until <= tokio::time::Instant::now() {
+        return Err(SeedError::sandbox(SEEDING_TIMED_OUT.into()).into());
     }
     cloned = packed_whole(seed, limits, guest.times, cloned, until).await?;
     let (gname, gmail) = identity_args(seed);
@@ -10515,6 +10525,31 @@ PATH="${PATH#*:}" exec git "$@"
         }
     }
 
+    /// An update that took all the seeding had left is the sandbox's failure,
+    /// for the next provider to be tried: all of it is not packed after, which
+    /// would fail for want of time as the hub's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_update_that_took_the_rest_of_the_time_is_the_sandboxs_failure() {
+        let s = Seeding::new("seed-update-took-all");
+        let seed = required(URL, "site", None);
+        s.again(&seed).await;
+        s.forge.commit("two\n");
+        std::fs::write(s.here.join("update.lost"), RAN_PAST).unwrap();
+        let (total, times) = (Duration::from_secs(8), SeedTimes::default());
+        let limits = SeedLimits { total, ..s.forge.limits.clone() };
+        let at = s.workspace().display().to_string();
+        let late = async {
+            tokio::time::sleep(total + Duration::from_millis(500)).await;
+            std::fs::write(s.here.join("update.lost.at"), "").unwrap();
+        };
+        let (fail, ()) = tokio::join!(seed_with(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed), &[], &limits, SendRetry::PROD, &times, SeedInto::Thread), late);
+        let fail = fail.unwrap_err();
+        assert_eq!(fail.kind, SeedFailKind::Sandbox, "{fail:?}");
+        assert!(fail.why.ends_with(SEEDING_TIMED_OUT), "{}", fail.why);
+        assert_eq!(s.execs("update"), 1);
+        assert!(times.pack.0.lock().unwrap().is_empty(), "nothing packed");
+    }
+
     /// Where the whole clone then finds what a cut update left in its way,
     /// the seeding says the cut, which may pass, not what was in the way.
     #[tokio::test]
@@ -11343,14 +11378,16 @@ PATH="${PATH#*:}" exec git "$@"
     }
 
     /// A seeding whose clone had no place to be sent by its deadline says
-    /// which it waited for, the hub's or its provider's share of it, as one
-    /// that may pass: whether its repository is needed or not, sent whole or
-    /// in pieces. It is never left out for it, nothing is sent, and the
-    /// sandbox is asked to remove nothing.
+    /// which it waited for, the hub's or its provider's share of it (the
+    /// hub's last place taken too or not), as one that may pass: whether its
+    /// repository is needed or not, sent whole or in pieces. It is never left
+    /// out for it, nothing is sent, and the sandbox is asked to remove nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_seeding_that_waited_for_its_place_is_not_the_sandboxs_failure() {
-        let cases = [(true, true, SeedFailKind::HubBusy), (false, false, SeedFailKind::HubBusy), (true, false, SeedFailKind::ShareBusy), (false, true, SeedFailKind::ShareBusy)];
-        futures_util::future::join_all(cases.map(|(whole, needed, kind)| async move {
+        use SeedFailKind::{HubBusy, ShareBusy};
+        // By whom the hub's four places are held: its provider, and others.
+        let cases = [(true, true, [0, 4], HubBusy), (false, false, [0, 4], HubBusy), (true, false, [3, 0], ShareBusy), (false, true, [3, 0], ShareBusy), (true, true, [3, 1], ShareBusy), (false, false, [3, 1], ShareBusy)];
+        futures_util::future::join_all(cases.map(|(whole, needed, [own, others], kind)| async move {
             let s = Seeding::new("seed-no-place");
             if whole {
                 std::fs::write(s.here.join("tar.takes"), "").unwrap();
@@ -11360,10 +11397,8 @@ PATH="${PATH#*:}" exec git "$@"
             // On the hub already: its time goes on the wait alone.
             drop(s.forge.fetch(&seed).await.unwrap());
             let bulk = s.sandboxes.bulk_uploads();
-            let mut held: Vec<_> = (0..bulk.provider_limit()).map(|_| bulk.try_acquire(s.provider.id.as_str()).unwrap()).collect();
-            if kind == SeedFailKind::HubBusy {
-                held.push(bulk.try_acquire("elsewhere").unwrap());
-            }
+            let mut held: Vec<_> = (0..own).map(|_| bulk.try_acquire(s.provider.id.as_str()).unwrap()).collect();
+            held.extend((0..others).map(|n| bulk.try_acquire(["elsewhere", "another"][n % 2]).unwrap()));
             let fail = s.seed_within(std::slice::from_ref(&seed), Duration::from_secs(8), PLENTY).await.unwrap_err();
             assert_eq!(fail.kind, kind, "whole {whole}, needed {needed}: {fail:?}");
             assert!(fail.why.contains("could not be seeded") && fail.why.contains("timed out") && crate::runner::sandbox_says_transient(&fail.why), "{}", fail.why);

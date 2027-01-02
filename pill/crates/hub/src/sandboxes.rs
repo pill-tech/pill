@@ -401,6 +401,17 @@ pub struct BulkUploadLimiter {
     base: Arc<tokio::sync::Semaphore>,
 }
 
+/// What kept an upload without a place until its time was up
+/// ([`BulkUploadLimiter::acquire_by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkWait {
+    /// The uploads to its own provider, which had their whole share: one to
+    /// another provider does not wait for those.
+    Provider,
+    /// Those of every provider together: one to another would wait as long.
+    Hub,
+}
+
 /// One bulk upload's place among the hub's ([`BulkUploadLimiter`]), held
 /// until dropped: the hub's given back first, as it was taken last.
 pub struct BulkUploadPermit {
@@ -475,6 +486,21 @@ impl BulkUploadLimiter {
     pub async fn acquire(&self, provider: &str) -> BulkUploadPermit {
         let share = self.share(provider).acquire_owned().await.expect("never closed");
         BulkUploadPermit { _global: self.sem.clone().acquire_owned().await.expect("never closed"), _provider: share }
+    }
+
+    /// [`BulkUploadLimiter::acquire`], until `until`. Err: which of the two
+    /// it waited for the longer. Never told by whether the hub has a place
+    /// free as its time is up: with one provider's share held by slow
+    /// uploads, any one upload elsewhere takes the last place, and those
+    /// waiting for that share would read as waiting for the hub.
+    pub async fn acquire_by(&self, provider: &str, until: tokio::time::Instant) -> Result<BulkUploadPermit, BulkWait> {
+        let began = tokio::time::Instant::now();
+        // Where the hub has one place in all, a provider's share is all of it.
+        let own = if self.limit > 1 { BulkWait::Provider } else { BulkWait::Hub };
+        let share = tokio::time::timeout_at(until, self.share(provider).acquire_owned()).await.map_err(|_| own)?.expect("never closed");
+        let shared = tokio::time::Instant::now();
+        let global = tokio::time::timeout_at(until, self.sem.clone().acquire_owned()).await.map_err(|_| if shared - began > shared.elapsed() { own } else { BulkWait::Hub })?;
+        Ok(BulkUploadPermit { _global: global.expect("never closed"), _provider: share })
     }
 
     /// The turn of a warm base to be sent its repositories, waited for in
@@ -21863,6 +21889,44 @@ esac
                 assert_eq!(bulk.share(provider).available_permits(), share, "{limit}: {provider}'s share is whole again");
             }
         }
+    }
+
+    /// An upload with no place in time says what kept it: its provider's own
+    /// uploads, though the hub's last place was taken too, or every
+    /// provider's, whichever it waited for the longer. It keeps neither.
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_late_for_its_place_says_which_line_kept_it() {
+        let by = |s| tokio::time::Instant::now() + Duration::from_secs(s);
+        let bulk = BulkUploadLimiter::new(4);
+        let mut own: Vec<_> = (0..3).map(|_| bulk.try_acquire("slow").unwrap()).collect();
+        assert_eq!(bulk.acquire_by("slow", by(5)).await.err(), Some(BulkWait::Provider), "the hub has room");
+        let last = bulk.try_acquire("other").unwrap();
+        assert_eq!(bulk.available(), 0);
+        assert_eq!(bulk.acquire_by("slow", by(5)).await.err(), Some(BulkWait::Provider), "the hub has none either");
+        assert_eq!(bulk.acquire_by("next", by(5)).await.err(), Some(BulkWait::Hub));
+
+        // Its share had late, or soon, and the hub's place never: another's
+        // upload, ahead of it in the hub's line, has the one let go.
+        for (after, kept) in [(4, BulkWait::Provider), (1, BulkWait::Hub)] {
+            let let_go = async {
+                tokio::time::sleep(Duration::from_secs(after)).await;
+                drop(own.pop());
+            };
+            let (late, next, ()) = tokio::join!(bulk.acquire_by("slow", by(5)), bulk.acquire_by("next", by(60)), let_go);
+            assert_eq!(late.err(), Some(kept), "{after}");
+            drop(next.expect("had as it was let go"));
+            own.push(bulk.try_acquire("slow").expect("nothing kept by what was late"));
+        }
+        drop((own, last));
+        assert!(bulk.acquire_by("slow", by(5)).await.is_ok());
+        assert_eq!((bulk.available(), bulk.share("slow").available_permits()), (4, 3));
+
+        let one = BulkUploadLimiter::new(1);
+        let held = one.try_acquire("slow").unwrap();
+        for provider in ["slow", "next"] {
+            assert_eq!(one.acquire_by(provider, by(5)).await.err(), Some(BulkWait::Hub), "{provider}: there is no other place");
+        }
+        drop(held);
     }
 
     /// However many ask at once, no more than the bound have a place, and

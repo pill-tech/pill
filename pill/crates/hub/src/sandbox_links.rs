@@ -6341,8 +6341,9 @@ impl SandboxLinks {
         // One its thread's own repository could not be seeded into is let
         // go at once, never left billed, and never the one the thread
         // starts in half seeded: the sandbox failing, the next provider
-        // tried; the hub, the forge or the settings failing (as they would
-        // anywhere), said at once. Only its sandbox's own failure is held
+        // tried, as where its provider's own uploads kept it waiting; the
+        // hub, the forge or the settings failing (as they would anywhere),
+        // said at once. Only its sandbox's own failure is held
         // against the warm base it came from ([`Making::unseeded`]): never a
         // wait for the hub's bulk uploads.
         *fails = "seed_failed";
@@ -11502,6 +11503,7 @@ exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs";
     if [ -n "$x" ]; then printf 'starting\nthe sandbox server stopped as it started (exit %s)\n' "$x" >&2; exit 3; fi
     rm -f "$here/deaf"; if [ -f "$here/revoked-late" ]; then mv "$here/revoked-late" "$here/revoked"; fi
     echo "$id" >> "$here/started"; exit 0 ;;
+  *'base64 -d > "$d/$1"'*) me=$(basename "$0"); if [ -f "$here/unsent-$me" ]; then echo "$id" >> "$here/unsent"; cat "$here/unsent-$me"; exit 1; fi; exit 0 ;;
   esac ;;
 resume) shift; id="$1"; echo "$id" >> "$here/resumes"
   if [ -f "$here/expire" ]; then echo '{"error":{"code":"snapshot_expired","message":"the snapshot is gone"}}'; exit 1; fi
@@ -13981,6 +13983,101 @@ esac
             links.ensure_ready(&last, &at, opts).await.unwrap();
             assert_eq!((links.binding(&last).unwrap().provider, w.noted("from-base").len()), (warm.id.clone(), booted + 3), "booted from again");
             assert_eq!(repos().as_ref(), Some(&base));
+        }
+
+        /// A thread whose repository cannot be sent to the first provider in
+        /// time has its sandbox there destroyed and is made at the next: where
+        /// that provider's line is so slow that its own uploads held its share
+        /// throughout, though an upload elsewhere had the hub's last place as
+        /// the time ran out, and where the way to it broke. With none left,
+        /// what each said is said. The first is held to nothing after: it is
+        /// where the next thread is made.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_clone_a_slow_or_broken_provider_kept_out_is_sent_to_the_next() {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let forge = crate::sandbox_git::tests::Remote::new("slow-provider");
+            // More than one piece, so it takes a place.
+            forge.commit_noise(crate::sandbox_git::PIECE + 1);
+            let limits = crate::sandbox_git::SeedLimits { total: Duration::from_secs(10), ..forge.limits.clone() };
+            let mut w = World::start_with("slow-provider", clock.clone(), clock, |config| config.sandbox_seed = limits).await;
+            let opts = w.project_with_a_repo().await;
+            let other = w.another_provider("Other Cloud", false).await;
+            let at = [w.provider.clone(), other.clone()];
+            w.tell("workspace", "/work/here\n");
+            let links = w.links().clone();
+            let counts = |w: &World| (w.noted("created").len(), w.noted("destroyed").len());
+
+            // Every place taken, three by the first provider's own uploads.
+            let own = w.share_taken(&at[0]);
+            let last = links.sandboxes().bulk_uploads().try_acquire("elsewhere").unwrap();
+            assert_eq!(links.sandboxes().bulk_uploads().available(), 0);
+            let slow = w.thread("Slow").await;
+            let quick = async {
+                // The upload elsewhere is done while the next one waits.
+                until("the next provider is tried", || w.noted("created").len() == 2).await;
+                drop(last);
+            };
+            let (made, ()) = tokio::join!(links.ensure_ready(&slow, &at, opts.clone()), quick);
+            made.expect("made at the next provider");
+            assert_eq!(links.binding(&slow).unwrap().provider, other.id);
+            assert_eq!(counts(&w), (2, 1), "the one at the first destroyed");
+            drop(own);
+
+            // The way to the first breaks as the clone is sent.
+            let broke = r#"{"error":{"code":"network","message":"connection reset by peer"}}"#;
+            let plugin = |p: &SandboxProvider| Path::new(&p.plugin).file_name().unwrap().to_string_lossy().into_owned();
+            let unsent = at.each_ref().map(|p| format!("unsent-{}", plugin(p)));
+            w.tell(&unsent[0], broke);
+            let broken = w.thread("Broken").await;
+            links.ensure_ready(&broken, &at, opts.clone()).await.expect("made at the next provider");
+            assert_eq!(links.binding(&broken).unwrap().provider, other.id);
+            assert!(!w.noted("unsent").is_empty(), "it was sent to the first");
+            assert_eq!(counts(&w), (4, 2));
+
+            // The next refuses it too: both are said, and neither is left.
+            w.tell(&unsent[1], r#"{"error":{"code":"unavailable","message":"the gateway is down"}}"#);
+            let nowhere = w.thread("Nowhere").await;
+            let why = links.ensure_ready(&nowhere, &at, opts.clone()).await.unwrap_err();
+            let (first, second) = why.split_once(&format!("; {}: ", other.name)).unwrap_or_else(|| panic!("each provider's own reason: {why}"));
+            assert!(first.contains(&format!("sandbox: {}: ", at[0].name)) && first.contains("could not be seeded") && first.contains("connection reset by peer"), "{why}");
+            assert!(second.contains("could not be seeded") && second.contains("the gateway is down"), "{why}");
+            assert!(crate::runner::sandbox_says_transient(&why.to_lowercase()), "{why}");
+            assert_eq!(counts(&w), (6, 4));
+            assert!(links.binding(&nowhere).is_none() && links.live(&nowhere).is_none());
+
+            for unsent in &unsent {
+                std::fs::remove_file(w.here.join(unsent)).unwrap();
+            }
+            links.ensure_ready(&nowhere, &at, opts).await.expect("made once it is back");
+            assert_eq!(links.binding(&nowhere).unwrap().provider, at[0].id, "the first is tried first again");
+            assert_eq!(counts(&w), (7, 4));
+        }
+
+        /// A repository its forge refuses, or does not have, fails the thread
+        /// at the first provider: no other has a sandbox made only to fail on
+        /// the same, and the one made is destroyed.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_repository_no_provider_could_be_seeded_with_is_tried_at_one() {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let dir = crate::sandbox_git::tests::scratch("refused-by-its-forge");
+            let git = dir.join("git");
+            crate::sandbox_git::tests::exec_ready_script(&git, "#!/bin/sh\ncat \"$(dirname \"$0\")/says\" >&2\nexit 128\n");
+            let program = git.display().to_string();
+            let mut w = World::start_with("refused-by-its-forge", clock.clone(), clock, |config| config.sandbox_seed.git = program).await;
+            let opts = w.project_with_a_repo().await;
+            let other = w.another_provider("Other Cloud", false).await;
+            let at = [w.provider.clone(), other];
+            w.tell("workspace", "/work/here\n");
+            let refusals = ["fatal: Authentication failed for 'https://github.com/acme/site/'", "remote: Repository not found.", "fatal: couldn't find remote ref refs/heads/gone"];
+            for (n, says) in refusals.into_iter().enumerate() {
+                std::fs::write(dir.join("says"), format!("{says}\n")).unwrap();
+                let thread = w.thread("Refused").await;
+                let why = w.links().ensure_ready(&thread, &at, opts.clone()).await.unwrap_err();
+                assert!(why.contains("could not be seeded") && !why.contains("Other Cloud: "), "{says}: {why}");
+                assert_eq!((w.noted("created").len(), w.noted("destroyed").len()), (n + 1, n + 1), "{says}: no other tried");
+                assert!(w.links().binding(&thread).is_none(), "{says}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// A bootstrap its plugin stopped past its time says so to the turn
