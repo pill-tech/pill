@@ -5,7 +5,7 @@
 //     line under it, when it has one: the demo's have none), and its time ends on the row's end edge; New thread stands
 //     at the head's end;
 //   - a project's column: Show N more's token reads "8 unread" (the unread ones it folds away) in that order, the
-//     column's and its rows' end insets are the same in both directions, and no row ends under the sidebar's drag edge;
+//     column's and its rows' end insets are the same in both directions, and no thread row ends under the drag edge;
 //   - an outcome's pane (`.main`): its insets the same in both directions.
 // What each measured goes to notes.json; it exits 1 when a reading is wrong, or missing where its view has it (a
 // phone's Home is not measured, and its column has no drag edge).
@@ -35,7 +35,7 @@ const VIEWS = [
 ];
 /** Threads made in the project, newest first in its column, so they push the demo's own under Show N more. */
 const CHECKS = 8;
-/** What Show N more then reads: the unread among the threads it folds away, most of them the demo's own. */
+/** What Show N more then reads: the demo's own unread threads, folded away (one made with no message counts as read). */
 const UNREAD = "8 unread";
 const TITLES = ["Plan the offsite", "Renew the domain before the end of the month", "Gym schedule", "Tax documents"];
 
@@ -60,9 +60,13 @@ const COLUMN = `(() => {
   const col = document.querySelector('.app > .col');
   if (!col) return null;
   const rtl = getComputedStyle(col).direction === 'rtl', cb = col.getBoundingClientRect();
-  const row = [...col.querySelectorAll('li.trw > .row')].find((e) => e.checkVisibility())?.getBoundingClientRect();
+  const rows = [...col.querySelectorAll('li.trw > .row')].filter((e) => e.checkVisibility())
+    .map((e) => e.getBoundingClientRect());
+  const row = rows[0];
   const split = document.querySelector('.app > .sb-split')?.getBoundingClientRect();
-  const over = row && split ? r1(rtl ? split.right - row.left : row.right - split.left) : null;
+  // Of every thread row in view, the one that reaches furthest under it.
+  const under = (row) => (rtl ? split.right - row.left : row.right - split.left);
+  const over = row && split ? r1(Math.max(...rows.map(under))) : null;
   const unread = document.querySelector('.app > .col .sb-unread bdi');
   let order = null;
   if (unread) {
