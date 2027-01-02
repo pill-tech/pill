@@ -9933,6 +9933,7 @@ PATH="$CUT_PATH" exec rm "$@"
     /// its thread may not have are gone before all else, and said; those it
     /// has, and the rest of the node's cache, are as they were. Nothing is
     /// removed from one a thread has worked in, nor as one is looked at again.
+    #[cfg(unix)]
     #[tokio::test]
     async fn skills_a_thread_may_not_have_are_gone_before_it_starts() {
         use std::os::unix::fs::PermissionsExt;
