@@ -251,7 +251,12 @@ export class Stage {
     private play: Play,
     private o: StageOptions = {},
   ) {
-    this.mo = new MutationObserver(() => ((this.lit = null), this.wake()));
+    this.mo = new MutationObserver(() => {
+      this.lit = null;
+      // what is there is in the other theme: it is drawn whole, never in bands over that
+      this.drawn = false;
+      this.wake();
+    });
     this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode", "data-u-look"] });
     document.addEventListener("visibilitychange", this.back);
     if (typeof IntersectionObserver !== "undefined") {

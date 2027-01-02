@@ -156,6 +156,17 @@ function sharpened(cv, n, shown, spp, [w, h] = [W, H]) {
   assert.deepEqual(cv.shown.slice(shown).map((s) => [s.from === bands[0].cv, s.at]), [[true, bands.at(-1).at]], "shown once, whole");
   assert.deepEqual([cv.width, cv.height], [w * CLEAN, h * CLEAN]);
 }
+/** What was drawn from the `n`th drawing on is one whole picture, and then a finer one over it, band by band from the top. */
+function wholeThenFiner(cv, n) {
+  const [whole, ...bands] = e().draws.slice(n);
+  assert.deepEqual([whole.cv === cv, whole.band], [true, undefined], "whole");
+  let row = 0;
+  for (const b of bands) {
+    assert.deepEqual([b.cv === cv, b.band?.[0]], [true, row], "finer, from the top");
+    row += b.band[1];
+  }
+  assert.equal(row, H * 2, "all of it");
+}
 /** A ring on a device found too slow, named, and part of the way through being drawn clean; `half`: the last band of it. */
 function halfway() {
   const it = ring();
@@ -447,14 +458,35 @@ for (const [what, meanwhile] of [
   stage.wake();
   meanwhile();
   quiet();
-  const [whole, ...bands] = e().draws.slice(n);
-  assert.deepEqual([whole.cv === cv, whole.band], [true, undefined], "whole");
-  let row = 0;
-  for (const b of bands) {
-    assert.deepEqual([b.cv === cv, b.band?.[0]], [true, row], "finer, from the top");
-    row += b.band[1];
-  }
-  assert.equal(row, H * 2, "all of it");
+  wholeThenFiner(cv, n);
+});
+
+// ── Another theme ───────────────────────────────────────────────────────────────────────────────────────────────────
+for (const [what, before, meanwhile] of [
+  ["at rest", quiet, () => {}],
+  ["while it is being drawn finer", () => {
+    while (!e().draws.at(-1)?.band) frame(16);
+    const { band, height } = e().draws.at(-1);
+    assert.ok(band[0] + band[1] < height, "part of the way");
+  }, () => {}],
+  ["at rest, while the chip is not done with the last drawing", quiet, () => {
+    e().behind = true;
+    play(16, 3);
+    e().behind = false;
+  }],
+  ["at rest and out of sight, and scrolled back", () => (quiet(), globalThis.__seen(false)), () => {
+    play(16, 3);
+    globalThis.__seen(true);
+  }],
+]) test(`another theme ${what}: first drawn whole, and then finer band by band`, () => {
+  const { cv } = ring();
+  before();
+  const n = e().draws.length;
+  assert.ok(e().draws[n - 1].band, "what is there was drawn finer in bands");
+  globalThis.__themed();
+  meanwhile();
+  quiet();
+  wholeThenFiner(cv, n);
 });
 
 // ── What is measured while nothing is drawn ─────────────────────────────────────────────────────────────────────────
