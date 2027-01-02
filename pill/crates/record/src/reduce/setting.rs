@@ -4379,8 +4379,9 @@ fn new_project_hands_over(mine: &Reaching, a: &ProjectCreate) -> R<()> {
 /// threads, a gate or items), a project's repositories as written
 /// (`project::repos_ok`: no key in an address), a member's own screens
 /// ([`ui_prefs_checked`]), what a Mac keeps out of Spotlight
-/// (`spotlight::changes`), and a folder of past sessions' path and harness
-/// (`setup::source_add_checked`). Nothing is written;
+/// (`spotlight::changes`), a folder of past sessions' path and harness
+/// (`setup::source_add_checked`), and the machine a device is to run on
+/// (`pairing::a_devices_machine`), never the device. Nothing is written;
 /// anything else is checked by his yes, as before.
 fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command, directed: bool) -> R<()> {
     match command {
@@ -4473,6 +4474,12 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // or on his direct word.
         Command::WorkspaceSetDefaultModel(a) if a.speed.as_deref().is_some_and(super::run::non_standard_speed) => no(Rejected::MembersOnly { command: "workspace.set_default_model".into() }),
         Command::WorkspaceSetAssistantModel(a) if a.speed.as_deref().is_some_and(super::run::non_standard_speed) => no(Rejected::MembersOnly { command: "workspace.set_assistant_model".into() }),
+        // A server an agent manages, which no device runs on: the thread is
+        // told of this one, its project's (`machines_seen`, before this).
+        // The device is not weighed here: no refusal tells a thread that
+        // one is not there, or is signed out. His yes weighs it
+        // (`pairing::device_linkable`).
+        Command::DeviceSetNode(a) => super::pairing::a_devices_machine(ctx, a.node.as_ref()),
         _ => Ok(()),
     }
 }

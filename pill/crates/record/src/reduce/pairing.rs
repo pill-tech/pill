@@ -290,8 +290,9 @@ fn short(text: &str) -> String {
 
 /// The machine a device may say it runs on: one of the workspace's
 /// ([`Node::is_machine`]), paired and not revoked, never a provider's sandbox
-/// nor a server an agent made for itself.
-fn a_devices_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<()> {
+/// nor a server an agent made for itself. Weighed as well before a thread's
+/// ask is raised (`setting::proposal_checked`), on a machine it is told of.
+pub(super) fn a_devices_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<()> {
     let Some(id) = node else { return Ok(()) };
     let node: Node = ctx.need(id.as_str())?;
     if node.revoked {

@@ -1180,11 +1180,36 @@ fn only_its_own_member_or_the_owner_says_which_machine_a_device_runs_on() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The member's yes to `ask`'s one part.
+fn yes_to(ask: &Ask) -> Command {
+    Command::AskAnswer(AskAnswer {
+        retention_sources: Default::default(),
+        note_files: Vec::new(),
+        note_stored: Vec::new(),
+        note_refs: Vec::new(),
+        kept_files: Vec::new(),
+        ask: ask.id.clone(),
+        part: ask.parts[0].id.clone(),
+        value: AnswerValue::Yes,
+        through: "the app".into(),
+        note: String::new(),
+        expect_rev: None,
+    })
+}
+
+/// What `thread` was told of a device's machine it asked to change, and was
+/// not.
+fn told_not_made(w: &World, thread: &ThreadId) -> Option<String> {
+    let queued = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().queued;
+    queued.into_iter().map(|m| m.text).find(|text| text.starts_with("Your change (`device.set_node`) was not made: "))
+}
+
 /// A thread's ask to link a device is done on the member's yes only while
 /// the device is signed in and the machine is one a device runs on. Since
 /// signed out, or the machine revoked or found to be a cloud sandbox, the
 /// yes is taken and spent, nothing is linked, and the ask is withdrawn
-/// saying so, never left open on a yes that cannot be done.
+/// saying so, never left open on a yes that cannot be done. The thread is
+/// told why, never the device's name.
 #[test]
 fn a_yes_links_a_device_only_while_it_is_signed_in_and_its_machine_serves() {
     for (since, reason) in [(None, ""), (Some("signed out"), "the device is signed out"), (Some("revoked"), "does not exist"), (Some("a sandbox"), "does not exist")] {
@@ -1202,35 +1227,57 @@ fn a_yes_links_a_device_only_while_it_is_signed_in_and_its_machine_serves() {
             Some(_) => says_it_is_a_sandbox(&mut w, &mac),
         }
         let was = device(&w, &desk).rev;
-        let yes = AskAnswer {
-            retention_sources: Default::default(),
-            note_files: Vec::new(),
-            note_stored: Vec::new(),
-            note_refs: Vec::new(),
-            kept_files: Vec::new(),
-            ask: ask.id.clone(),
-            part: ask.parts[0].id.clone(),
-            value: AnswerValue::Yes,
-            through: "the app".into(),
-            note: String::new(),
-            expect_rev: None,
-        };
-        let said = w.ok(w.member(), Command::AskAnswer(yes));
+        let said = w.ok(w.member(), yes_to(&ask));
         let (closed, row) = (w.ask(&ask.id), device(&w, &desk));
         assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "{since:?}: the yes is spent");
-        let told: Vec<String> = w.store.find::<Thread>(talk.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
-        let not_made = told.iter().find(|text| text.starts_with("Your change (`device.set_node`) was not made: "));
+        let not_made = told_not_made(&w, &talk);
         if since.is_none() {
             assert_eq!((closed.state, row.node), (AskState::Answered, Some(mac)));
-            assert!(not_made.is_none(), "{told:?}");
+            assert!(not_made.is_none(), "{not_made:?}");
             continue;
         }
         assert_eq!(closed.state, AskState::Withdrawn, "{since:?}");
         let note = closed.withdrawn.map(|w| w.note).unwrap_or_default();
         assert!(note.contains("can no longer be done as it was asked, so it was not done"), "{since:?}: {note}");
-        assert!(not_made.is_some_and(|text| text.contains(reason)), "{since:?}: {told:?}");
+        let not_made = not_made.unwrap_or_else(|| panic!("{since:?}: the thread is told"));
+        assert!(not_made.contains(reason) && !not_made.contains("Desk"), "{since:?}: {not_made}");
         assert_eq!((row.node, row.rev), (None, was), "{since:?}: nothing is linked");
         assert!(events_of(&said.events, EventKind::DeviceNodeSet).is_empty() && events_of(&said.events, EventKind::SettingChanged).is_empty(), "{since:?}: nothing changed");
+    }
+}
+
+/// Nor does a thread's ask to unlink a device outlive its access: signed in,
+/// the member's yes unlinks it; signed out since, the yes is spent, the row
+/// is left as it was, and the ask is withdrawn and the thread told why,
+/// never the device's name.
+#[test]
+fn a_yes_unlinks_a_device_only_while_it_is_signed_in() {
+    for signed_out in [false, true] {
+        let mut w = World::new();
+        let mac = pair(&mut w, "Mac", 1);
+        let desk: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Desk".into(), public_key: digest(0x91), node: Some(mac.clone()) })));
+        let launch = w.project("Spring launch");
+        let talk = w.discussion(&launch, "The press kit");
+        let asked = w.ok(World::agent(&talk), Command::DeviceSetNode(DeviceSetNode { device: desk.clone(), node: None }));
+        let Output::Raised { ask } = asked.output else { panic!("asked of the member: {:?}", asked.output) };
+        if signed_out {
+            w.ok(w.member(), Command::DeviceRevoke(OnDevice { device: desk.clone() }));
+        }
+        let was = device(&w, &desk);
+        assert_eq!((was.node.as_ref(), was.revoked), (Some(&mac), signed_out), "the premise");
+        let said = w.ok(w.member(), yes_to(&ask));
+        let (closed, row, not_made) = (w.ask(&ask.id), device(&w, &desk), told_not_made(&w, &talk));
+        assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "the yes is spent");
+        if !signed_out {
+            assert_eq!((closed.state, row.node), (AskState::Answered, None));
+            assert!(not_made.is_none(), "{not_made:?}");
+            continue;
+        }
+        assert_eq!(closed.state, AskState::Withdrawn);
+        let not_made = not_made.expect("the thread is told");
+        assert!(not_made.contains("the device is signed out") && !not_made.contains("Desk"), "{not_made}");
+        assert_eq!(row, was, "the row is as it was");
+        assert!(events_of(&said.events, EventKind::DeviceNodeSet).is_empty() && events_of(&said.events, EventKind::SettingChanged).is_empty(), "nothing changed");
     }
 }
 

@@ -1249,27 +1249,50 @@ fn a_server_is_never_the_hubs_own_machine() {
     assert_eq!(workspace(&w).local_node, Some(studio));
 }
 
+fn link(device: &DeviceId, node: &NodeId) -> Command {
+    Command::DeviceSetNode(DeviceSetNode { device: device.clone(), node: Some(node.clone()) })
+}
+
+fn a_device(w: &mut World, name: &str, n: u8) -> DeviceId {
+    made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: name.into(), public_key: digest(n), node: None })))
+}
+
 /// A device never runs on a project's server, though the project's threads
-/// are told of it: the member's yes to one's ask to link a device to it is
-/// taken and spent, nothing is linked, and the ask is withdrawn and the
-/// thread told why, never left open on a yes that cannot be done.
+/// are told of it: one's ask to link a device to it is refused as it is
+/// raised, and the member is asked nothing. The refusal is of the machine
+/// alone: it is the same, word for word, whether the device is signed in,
+/// signed out or was never there, and none of the three is refused on a
+/// machine a device may run on.
 #[test]
-fn a_yes_to_link_a_device_to_a_server_closes_the_ask() {
+fn an_ask_to_link_a_device_to_a_server_is_refused_for_the_server_alone() {
     let mut w = World::new();
-    let shop = w.project("Shop");
-    let ops = w.thread(Some(&shop), "Ops");
+    let (shop, other) = (w.project("Shop"), w.project("Other"));
+    let (ops, elsewhere) = (w.thread(Some(&shop), "Ops"), w.thread(Some(&other), "Elsewhere"));
     let id = server(&mut w, &ops);
-    let desk: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Desk".into(), public_key: digest(0x91), node: None })));
-    let asked = w.ok(World::agent(&ops), Command::DeviceSetNode(DeviceSetNode { device: desk.clone(), node: Some(id) }));
-    let Output::Raised { ask } = asked.output else { panic!("asked of the member: {:?}", asked.output) };
-    let yes = AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None };
-    w.ok(w.member(), Command::AskAnswer(yes));
-    let closed = w.ask(&ask.id);
-    assert_eq!(closed.state, AskState::Withdrawn);
-    assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "the yes is spent");
-    assert_eq!(w.store.find::<Device>(desk.as_str()).unwrap().unwrap().node, None, "nothing is linked");
-    let told: Vec<String> = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
-    assert!(told.iter().any(|text| text.starts_with("Your change (`device.set_node`) was not made: ") && text.contains("is a server an agent manages")), "{told:?}");
+    let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(20) })));
+    let (desk, gone) = (a_device(&mut w, "Desk", 0x91), a_device(&mut w, "Old phone", 0x92));
+    w.ok(w.member(), Command::DeviceRevoke(OnDevice { device: gone.clone() }));
+    let devices = [desk, gone, DeviceId::from_ulid(ulid::Ulid::new())];
+    let before = (w.store.all::<Ask>().unwrap(), w.store.all::<Device>().unwrap());
+
+    let server_name = node(&w, &id).name;
+    for device in &devices {
+        let refused = w.refused(World::agent(&ops), link(device, &id));
+        let why = format!("{server_name} is a server an agent manages: a device runs on a machine of the workspace's");
+        assert!(matches!(&refused, Rejected::Invalid { reason } if *reason == why), "{refused:?}");
+        // Another project's thread is told of no such machine, as before.
+        let refused = w.refused(World::agent(&elsewhere), link(device, &id));
+        assert!(matches!(&refused, Rejected::NotFound { row } if row.kind == RowKind::Node), "{refused:?}");
+    }
+    assert_eq!((w.store.all::<Ask>().unwrap(), w.store.all::<Device>().unwrap()), before, "nothing asked, nothing linked");
+
+    // On a machine of the workspace's each is asked of the member, whose yes
+    // weighs the device.
+    for device in &devices {
+        let asked = w.ok(World::agent(&ops), link(device, &studio));
+        assert!(matches!(asked.output, Output::Raised { .. }), "{:?}", asked.output);
+    }
+    assert_eq!(w.store.all::<Device>().unwrap(), before.1, "nothing is linked before his yes");
 }
 
 /// A world whose record is a file `name`, to write on past the reducer as a
@@ -1287,6 +1310,38 @@ fn world_at(name: &str) -> (World, std::path::PathBuf) {
 fn given_to(path: &std::path::Path, server: &NodeId, project: &ProjectId) {
     let raw = rusqlite::Connection::open(path).unwrap();
     assert_eq!(raw.execute("UPDATE r_node SET body = json_set(body, '$.agent_managed.owner_project', ?1) WHERE id = ?2", [project.as_str(), server.as_str()]).unwrap(), 1);
+}
+
+/// An ask to link a device to a server, raised before such an ask was refused
+/// as it is raised: the member's yes is taken and spent, nothing is linked,
+/// and the ask is withdrawn and the thread told why, never left open on a
+/// yes that cannot be done.
+#[test]
+fn a_yes_to_link_a_device_to_a_server_closes_the_ask() {
+    let (mut w, path) = world_at("device-to-server");
+    let shop = w.project("Shop");
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(20) })));
+    let desk = a_device(&mut w, "Desk", 0x91);
+    let asked = w.ok(World::agent(&ops), link(&desk, &studio));
+    let Output::Raised { ask } = asked.output else { panic!("asked of the member: {:?}", asked.output) };
+    // The machine it names is the project's server, as in a record from then.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let stamped = "UPDATE r_node SET body = json_set(body, '$.agent_managed', json((SELECT json_extract(body, '$.agent_managed') FROM r_node WHERE id = ?1))) WHERE id = ?2";
+    assert_eq!(raw.execute(stamped, [id.as_str(), studio.as_str()]).unwrap(), 1);
+    drop(raw);
+    assert_eq!(node(&w, &studio).agent_managed, node(&w, &id).agent_managed, "the premise");
+
+    let yes = AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None };
+    w.ok(w.member(), Command::AskAnswer(yes));
+    let closed = w.ask(&ask.id);
+    assert_eq!(closed.state, AskState::Withdrawn);
+    assert!(closed.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "the yes is spent");
+    assert_eq!(w.store.find::<Device>(desk.as_str()).unwrap().unwrap().node, None, "nothing is linked");
+    let told: Vec<String> = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+    assert!(told.iter().any(|text| text.starts_with("Your change (`device.set_node`) was not made: ") && text.contains("is a server an agent manages")), "{told:?}");
+    assert!(!told.iter().any(|text| text.contains("Desk")), "the device is not named: {told:?}");
 }
 
 fn start_sweep(w: &mut World) -> Applied {
