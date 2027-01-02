@@ -56,9 +56,14 @@ class El {
   setAttribute(k, v) {
     this.attrs.set(k, v);
   }
+  getAttribute(k) {
+    return this.attrs.get(k) ?? null;
+  }
   removeAttribute(k) {
     this.attrs.delete(k);
   }
+  addEventListener() {}
+  removeEventListener() {}
   focus() {
     if (this.isConnected && !this.closest("[inert]")) page.activeElement = this;
   }
@@ -69,8 +74,9 @@ globalThis.Element = El;
 page.body = new El("body");
 page.activeElement = page.body;
 globalThis.document = page;
-let touch = false;
-globalThis.matchMedia = (q) => ({ matches: q.includes("coarse") ? touch : !touch });
+// `touch`: a finger's first; `trackpad`: one that hovers beside it, as a tablet's.
+let touch = false, trackpad = false;
+globalThis.matchMedia = (q) => ({ matches: q.includes("coarse") ? touch : !touch || trackpad });
 let changed = null;
 globalThis.MutationObserver = class {
   constructor(fn) {
@@ -95,10 +101,10 @@ const press = (el, leaves = page.body) => {
 };
 const key = (el) => heard.keydown({ type: "keydown", target: el });
 
-let pane, msgs, chip, foot, queued, head, row, words, box;
+let pane, msgs, chip, foot, queued, head, row, comp, words, box;
 beforeEach(() => {
   for (const k of [...page.body.kids]) k.remove();
-  touch = false;
+  touch = trackpad = false;
   page.activeElement = page.body;
   key(page.body);
   pane = new El("th pane");
@@ -109,7 +115,10 @@ beforeEach(() => {
   head = new El("th-qnext-h", { tag: "button" });
   row = new El("ech", { tag: "button" });
   words = new El("rte", { editable: true });
-  page.body.append(pane.append(msgs.append(chip), foot.append(queued.append(head, row)), new El("cmp").append(words)));
+  // Its composer, which says of its box what the app's does (Composer.tsx's `markAutoFocused`).
+  comp = new El("comp", { tag: "form" });
+  F.marksUntouched(comp, () => comp.setAttribute("data-autofocused", ""));
+  page.body.append(pane.append(msgs.append(chip), foot.append(queued.append(head, row)), new El("cmp").append(comp.append(words))));
 });
 /** A file put in the pane as FileFrame does (over it unless `beside`; `empty`: a thread with nothing in it); its way out, as any close: off the page, then what follows. */
 function open({ beside = false, empty = false } = {}) {
@@ -479,6 +488,80 @@ describe("back to what opened it", () => {
     park.setAttribute("inert", "");
     close(gone);
     assert.equal(page.activeElement, chip);
+  });
+});
+
+describe("the message box given the focus for want of an opener is no one's typing (`data-autofocused`)", () => {
+  const marked = () => comp.hasAttribute("data-autofocused");
+  const nobody = () => ((page.activeElement = page.body), open({ empty: true }));
+  const rowGone = () => {
+    chip.focus();
+    const gone = open();
+    chip.remove();
+    return gone;
+  };
+  const inFile = () => {
+    const full = new El("dlv-page"), shared = new El(SHARED_BOX), x = new El("dlv-beside", { tag: "button" }), slot = new El(HOST_SLOT);
+    page.body.append(full.append(shared.append(x)));
+    x.focus();
+    const at = F.openerNow();
+    assert.equal(at.inFile, true);
+    pane.append((box = new El("dlp")).append(slot));
+    F.keepOpener(pane, at);
+    move(shared, slot);
+    full.remove();
+    const mine = box;
+    return () => (mine.remove(), () => F.besideGone(pane));
+  };
+  const WAYS = [[nobody, "nothing known to have opened it, over an empty thread"], [rowGone, "its opener gone"], [inFile, "opened from a control of the file itself"]];
+  for (const [way, why] of WAYS) {
+    test(`${why}, on a desktop: focused and marked, once the file is gone`, () => {
+      const gone = way();
+      assert.equal(marked(), false, "not while the file is there");
+      close(gone);
+      assert.deepEqual([page.activeElement, marked()], [words, true]);
+    });
+    test(`${why}, on a finger's screen: neither focused nor marked`, () => {
+      touch = true;
+      close(way());
+      assert.deepEqual([page.activeElement, marked()], [page.body, false]);
+    });
+    test(`${why}, on a tablet with a trackpad: a frame on, focused with no software keyboard, and marked only then; not if the focus went elsewhere meanwhile`, () => {
+      const had = { window: globalThis.window, requestAnimationFrame: globalThis.requestAnimationFrame };
+      let frame = null;
+      Object.assign(globalThis, { window: { addEventListener() {}, removeEventListener() {} }, requestAnimationFrame: (fn) => (frame = fn) });
+      try {
+        touch = trackpad = true;
+        close(way());
+        assert.deepEqual([page.activeElement, marked()], [page.body, false], "within the press");
+        const late = frame;
+        head.focus();
+        late();
+        assert.deepEqual([page.activeElement, marked()], [head, false], "the reader elsewhere by then");
+        page.activeElement = page.body;
+        late();
+        assert.deepEqual([page.activeElement, marked(), words.getAttribute("inputmode")], [words, true, "none"]);
+      } finally {
+        Object.assign(globalThis, had);
+      }
+    });
+  }
+  test("the words it was opened from, a row or its line given the focus back: nothing marked", () => {
+    for (const el of [words, chip]) {
+      el.focus();
+      close(open());
+      assert.deepEqual([page.activeElement, marked()], [el, false]);
+    }
+    row.focus();
+    const gone = open();
+    row.remove();
+    close(gone);
+    assert.deepEqual([page.activeElement, marked()], [head, false]);
+  });
+  test("the focus refused as it is given: not marked", () => {
+    words.focus = () => {};
+    close(nobody());
+    assert.deepEqual([page.activeElement, marked()], [page.body, false]);
   });
 });
 

@@ -251,6 +251,9 @@ test("a reload by itself and What's New never wait on a composer that took the f
   const added = [...mark.matchAll(/el\.addEventListener\("(\w+)", (\w+), true\);/g)].map((m) => `${m[1]}:${m[2]}`).sort();
   const removed = [...mark.matchAll(/el\.removeEventListener\("(\w+)", (\w+), true\);/g)].map((m) => `${m[1]}:${m[2]}`).sort();
   assert.deepEqual(removed, added, "every listener put on is taken off");
+  // Given the focus as a file over the pane goes, for want of an opener (`besideGone`, thread/besideFocus.ts), it is
+  // marked the same way, so the same hand clears it.
+  assert.match(composer, /marksUntouched\(el, \(\) => markAutoFocused\(el\)\);/);
   // Any change the editor makes and says (its own undo and redo, a chip taken off) clears it too; its own first load
   // of a kept draft says none, so the words stay no one's until edited (RichEditor.tsx).
   const change = /onChange=\{\(words\) => \{[\s\S]*?\n            \}\}/.exec(composer)?.[0];

@@ -125,21 +125,23 @@ export function focusSpot(el: HTMLElement | null): FocusSpot | null {
 
 /**
  * The focus back where it was, its caret with it; never where that would raise the software keyboard. A frame on where
- * only the press under way would (`pressRaisesKeyboard`), unless the focus has gone somewhere by then.
+ * only the press under way would (`pressRaisesKeyboard`), unless the focus has gone somewhere by then. `landed` runs once
+ * it has the focus, and never where it was refused.
  */
-export function giveFocusBack(spot: FocusSpot | null): void {
+export function giveFocusBack(spot: FocusSpot | null, landed?: () => void): void {
   if (!spot || raisesKeyboard(spot.el, spot.byKey)) return;
-  if (!pressRaisesKeyboard(spot.el)) return putBack(spot);
+  if (!pressRaisesKeyboard(spot.el)) return putBack(spot, landed);
   const letGo = holdUndo(() => spot.el);
   requestAnimationFrame(() => {
     letGo();
-    if (focusLost() || document.activeElement!.closest("[inert]")) putBack(spot);
+    if (focusLost() || document.activeElement!.closest("[inert]")) putBack(spot, landed);
   });
 }
 
-function putBack({ el, caret }: FocusSpot): void {
+function putBack({ el, caret }: FocusSpot, landed?: () => void): void {
   if (!el.isConnected || el.closest("[inert]")) return;
   focusQuietly(el, () => el.focus({ preventScroll: true }));
+  if (document.activeElement === el) landed?.();
   if (!caret || !el.contains(caret.range.commonAncestorContainer)) return;
   const { startContainer, startOffset, endContainer, endOffset } = caret.range;
   const sel = el.ownerDocument.getSelection();

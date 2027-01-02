@@ -69,7 +69,7 @@ import { speedsOf } from "./pickRows";
 import { usePickerData } from "./pickerData";
 import { useSharedRows } from "./sharedRows";
 import { onPark, onUnpark, pageFocus, useParked, whileShown } from "./parked";
-import { underFile } from "./besideFocus";
+import { marksUntouched, underFile } from "./besideFocus";
 import { shownHarness } from "../kit/modelPick";
 import { Bolts } from "../kit/ModelPicker";
 import { fallbacksOf } from "../settings/effortPick";
@@ -3651,6 +3651,8 @@ export function Composer(props: {
       <form
         ref={(el: HTMLFormElement) => {
           box = el;
+          // Given the focus as a file over the pane goes, with nothing else to give it to: untouched, as when it took it itself.
+          marksUntouched(el, () => markAutoFocused(el));
           unbox?.();
           // The ring goes with any drop, also one the words take themselves (their capture-phase handler stops it
           // there, so the box's own `onDrop` never runs), and with a drag let go anywhere or called off.

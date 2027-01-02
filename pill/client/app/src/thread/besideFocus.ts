@@ -71,12 +71,27 @@ export function dropOpener(pane: Element): void {
 
 const usable = (el: HTMLElement | null): el is HTMLElement => !!el?.isConnected && el.getClientRects().length > 0 && !el.closest("[inert], [data-parked]");
 
+// Each message box's own way to say that it has the focus with no one's hand on it (`data-autofocused`), and to take that
+// back at the first touch: the composer's (Composer.tsx's `markAutoFocused`), by its box.
+const untouched = new WeakMap<Element, () => void>();
+/** `mark` says of `box` (a composer's) that it was given the focus and is untouched: run as `besideGone` gives it. */
+export function marksUntouched(box: Element, mark: () => void): void {
+  untouched.set(box, mark);
+}
+
 /**
  * Once a file's frame has gone from `pane`: the focus back to its opener, if it went with the file. Never while another
  * file stands in its place or the pane is out of sight or gone, nor from where the reader has put it since, nor where it
  * would raise the software keyboard (`giveFocusBack`). Nothing known to have opened it, the focus stays on nothing, but
- * for `overEmpty`: it lay over a thread with nothing in it yet (drawn with its file already there), whose message box
- * would have had the focus were it not for the file, and has it now.
+ * for `overEmpty`: it lay over a thread with nothing in it yet (drawn with its file already there), and the message box
+ * has it. With a mouse for its first pointer that box would have taken it on its own, were it not for the file. A tablet
+ * with a trackpad is a finger's first, so there it never does (`mayAutoFocusPointer`, Composer.tsx): it has the focus here
+ * all the same, for the keys at hand, and quietly (`focusQuietly`), as any field given it back. A finger's screen with no
+ * such pointer gives it none.
+ *
+ * The message box standing in for an opener (none known, one in the file, one gone) is no one's typing until touched, and
+ * says so as one that took the focus on its own does (`marksUntouched`); the words a file was opened from are taken for
+ * the member's, and say nothing.
  */
 export function besideGone(pane: Element, overEmpty = false): void {
   if (!pane.isConnected || pane.closest("[data-parked]") || pane.querySelector(":scope > .dlp")) return;
@@ -88,7 +103,9 @@ export function besideGone(pane: Element, overEmpty = false): void {
   const line = from?.line ? pane.querySelector<HTMLElement>(from.line) : null;
   if (usable(line)) return line.focus({ preventScroll: true });
   const words = pane.querySelector<HTMLElement>(WORDS);
-  if (usable(words)) giveFocusBack({ el: words, caret: null, byKey: !!from?.spot.byKey });
+  if (!usable(words)) return;
+  const box = words.closest("form.comp");
+  giveFocusBack({ el: words, caret: null, byKey: !!from?.spot.byKey }, () => box && untouched.get(box)?.());
 }
 
 /**

@@ -13,12 +13,16 @@
 //   it, in the one the focus is in, else the thread.
 // - A press that focuses no button (Safari's) still closes onto that button.
 // - An empty thread drawn with its file already over it, nothing known to have opened it: closed, the message box, whether
-//   its words could still have taken the focus on their own (about 2 s) or not; never on a finger's screen.
+//   its words could still have taken the focus on their own (about 2 s) or not; never on a finger's screen. Given the
+//   focus so, or for an opener in the file, the box says no one is typing in it (`data-autofocused`) until a key is pressed.
+// - A tablet with a trackpad, a finger still its first pointer: an empty thread's message box never takes the focus on its
+//   own, but has it once such a file goes, with no software keyboard asked for.
 //
 // From a queued message on a phone: composer-short-room-browser.test.mjs. The rules with no page: beside-focus.test.mjs.
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { TRACKPAD_FLAGS } from "./alx-chips.mjs";
 import { openApp, ownThread } from "./browser.mjs";
 import { openOn } from "./cite-popover-lib.mjs";
 import { registerKept } from "./deliverables-seed.mjs";
@@ -60,6 +64,12 @@ const file = async (name) => {
 const seen = () =>
   app.run(`(() => { const th = ${TH}, box = ${DLP}, on = document.activeElement; const behind = [...th.children].filter((e) => e !== box && !e.matches('.lnp-scrim')); return { mode: box?.dataset.mode ?? null, at: box?.contains(on) ? 'in' : on.matches('.lnc') ? 'lineage' : on.closest('.lnp') ? 'panel' : on.closest('.cmp') ? 'words' : on === document.body ? 'none' : on.className || on.tagName, inert: behind.every((e) => e.hasAttribute('inert')) ? 'all' : behind.some((e) => e.hasAttribute('inert')) ? 'some' : 'none' }; })()`);
 const focus = (sel) => app.run(`(() => { const e = ${TH}.querySelector(${J(sel)}); e.focus(); return document.activeElement === e; })()`);
+/** Whether the message box says the focus it has is no one's typing yet. */
+const untouched = () => app.run(`${TH}.querySelector('.cmp form.comp').hasAttribute('data-autofocused')`);
+/** A key of the member's in the message box, which changes none of its words: theirs from then on. */
+const touch = async () => {
+  for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+};
 const gone = async () => {
   await app.until(`!${DLP}`, 8_000);
   await sleep(250);
@@ -219,7 +229,12 @@ test("the app loaded at a file's own address, then beside its thread: closed, th
       }
       await pressX();
       if (second) assert.ok(await app.run(`document.activeElement === ${ROW}`), `${why}: ${J(await seen())}`);
-      else assert.deepEqual(await seen(), { mode: null, at: "words", inert: "none" }, why);
+      else {
+        assert.deepEqual(await seen(), { mode: null, at: "words", inert: "none" }, why);
+        assert.equal(await untouched(), true, `${why}: no one's typing yet`);
+        await touch();
+        assert.equal(await untouched(), false, `${why}: the member's from the first key`);
+      }
     }
   }
 });
@@ -312,22 +327,53 @@ test("a press that focuses no button, as Safari's: the file closes onto the butt
   }
 });
 
+/** The app loaded on `device`, and its empty thread drawn with a file already over it. */
+async function already(device, why) {
+  await openOn(app, { name: "", ...device });
+  await app.until(`!!globalThis.__pill?.split`, 20_000);
+  assert.equal(await app.run(`__pill.split.beside(${J(T)}, 'already.txt', 'Words')`), true, why);
+  await app.run(`(document.activeElement?.blur(), __pill.go({ project: null, screen: { kind: "thread", id: ${J(T)} } }), true)`);
+  await app.until(`location.hash.includes(${J(T)}) && !!${TH}?.querySelector('#msg') && ${DLP}?.dataset.mode === "over" && !!${DLP}.querySelector('.dlv-close')`, 20_000);
+}
+
 test("an empty thread drawn with its file already over it, nothing known to have opened it: closed at once or later, the message box; on a finger's screen, nothing", async (t) => {
   for (const [device, at] of [[{ ...PORTRAIT, touch: false }, "words"], [PORTRAIT, "none"]]) {
     // Past the moment the words wait to take the focus on their own (Composer.tsx's AUTOFOCUS_FRAMES), and well within it.
     for (const wait of [0, 3_000]) {
       const why = `${device.width}, touch: ${device.touch}, closed after ${wait} ms`;
-      await openOn(app, { name: "", ...device });
-      await app.until(`!!globalThis.__pill?.split`, 20_000);
-      assert.equal(await app.run(`__pill.split.beside(${J(T)}, 'already.txt', 'Words')`), true, why);
-      await app.run(`(document.activeElement?.blur(), __pill.go({ project: null, screen: { kind: "thread", id: ${J(T)} } }), true)`);
-      await app.until(`location.hash.includes(${J(T)}) && !!${TH}?.querySelector('#msg') && ${DLP}?.dataset.mode === "over" && !!${DLP}.querySelector('.dlv-close')`, 20_000);
+      await already(device, why);
       await sleep(wait);
       assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" }, why);
       await pressX();
       assert.deepEqual(await seen(), { mode: null, at, inert: "none" }, why);
+      assert.equal(await untouched(), at === "words", `${why}: no one's typing yet`);
+      if (at === "words") await touch();
+      assert.equal(await untouched(), false, `${why}: the member's from the first key`);
       t.diagnostic(why);
     }
+  }
+});
+
+test("a tablet with a trackpad, a finger still its first pointer: the empty thread's message box never takes the focus on its own, but has it once a file nothing is known to have opened goes, quietly", async (t) => {
+  const had = [app, T];
+  // Its pointers are its own Chrome's (`TRACKPAD_FLAGS`), on a hub of its own.
+  app = await openApp({ width: PORTRAIT.width, height: PORTRAIT.height, threads: 1, chrome: TRACKPAD_FLAGS, signal: t.signal });
+  try {
+    T = (await ownThread(app, "Beside a file, with a trackpad")).id;
+    const device = { ...PORTRAIT, touch: false };
+    await on(device);
+    assert.deepEqual(await app.run(`['(pointer: coarse)', '(any-hover: hover)'].map((q) => matchMedia(q).matches)`), [true, true]);
+    await sleep(2_500);
+    assert.notEqual((await seen()).at, "words", "never on its own");
+    await already(device, "with a trackpad");
+    await pressX();
+    assert.deepEqual(await seen(), { mode: null, at: "words", inert: "none" });
+    assert.deepEqual([await untouched(), await app.run(`document.activeElement.getAttribute('inputmode')`)], [true, "none"]);
+    await touch();
+    assert.equal(await untouched(), false, "the member's from the first key");
+  } finally {
+    await app.close();
+    [app, T] = had;
   }
 });
 
