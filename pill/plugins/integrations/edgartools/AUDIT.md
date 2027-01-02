@@ -38,7 +38,7 @@ The package has two console scripts: `edgartools` (`edgar._cli:main`) and `edgar
 | `aarch64-unknown-linux-gnu` (Linux arm64) | OK, 63 packages |
 | `x86_64-pc-windows-msvc` (Windows x86_64) | OK, 65 packages |
 
-A real `uv tool install --no-cache --no-build edgartools[ai]==6.6.0` on Linux x86_64 installed both scripts. `edgartools mcp --test` then passed: "13 tools registered", "EDGAR_IDENTITY configured". `os_support` is macOS, Linux and Windows, matching the wheel check. Only Linux x86_64 was run end to end; the others are verified by wheel resolution.
+A real `uv tool install --no-cache --no-build edgartools[ai]==6.6.0` on Linux x86_64 installed both scripts. `edgartools mcp --test` then passed: "13 tools registered", "EDGAR_IDENTITY configured". `os_support` is macOS and Linux. The wheel check passes for Windows too, which is left out for how it is held there (see "Windows"). Only Linux x86_64 was run end to end; the others are verified by wheel resolution.
 
 ## Advisories
 
@@ -98,6 +98,12 @@ Each was checked against the real program: argparse resolves all of them, while 
 ## MCP tools
 
 The 13 tools are `edgar_company`, `edgar_search`, `edgar_filing`, `edgar_read`, `edgar_compare`, `edgar_ownership`, `edgar_monitor`, `edgar_trends`, `edgar_screen`, `edgar_text_search`, `edgar_fund`, `edgar_proxy` and `edgar_notes`. All carry `readOnlyHint: true, destructiveHint: false` (`tools/list` over stdio, MCP `2025-06-18`). `capability_tiers` is `["read_only"]`.
+
+## Windows (2027-01-02)
+
+**Not offered on Windows.** A thread's session is always held in the system's sandbox, and there this server never answers `initialize`. Checked on Windows 11 Pro 26H2 as a standard user, with the pinned version, held in an AppContainer after the administrator setup: it was still starting when its 15 seconds were up, and its stack showed it waiting as `asyncio` made its event loop.
+
+The cause is in how Python starts there. Its `asyncio` opens a connection to itself over `127.0.0.1` for every event loop on Windows (`socket.socketpair()`, called by `_make_self_pipe` in `asyncio/proactor_events.py`). A server that needs the network is held behind Pill's own broker, whose filters stop it reaching this machine's own addresses, so that the other programs on the machine stay out of its reach. They cannot tell its own address from theirs, so the connection is never made and Python waits on it. Offer it again once Python makes that pair without the network or the node can hold a program that does this.
 
 ## Files it writes
 

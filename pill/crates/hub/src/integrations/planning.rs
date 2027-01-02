@@ -679,8 +679,13 @@ pub(super) fn manifest_cidrs(manifest: &IntegrationManifest) -> Vec<String> {
 /// not a browser's: that one talks to its extension on the machine's
 /// own loopback, which no sandboxed run reaches.
 pub(crate) fn runs_offline(manifest: &IntegrationManifest) -> bool {
-    manifest.runtime.mode == RuntimeMode::Cli
-        && manifest_hosts(manifest).is_empty()
+    manifest.runtime.mode == RuntimeMode::Cli && reaches_no_network(manifest)
+}
+
+/// Whether nothing `manifest` runs could reach the network, whatever profile
+/// it runs as ([`runs_offline`] says each reason).
+pub(super) fn reaches_no_network(manifest: &IntegrationManifest) -> bool {
+    manifest_hosts(manifest).is_empty()
         && manifest_cidrs(manifest).is_empty()
         && profiles_add_no_host(manifest)
         && manifest.permissions.unix_sockets.is_empty()

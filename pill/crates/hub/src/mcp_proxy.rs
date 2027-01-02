@@ -290,9 +290,14 @@ pub const NOT_CLEAN: &str = "a removed profile's sign-in is still on this MCP se
 /// What a caller is told when the server's host is away, or does not speak
 /// the hub's MCP servers.
 pub const HOST_AWAY: &str = "this MCP server's machine is offline, or runs a pill.dev without the hub's MCP servers";
-/// What a caller is told when the server's host is a Windows machine, and
-/// the server is one held in its host's own sandbox ([`McpHub::cannot_hold`]).
-pub const HOST_CANNOT_HOLD: &str = "this MCP server runs only held in its machine's own sandbox, and its machine runs Windows, where Pill cannot hold a server in one";
+/// What a caller is told when the server's host is a Windows machine whose
+/// Pill is from before one could hold a server there, and the server is one
+/// held in its host's own sandbox ([`McpHub::cannot_hold`]).
+pub const HOST_NEEDS_SERVERS: &str = "this MCP server runs only held in its machine's own sandbox, and its machine runs Windows with a pill.dev from before it could hold a server in one there: update that machine's pill.dev, then retry";
+/// What a caller is told when the server is one held in its host's own
+/// sandbox that reaches the network, and its host is a Windows machine
+/// without the administrator setup that takes ([`McpHub::cannot_hold`]).
+pub const HOST_NEEDS_SETUP: &str = "this MCP server runs only held in its machine's own sandbox and reaches the network, and its machine runs Windows, which cannot hold a server that does before a one-time administrator setup: run `pill-node setup-windows-confinement` there as an administrator, then retry";
 /// What a caller is told when the server is one held in its host's own
 /// sandbox, and its host's system has none Pill can hold a call in
 /// ([`McpHub::cannot_hold`]): never told to update.
@@ -1302,6 +1307,10 @@ struct HostNeeds {
     /// It runs only held in its host's own sandbox
     /// ([`crate::integrations::mcp_confined`]).
     sandbox: bool,
+    /// It is held and may reach the network
+    /// ([`crate::integrations::mcp_needs_network`]): Windows holds one only
+    /// once its administrator setup is made.
+    network: bool,
     /// It is held and names address ranges
     /// ([`crate::integrations::mcp_needs_egress_cidrs`]).
     egress_cidrs: bool,
@@ -1314,14 +1323,14 @@ impl HostNeeds {
     /// Why a host that said `speaks` is never sent a call of such a server,
     /// if it is not: for one held in its host's sandbox, a machine that
     /// cannot hold a server in its own, its network included
-    /// ([`CallsHeld::refuses`], as an order and a trigger are gated); one
+    /// ([`CallsHeld::refuses_server`]); one
     /// from before address ranges, for one that names some; a Mac from
     /// before a profile's own `HOME`, for one that asks for it.
     fn refused_by(self, speaks: LinkSpeaks) -> Option<&'static str> {
-        // A server stays up between its calls: never one run to its end.
-        if let Some(why) = speaks.held.refuses(true, false).filter(|_| self.sandbox) {
+        if let Some(why) = speaks.held.refuses_server(self.network).filter(|_| self.sandbox) {
             return Some(match why {
-                NotHeld::RunsOnce | NotHeld::NeedsSetup => HOST_CANNOT_HOLD,
+                NotHeld::RunsOnce => HOST_NEEDS_SERVERS,
+                NotHeld::NeedsSetup => HOST_NEEDS_SETUP,
                 NotHeld::NoSandbox => HOST_HAS_NO_SANDBOX,
                 NotHeld::NoEgress => HOST_NEEDS_EGRESS,
             });
@@ -1337,22 +1346,24 @@ impl HostNeeds {
     /// hub instead of running it in place. An older machine would drop what
     /// it does not know the server asks for, and run it with its network not
     /// held, with none, or in its owner's own `HOME`; the hub says to update
-    /// it, or holds the call until the machine has said what it can. Windows
-    /// refuses one it cannot hold itself, in place.
+    /// it (or, on Windows, to make its setup), or holds the call until the
+    /// machine has said what it can. So in place is where the hub would send
+    /// it, and nowhere else ([`HostNeeds::refused_by`]).
     fn through_the_hub(self, speaks: Option<LinkSpeaks>) -> bool {
         match speaks {
-            Some(speaks) if self.sandbox && speaks.held.container => false,
-            Some(speaks) => (self.sandbox && !(speaks.held.sandbox && speaks.held.egress)) || (self.egress_cidrs && !speaks.egress_cidrs) || (self.isolate_home && !speaks.isolate_home),
+            Some(speaks) => self.refused_by(speaks).is_some(),
             None => self.sandbox || self.egress_cidrs || self.isolate_home,
         }
     }
 
     /// Whether every call of such a server is refused on a host that holds
-    /// calls as `held`, and no update of its Pill would change that: Windows,
-    /// or a machine with no sandbox. No thread is given one, on that machine
-    /// or elsewhere: it is refused in place too.
+    /// calls as `held`, and nothing its caller is told would change that: a
+    /// machine with no sandbox. No thread is given one, on that machine or
+    /// elsewhere. One that waits for an update (a Windows machine's from
+    /// before it held a server included), or for a Windows machine's
+    /// administrator setup, is given, to be told so.
     fn never_held(self, held: CallsHeld) -> bool {
-        self.sandbox && (held.container || !held.sandbox)
+        self.sandbox && held.refuses_server(self.network) == Some(NotHeld::NoSandbox)
     }
 }
 
@@ -2992,7 +3003,8 @@ impl McpHub {
     }
 
     /// What `integration`'s `stdio_mcp` server needs of its host. One not in
-    /// the catalog counts as held in its host's own sandbox.
+    /// the catalog counts as held in its host's own sandbox, and as reaching
+    /// the network.
     fn host_needs(&self, integration: &str) -> HostNeeds {
         #[cfg(test)]
         if let Some(needs) = self.needs_instead.lock().unwrap().get(integration) {
@@ -3002,6 +3014,7 @@ impl McpHub {
         let entry = catalog.get(integration);
         HostNeeds {
             sandbox: entry.is_none_or(crate::integrations::mcp_confined),
+            network: entry.is_none_or(crate::integrations::mcp_needs_network),
             egress_cidrs: entry.is_some_and(crate::integrations::mcp_needs_egress_cidrs),
             isolate_home: entry.is_some_and(crate::integrations::mcp_needs_isolate_home),
         }
@@ -22834,14 +22847,17 @@ mod tests {
     }
 
     /// `#54761` n2: a call of a server held in its host's own sandbox is never
-    /// sent to a Windows machine, set up or not, nor to one that says no
-    /// sandbox or no hold on its network: its caller, and a View, are refused
-    /// at the hub, told why. One that runs as its host's own runs do still
-    /// goes, and so does each to a machine that says it holds both.
+    /// sent to a Windows machine whose Pill holds no server, set up or not,
+    /// nor one that reaches the network to a Windows machine without its
+    /// setup, nor to one that says no sandbox or no hold on its network: its
+    /// caller, and a View, are refused at the hub, told why. One that runs as
+    /// its host's own runs do still goes, and so does each to a machine that
+    /// says it holds both, Windows included.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_proxy_a_server_held_in_a_sandbox_is_sent_only_to_a_host_that_holds_one() {
         use pill_proto::integrations_exec::{
-            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE,
+            INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_SANDBOX_FEATURE,
         };
         let (hub, record, me, project, thread, node, mut sent, dir) = a_hub_with_a_thread("mcp-proxy-windows-host").await;
         connected(&record, &me, &project, &node, "freecad", "standard").await;
@@ -22882,10 +22898,24 @@ mod tests {
         // A Mac or a Linux machine that says it holds no call, or only its
         // files: as an order is refused there, so is a server's call.
         let (none, files_alone) = (Vec::new(), vec![INTEGRATION_SANDBOX_FEATURE]);
-        for (n, (said, refused)) in [(offline, Some(HOST_CANNOT_HOLD)), (set_up, Some(HOST_CANNOT_HOLD)), (none, Some(HOST_HAS_NO_SANDBOX)), (files_alone, Some(HOST_NEEDS_EGRESS)), (mac, None)].into_iter().enumerate() {
+        // Windows whose Pill holds a server, without its setup and with it.
+        let holds_servers = |said: &[&'static str]| [said, &[INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE]].concat();
+        let (offline_servers, servers) = (holds_servers(&offline), holds_servers(&set_up));
+        let cases = [
+            (offline, Some(HOST_NEEDS_SERVERS)),
+            (set_up, Some(HOST_NEEDS_SERVERS)),
+            (offline_servers, Some(HOST_NEEDS_SETUP)),
+            (servers, None),
+            (none, Some(HOST_HAS_NO_SANDBOX)),
+            (files_alone, Some(HOST_NEEDS_EGRESS)),
+            (mac, None),
+        ];
+        for (n, (said, refused)) in cases.into_iter().enumerate() {
             let said: Vec<String> = said.into_iter().chain([HUB_MCP_PROXY_FEATURE]).map(str::to_owned).collect();
             hub.link_up(&node, 1, &said, false).await;
             let (held_call, own_call) = (format!("held-{n}"), format!("own-{n}"));
+            // One relayed before waits for its answer still.
+            let before = hub.state().pending.values().filter(|waiting| waiting.server == perplexity).count();
             hub.take_req(&node, opening(&perplexity, &held_call));
             if let Some(why) = refused {
                 // The first frame of either kind: no call went before it.
@@ -22893,7 +22923,7 @@ mod tests {
                 assert!(serde_json::to_string(&told).unwrap().contains(why), "{said:?}: {told:?}");
                 assert_eq!(hub.view_adapter_call(view()).await, Err(ViewMcpError::NotRun), "{said:?}");
                 let state = hub.state();
-                assert!(state.pending.values().all(|waiting| waiting.server != perplexity) && state.view_sessions.is_empty(), "nothing is asked of it");
+                assert_eq!((state.pending.values().filter(|waiting| waiting.server == perplexity).count(), state.view_sessions.len()), (before, 0), "nothing is asked of it: {said:?}");
             } else {
                 let HubFrame::McpProxyReq(at_host) = next_req(&mut sent).await else { panic!("not relayed") };
                 assert_eq!(at_host.server, perplexity, "{said:?}");
@@ -22908,36 +22938,42 @@ mod tests {
     }
 
     /// `itm_01MAK4MANF513BJQ4D2WENRRNE`: a thread is not given a server its
-    /// machine can never hold, on Windows or on a machine with no sandbox:
-    /// from anywhere, in place too. One an update would put right is given,
-    /// to be told so; one that runs held in no sandbox always is. It stays so
+    /// machine can never hold, one with no sandbox: from anywhere, in place
+    /// too. One an update (on Windows whose Pill holds no server yet too) or
+    /// Windows' setup would put right is given, to be told so; one that runs
+    /// held in no sandbox always is. It stays so
     /// while the machine is away, and is given again once it is back and says
     /// it holds one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_proxy_a_server_its_machine_can_never_hold_is_given_to_no_thread() {
         use pill_proto::integrations_exec::{
-            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE,
         };
         let (hub, record, me, project, thread, node, _sent, dir) = a_hub_with_a_thread("mcp-proxy-never-held").await;
-        // OpenSCAD runs in place on its own machine; FreeCAD is held in no
-        // sandbox.
+        // OpenSCAD runs in place on its own machine and reaches no network,
+        // Perplexity does; FreeCAD is held in no sandbox.
         connected(&record, &me, &project, &node, "openscad", "standard").await;
+        connected(&record, &me, &project, &node, "perplexity", "read_only").await;
         connected(&record, &me, &project, &node, "freecad", "standard").await;
-        for (integration, held) in [("openscad", true), ("freecad", false)] {
+        for (integration, held, network) in [("openscad", true, false), ("perplexity", true, true), ("freecad", false, false)] {
             assert_eq!(Known::BuiltIn.get(integration).map(crate::integrations::mcp_confined), Some(held), "{integration}");
+            assert_eq!(hub.host_needs(integration).network, network, "{integration}");
         }
         let row = thread_row(&record, &thread).await;
         let runtime = EffectiveRuntime::Node { node: node.clone() };
-        let given = async |when: &str, in_place: bool, openscad: bool| {
+        let given = async |when: &str, in_place: bool, held: bool| {
             let given = hub.resolve_turn(&row, Some(&runtime), &node, in_place).await.unwrap();
             let named = |integration: &str| given.iter().any(|s| s.integration.as_deref() == Some(integration));
-            assert_eq!((named("openscad"), named("freecad")), (openscad, true), "{when}, in place: {in_place}");
+            assert_eq!((named("openscad"), named("perplexity"), named("freecad")), (held, held, true), "{when}, in place: {in_place}");
         };
         let windows_whole = [INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE];
         given("nothing said since the hub started", false, true).await;
+        let windows_servers = [&windows_whole[..], &[INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE]].concat();
         for (when, said, openscad) in [
-            ("Windows", &windows_whole[2..3], false),
-            ("Windows, its setup whole", &windows_whole[..], false),
+            ("Windows that holds servers", &[INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE][..], true),
+            ("Windows that holds servers, its setup whole", &windows_servers[..], true),
+            ("Windows from before it held a server", &windows_whole[2..3], true),
+            ("Windows from before it held a server, its setup whole", &windows_whole[..], true),
             ("no sandbox", &[][..], false),
             ("from before its network was held", &windows_whole[..1], true),
             ("a Mac or a Linux machine", &windows_whole[..2], true),
@@ -23042,7 +23078,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_proxy_a_server_naming_address_ranges_goes_only_to_a_host_that_reaches_them() {
         use pill_proto::integrations_exec::{
-            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE,
             INTEGRATION_SANDBOX_FEATURE,
         };
         let (hub, record, me, project, thread, node, mut sent, dir) = a_hub_with_a_thread("mcp-proxy-address-ranges").await;
@@ -23089,9 +23125,13 @@ mod tests {
             ([&mac[..], &[INTEGRATION_ISOLATE_HOME_FEATURE]].concat(), Some(HOST_NEEDS_CIDRS)),
             // Said without egress confinement, it is not taken.
             (vec![INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE], Some(HOST_NEEDS_EGRESS)),
-            // Windows holds no server at all, whatever it reaches.
-            ([&windows[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), Some(HOST_CANNOT_HOLD)),
-            (windows.to_vec(), Some(HOST_CANNOT_HOLD)),
+            // Windows from before it held a server holds none, whatever it
+            // reaches; one that does needs its setup, then what a Mac does.
+            ([&windows[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), Some(HOST_NEEDS_SERVERS)),
+            (windows.to_vec(), Some(HOST_NEEDS_SERVERS)),
+            (vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE], Some(HOST_NEEDS_SETUP)),
+            ([&windows[..], &[INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE]].concat(), Some(HOST_NEEDS_CIDRS)),
+            ([&windows[..], &[INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE]].concat(), None),
         ];
         for (n, (said, refused)) in cases.into_iter().enumerate() {
             let said: Vec<String> = said.into_iter().chain([HUB_MCP_PROXY_FEATURE]).map(str::to_owned).collect();
@@ -23117,15 +23157,11 @@ mod tests {
             // A thread on the machine itself.
             let in_place = hub.resolve_turn(&row, Some(&runtime), &node, true).await.unwrap();
             let own = in_place.iter().find(|s| s.id == telegram);
-            if refused == Some(HOST_CANNOT_HOLD) {
-                assert!(own.is_none(), "not given one Windows never runs: {said:?}");
-            } else {
-                let (own, through_the_hub) = (own.unwrap(), refused.is_some());
-                assert_eq!((own.local, own.safety_notes.is_empty()), (!through_the_hub, through_the_hub), "{said:?}: {own:?}");
-            }
+            let (own, through_the_hub) = (own.unwrap(), refused.is_some());
+            assert_eq!((own.local, own.safety_notes.is_empty()), (!through_the_hub, through_the_hub), "{said:?}: {own:?}");
             // An approved send's yes is spent only where its call would go.
             assert_eq!(hub.reaches(&node, Some("telegram")), refused.is_none(), "{said:?}");
-            if !matches!(refused, Some(HOST_CANNOT_HOLD | HOST_NEEDS_EGRESS)) {
+            if !matches!(refused, Some(HOST_NEEDS_SERVERS | HOST_NEEDS_SETUP | HOST_NEEDS_EGRESS)) {
                 let call = format!("perplexity-{n}");
                 hub.take_req(&node, opening(&perplexity, &call));
                 let HubFrame::McpProxyReq(at_host) = next_req(&mut sent).await else { panic!("not relayed") };
@@ -23199,8 +23235,8 @@ mod tests {
     #[test]
     fn mcp_proxy_a_server_that_needs_one_thing_of_its_host_is_held_to_that_alone() {
         let said = |egress_cidrs, isolate_home, container| Some(LinkSpeaks { sandbox: false, held: CallsHeld { container, ..HOLDS }, egress_cidrs, isolate_home, secret_env_helper: false, conn: 1, ready: true });
-        let home = HostNeeds { sandbox: true, egress_cidrs: false, isolate_home: true };
-        let cidrs = HostNeeds { sandbox: true, egress_cidrs: true, isolate_home: false };
+        let home = HostNeeds { sandbox: true, isolate_home: true, ..HostNeeds::default() };
+        let cidrs = HostNeeds { sandbox: true, network: true, egress_cidrs: true, ..HostNeeds::default() };
         let neither = HostNeeds { sandbox: true, ..HostNeeds::default() };
         for (needs, name, expected) in [(home, "home", [true, false, true, false]), (cidrs, "cidrs", [true, true, false, false]), (neither, "neither", [true, false, false, false])] {
             // Nothing said yet, a home alone, address ranges alone, both.
@@ -23213,8 +23249,15 @@ mod tests {
                 assert!(needs.through_the_hub(speaks), "{name}, {held:?}");
                 assert!(!HostNeeds::default().through_the_hub(speaks), "held in no sandbox: {held:?}");
             }
-            // Windows refuses it itself, in place.
-            assert!(!needs.through_the_hub(said(false, false, true)), "{name}");
+            // Windows that holds no server is never left to run one in place:
+            // the hub says why. One that holds them is as any other, but that
+            // without its setup it runs only one that reaches no network.
+            let windows = |servers, whole: bool| said(true, true, true).map(|speaks| LinkSpeaks { held: CallsHeld { sandbox: whole, egress: whole, container: true, servers }, ..speaks });
+            assert_eq!([(false, false), (false, true), (true, true)].map(|(servers, whole)| needs.through_the_hub(windows(servers, whole))), [true, true, false], "{name}");
+            assert_eq!(needs.through_the_hub(windows(true, false)), needs.network, "{name}");
+            let why = |servers, whole| windows(servers, whole).and_then(|speaks| needs.refused_by(speaks));
+            assert_eq!([why(false, false), why(false, true), why(true, true)], [Some(HOST_NEEDS_SERVERS), Some(HOST_NEEDS_SERVERS), None], "{name}");
+            assert_eq!(why(true, false), needs.network.then_some(HOST_NEEDS_SETUP), "{name}");
         }
         assert!(!HostNeeds::default().through_the_hub(None), "held in no sandbox, nothing said yet");
     }
@@ -23598,7 +23641,7 @@ mod tests {
     }
 
     /// How a machine that can hold a server in its own sandbox holds a call.
-    const HOLDS: CallsHeld = CallsHeld { sandbox: true, egress: true, container: false };
+    const HOLDS: CallsHeld = CallsHeld { sandbox: true, egress: true, container: false, servers: false };
 
     /// What such a machine that hosts the hub's servers says.
     fn says_holding() -> Vec<String> {
@@ -24991,7 +25034,7 @@ mod tests {
         let refuse = |why: &str, lifts: u64| hub.init_refused(&server, why, Some(profile.clone()), None, lifts);
         let left = || hub.init_cooldowns().servers.get(&server).map(|cooldown| cooldown.until.saturating_duration_since(Instant::now()).as_secs_f64().round() as u64);
         let over = |ago: Duration| hub.init_cooldowns().servers.get_mut(&server).unwrap().until = Instant::now().checked_sub(ago).unwrap();
-        for why in [TOO_SLOW, BUSY, NOT_GIVEN, TURN_ENDED, NOT_READY, HOST_LEFT, HOST_CANNOT_HOLD] {
+        for why in [TOO_SLOW, BUSY, NOT_GIVEN, TURN_ENDED, NOT_READY, HOST_LEFT, HOST_NEEDS_SERVERS, HOST_NEEDS_SETUP] {
             refuse(why, 0);
             assert_eq!(left(), None, "{why}");
         }
@@ -26015,7 +26058,7 @@ mod tests {
     /// nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_host_back_unable_to_hold_a_server_is_sent_nothing_that_waited() {
-        let refused = || (Some(MCP_ACCESS_DENIED), Some(HOST_CANNOT_HOLD.to_owned()));
+        let refused = || (Some(MCP_ACCESS_DENIED), Some(HOST_NEEDS_SERVERS.to_owned()));
         let asked = |at_host: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>| frames(at_host).iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_)));
         let mut at = AwayHost::new("back-on-windows").await;
         at.hub.set_host_reconnect_wait(Duration::from_secs(600));
@@ -26082,7 +26125,7 @@ mod tests {
         at.hub.link_down(&at.host);
         let mut at_host = at.raise_windows(6).await;
         let listed = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("answered").unwrap();
-        assert!(matches!(listed, Err(Hydrate::Refused((MCP_ACCESS_DENIED, HOST_CANNOT_HOLD)))), "{listed:?}");
+        assert!(matches!(listed, Err(Hydrate::Refused((MCP_ACCESS_DENIED, HOST_NEEDS_SERVERS)))), "{listed:?}");
         assert!(!asked(&mut at_host) && at.hub.state().internal.is_empty());
     }
 
@@ -26434,7 +26477,7 @@ mod tests {
         let cases = [
             ("home", HostNeeds { isolate_home: true, ..shipped }, vec![INTEGRATION_EGRESS_CIDRS_FEATURE], HOST_NEEDS_ISOLATE_HOME),
             ("cidrs", HostNeeds { egress_cidrs: true, ..shipped }, vec![INTEGRATION_ISOLATE_HOME_FEATURE], HOST_NEEDS_CIDRS),
-            ("windows", shipped, vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE], HOST_CANNOT_HOLD),
+            ("windows", shipped, vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE], HOST_NEEDS_SERVERS),
         ];
         let saying = |more: &[&str]| -> Vec<String> { [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE].iter().chain(more).map(|&said| said.to_owned()).collect() };
         for (how, needs, back_saying, why) in cases {
@@ -26491,12 +26534,12 @@ mod tests {
         };
         use serde_json::json;
         let shipped = HostNeeds { sandbox: true, ..HostNeeds::default() };
-        let every = HostNeeds { sandbox: true, egress_cidrs: true, isolate_home: true };
+        let every = HostNeeds { sandbox: true, network: true, egress_cidrs: true, isolate_home: true };
         let all = [INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
         let cases = [
             ("home", HostNeeds { isolate_home: true, ..shipped }, vec![INTEGRATION_EGRESS_CIDRS_FEATURE], Some(HOST_NEEDS_ISOLATE_HOME)),
             ("cidrs", HostNeeds { egress_cidrs: true, ..shipped }, vec![INTEGRATION_ISOLATE_HOME_FEATURE], Some(HOST_NEEDS_CIDRS)),
-            ("windows", shipped, vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE], Some(HOST_CANNOT_HOLD)),
+            ("windows", shipped, vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE], Some(HOST_NEEDS_SERVERS)),
             ("capable", every, all.to_vec(), None),
         ];
         let saying = |more: &[&str]| -> Vec<String> { [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE].iter().chain(more).map(|&said| said.to_owned()).collect() };
@@ -26584,7 +26627,7 @@ mod tests {
         let saying = [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE].map(str::to_owned);
         at.mail.link_up(&at.host, 2, &saying, false).await;
         assert_eq!(at.mail.hosts_on(&at.host).map(|on| on.conn), Some(2));
-        assert_eq!(at.mail.why_unsent(&at.host, Some("microsoft-365")), (MCP_ACCESS_DENIED, HOST_CANNOT_HOLD), "what it would be told by now");
+        assert_eq!(at.mail.why_unsent(&at.host, Some("microsoft-365")), (MCP_ACCESS_DENIED, HOST_NEEDS_SERVERS), "what it would be told by now");
         tell.notify_one();
 
         let told = reply_to(&mut at.at_caller, "c-1").await;

@@ -204,13 +204,29 @@ pipe waits until the call's time is up (a child given the call's own output
 runs, held as its parent is); where Node.js's own folder is not open to app
 containers, the program cannot start `node.exe` again itself; and a large
 package (thousands of files) adds many seconds to each call, while access to
-it is given and taken back.
+it is given and taken back. A program that asks for the real path of its own
+file (`realpathSync`, to find its root) is refused, since the folders above its
+install are not open to it, and cannot run held: leave `windows` out of its
+`os_support`. So is a Python program that uses `asyncio` and needs the network:
+on Windows each event loop first connects to itself over `127.0.0.1`, which a
+run held behind the broker cannot do (one that needs no network can), so it
+never starts. On Windows Pill has uv copy a package's files rather than link
+them out of its cache (`UV_LINK_MODE=copy`) and compile them as it installs
+(`UV_COMPILE_BYTECODE=1`), as a held run can keep nothing it compiles; any file
+uv then left with an access list of its own is made to take its folder's.
 
-An MCP server (`stdio_mcp`) cannot be held on Windows yet, npm's or another.
-A thread's session with one is held, on its own machine too, unless its
-manifest needs what is the machine's own (as a [trigger](#event-triggers) is),
-so every session of a held server is refused there: leave `windows` out of its
-`os_support`.
+An MCP server (`stdio_mcp`) is held the same way, for its whole session, on
+its own machine too, unless its manifest needs what is the machine's own (as a
+[trigger](#event-triggers) is). One with `network: []` needs no setup. One
+that reaches the network needs the same administrator setup, and until it is
+done every session is refused with the command to run; say so in the
+integration's `AUDIT.md`. A session that reaches the network keeps one of the
+setup's places (six unless `--pool-size` says 4 to 8) until it ends, and
+sessions together may take all but a quarter of them, rounded up (four of six),
+so a call that ends by itself never waits on a session. Past that, a session idle
+between calls gives its place up, and where none is idle the new one is
+refused, saying so. A server on its own event stream (a trigger that stays
+open) and a sign-in are still never held on Windows.
 
 A manifest's argument that is `/dev/null`, or a flag's whole value
 (`--env=/dev/null`), is given as Windows' own empty device, `\\.\NUL`.

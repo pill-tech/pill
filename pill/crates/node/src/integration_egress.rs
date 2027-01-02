@@ -235,13 +235,14 @@ pub(crate) struct Holds {
 
 impl Holds {
     /// The features the hello says of it. Windows without its setup says its
-    /// tier and helper programs alone, never the sandbox or egress
+    /// tier, that it holds an MCP server for its session's life, and helper
+    /// programs alone, never the sandbox or egress
     /// confinement (`#54761` n2): the hub sends it only what reaches no
     /// network, and one from before knows neither word and sends it nothing.
     pub(crate) fn features(self) -> Vec<&'static str> {
         use pill_proto::integrations_exec::{
-            INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE,
-            INTEGRATION_REMOTE_BROWSER_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE,
+            INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_REMOTE_BROWSER_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE,
         };
         let mut said = Vec::new();
         if self.hosts {
@@ -251,6 +252,11 @@ impl Holds {
         // The one way of holding a run that can name one local socket.
         if self.hosts && self.net == Net::Seatbelt {
             said.push(INTEGRATION_UNIX_SOCKETS_FEATURE);
+        }
+        // It holds a server itself ([`crate::mcp_host`]); one from before says
+        // nothing of it, and is sent none.
+        if self.net == Net::AppContainer {
+            said.push(INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE);
         }
         if self.hosts && self.net == Net::AppContainer {
             said.push(INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE);
@@ -426,7 +432,7 @@ fn cannot_confine() -> String {
     {
         let offline = offline_capability();
         format!(
-            "this Windows machine cannot hold a call from another machine yet ({}; one with network access also needs a one-time administrator setup): it is never run unconfined",
+            "this Windows machine cannot hold an integration's call or MCP server ({}; one with network access also needs a one-time administrator setup): it is never run unconfined",
             offline.reason().unwrap_or("AppContainer confinement is not turned on")
         )
     }
@@ -773,6 +779,13 @@ impl Egress {
     #[cfg(windows)]
     pub(crate) fn ticket(&self) -> Option<w1::Ticket> {
         self.proxied.as_ref().map(|proxied| proxied.ticket(self.policy()))
+    }
+
+    /// Whether an MCP server's session held in the proxied tier would find a
+    /// place there now; `None` for a run held any other way.
+    #[cfg(windows)]
+    pub(crate) fn session_fits(&self) -> Option<bool> {
+        self.proxied.as_ref().map(w1::Proxied::session_fits)
     }
 
     /// Resolves and dials as `test` says, for an offline test.
@@ -1999,6 +2012,35 @@ fn package_dir(file: &Path, installs: &Path) -> Option<PathBuf> {
     file.ancestors().skip(1).take(4).find(|dir| dir.join("pyvenv.cfg").is_file()).map(Path::to_path_buf)
 }
 
+/// The Python each uv tool installed in `dir` (a version's own folder)
+/// runs on: the `home` its `tools/<tool>/pyvenv.cfg` names, links followed
+/// (uv names a minor version's junction). On Windows a tool's own `.exe`
+/// starts its environment's `python.exe`, which starts that one and loads
+/// its library from beside it, in the person's `AppData`, where no
+/// container reads. Only a folder that is a Python's own, by its
+/// `python.exe` and `Lib\os.py`; any other is left out.
+#[cfg(any(windows, test))]
+fn uv_base_pythons(dir: &Path) -> Vec<PathBuf> {
+    use std::io::Read;
+    let mut out: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir.join(crate::integrations::UV_TOOLS)).into_iter().flatten().flatten() {
+        let cfg = entry.path().join("pyvenv.cfg");
+        if !std::fs::symlink_metadata(&cfg).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        let mut text = String::new();
+        if std::fs::File::open(&cfg).and_then(|file| file.take(crate::integrations::PYVENV_CFG_MOST).read_to_string(&mut text)).is_err() {
+            continue;
+        }
+        let home = text.lines().filter_map(|line| line.split_once('=')).find(|(key, _)| key.trim() == "home").map(|(_, value)| PathBuf::from(value.trim()));
+        let Some(real) = home.filter(|home| home.is_absolute()).and_then(|home| std::fs::canonicalize(home).ok()) else { continue };
+        if real.join("python.exe").is_file() && real.join("Lib").join("os.py").is_file() && !out.contains(&real) {
+            out.push(real);
+        }
+    }
+    out
+}
+
 /// What a proxied run may run: its program (found, links followed), the
 /// interpreter its `#!` line names and the program that one is told to run
 /// ([`interpreter_chain`]), on Linux the dynamic loader each names; and the
@@ -2069,16 +2111,16 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
     // Landlock's `EXECUTE` nor Seatbelt's `process-exec`.
     let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && let_run(file)).collect();
     let installs = std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()).join(crate::integrations::DIR).join(crate::integrations::INSTALLS);
-    let dir_ok = |dir: &Path| {
+    let own_ok = |dir: &Path| {
         dir.is_absolute()
             && dir.parent().is_some()
             && !under_kept(dir)
-            && !shared.iter().any(|bin| bin.starts_with(dir))
             && !kept.iter().any(|w| w.starts_with(dir))
             && !homes.iter().any(|home| home.starts_with(dir) || dir.parent() == Some(home.as_path()))
             && !datas.iter().any(|data| data.starts_with(dir))
             && !crate::integrations::WALLED_DIRS.iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
     };
+    let dir_ok = |dir: &Path| own_ok(dir) && !shared.iter().any(|bin| bin.starts_with(dir));
     let mut dirs: Vec<PathBuf> = Vec::new();
     // Pill's own `pill-printenv` is its one file, whatever Pill itself was
     // installed as (a Homebrew keg): nothing beside it runs.
@@ -2088,6 +2130,17 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             && !dirs.contains(&dir)
         {
             dirs.push(dir);
+        }
+    }
+    // A Python of the machine's own is on the `PATH` by its very folder (and
+    // its `Scripts`), which is no shared `bin`: held to the rest alone.
+    #[cfg(windows)]
+    {
+        let pythons: Vec<PathBuf> = dirs.iter().filter(|dir| dir.starts_with(&installs)).flat_map(|dir| uv_base_pythons(dir)).filter(|dir| own_ok(dir)).collect();
+        for python in pythons {
+            if !dirs.contains(&python) {
+                dirs.push(python);
+            }
         }
     }
     ExecAllow { files, dirs, program_chain, helper_chains: helper_chains.concat() }

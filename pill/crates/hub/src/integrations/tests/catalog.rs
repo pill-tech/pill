@@ -38,10 +38,11 @@ fn a_catalog_answer_is_held_to_the_manifests_levels() {
 /// On a hub that does not offer Telegram's sign-in in the app, its
 /// catalog entry is word for word the one from before it (the manifest
 /// of `d3c6f14`), but for a hint and the step that gives the session
-/// command, both said better since, the list of what it can do, and the
-/// line about it, which said a send waits for a yes that nothing holds it
-/// to; so a screen of any age draws the one way in it knows. Every other
-/// entry is left alone, and that sign-in is refused.
+/// command, both said better since, the list of what it can do, the
+/// systems it runs on, and the line about it, which said a send waits for
+/// a yes that nothing holds it to; so a screen of any age draws the one way
+/// in it knows. Every other entry is left alone, and that sign-in is
+/// refused.
 #[test]
 fn telegram_is_served_as_it_was_while_its_in_app_sign_in_is_hidden() {
     const SAME_APP: &str = " with the same app.";
@@ -54,6 +55,10 @@ fn telegram_is_served_as_it_was_while_its_in_app_sign_in_is_hidden() {
     let (was, now) = (pin(&serde_json::from_str::<Value>(older).unwrap()["install"]), pin(&telegram.raw.read()["install"]));
     let mut raw: Value = serde_json::from_str(&older.replace(&was[1], &now[1])).unwrap();
     raw["install"]["version"] = json!(now[0]);
+    // Nor is where it runs: Windows is left out since, as its server cannot
+    // start while held there.
+    assert_eq!(raw["runtime"]["os_support"], json!(["macos", "linux", "windows"]));
+    raw["runtime"]["os_support"] = json!(["macos", "linux"]);
     let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw: raw.into(), package_dir: None };
     let mut served = catalog_entry(&before_in_app_login(telegram));
     // What it is installed with since, whichever way it signs in: its

@@ -7437,7 +7437,9 @@ fn inbody_runs_read_only_over_stdio_with_mcp_constraint() {
     assert!(inbody.runtime.args.is_empty());
     assert_eq!(inbody.runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly]);
     assert_eq!(inbody.runtime.execution_locality, integ::ExecutionLocality::AnyNode);
-    assert_eq!(inbody.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux, integ::OsKind::Windows], "a pure-Python wheel; its dependencies resolve to wheels on all three");
+    // Not Windows, though it installs there: asyncio opens a pair of loopback
+    // sockets as it starts, which a server held there with a network cannot.
+    assert_eq!(inbody.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux]);
     // Personal health data: other machines reach it only by the owner's switch.
     assert_eq!(inbody.runtime.proxy_allowed, None);
     assert!(PERSONAL.contains(&"inbody"));

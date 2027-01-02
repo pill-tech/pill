@@ -59,7 +59,7 @@ A real `uv tool install --no-cache --no-build nextcloud-mcp-server==0.304.0` (uv
 | `aarch64-unknown-linux-gnu` (Linux arm64) | OK, 106 packages |
 | `x86_64-pc-windows-msvc` (Windows x86_64) | OK, 108 packages |
 
-`os_support` is macOS, Linux and Windows. Only Linux x86_64 was run end to end. No optional extra is installed.
+`os_support` is macOS and Linux. Windows resolves too, and is left out for how it is held there (see "Windows"). Only Linux x86_64 was run end to end. No optional extra is installed.
 
 ## Advisories
 
@@ -157,6 +157,10 @@ Read on 2026-12-26 in the 0.267.1 wheels, and unchanged in the pinned 0.304.0's,
 - **Failures** come back as `isError: true`. An unknown thread is one on Talk 23 and later; Talk 22 gives an empty page.
 - **Where it runs.** On the machine that keeps the profile, on the same arguments, blocked flags and environment as a thread's session.
 - **Pace.** 30 and 60 seconds.
+
+## Windows (2027-01-02)
+
+**Not offered on Windows.** A thread's session is always held in the system's sandbox, and there this server is expected not to answer `initialize`. It is the program `nextcloud-files` runs, at the same version, and was not run again for this: its [AUDIT](../nextcloud-files/AUDIT.md) has what was seen and why.
 
 ## Known gaps
 

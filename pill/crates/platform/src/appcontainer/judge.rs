@@ -375,7 +375,10 @@ pub struct Slots {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlotState {
     Free,
+    /// By a run that ends by itself.
     Held,
+    /// By a run that stays until it is ended ([`Slots::take_session`]).
+    Session,
     /// A run's leavings are still on it: never leased.
     Dirty,
 }
@@ -387,6 +390,25 @@ pub enum NoSlot {
     AllHeld,
     /// Every slot is dirty: waiting frees none.
     AllDirty,
+    /// As many as may be held by runs that stay are, or every slot is
+    /// ([`Slots::take_session`]). How many may ([`sessions_most`]).
+    SessionsFull(usize),
+}
+
+/// How many of a pool's `usable` slots runs that stay (an MCP server's, for
+/// its whole session) may hold at once: a quarter of them, one at least, is
+/// kept for runs that end by themselves, which so never wait on one that
+/// does not.
+pub fn sessions_most(usable: usize) -> usize {
+    usable - usable.div_ceil(4)
+}
+
+/// How many more may be taken to stay, as the slots are in `state`, and how
+/// many may in all.
+fn sessions_left(state: &[SlotState]) -> (usize, usize) {
+    let count = |which: SlotState| state.iter().filter(|s| **s == which).count();
+    let most = sessions_most(state.len() - count(SlotState::Dirty));
+    (most.saturating_sub(count(SlotState::Session)).min(count(SlotState::Free)), most)
 }
 
 impl Slots {
@@ -419,6 +441,33 @@ impl Slots {
         }
     }
 
+    /// [`Slots::take`] for a run that stays: only while fewer than
+    /// [`sessions_most`] are held so.
+    pub fn take_session(&self, wait: Duration) -> Result<usize, NoSlot> {
+        let until = Instant::now() + wait;
+        let mut state = self.state();
+        loop {
+            if state.iter().all(|s| *s == SlotState::Dirty) {
+                return Err(NoSlot::AllDirty);
+            }
+            let (left, most) = sessions_left(&state);
+            if let Some(slot) = state.iter().position(|s| *s == SlotState::Free).filter(|_| left > 0) {
+                state[slot] = SlotState::Session;
+                return Ok(slot);
+            }
+            let wait = until.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                return Err(NoSlot::SessionsFull(most));
+            }
+            state = self.freed.wait_timeout(state, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    /// Whether a run that stays would be given one now.
+    pub fn session_fits(&self) -> bool {
+        sessions_left(&self.state()).0 > 0
+    }
+
     /// Gives `slot` back: free again when `clean`, else out of use.
     pub fn give(&self, slot: usize, clean: bool) {
         let mut state = self.state();
@@ -431,7 +480,7 @@ impl Slots {
 
     /// How many are held now.
     pub fn held(&self) -> usize {
-        self.state().iter().filter(|s| **s == SlotState::Held).count()
+        self.state().iter().filter(|s| matches!(s, SlotState::Held | SlotState::Session)).count()
     }
 }
 
@@ -1246,6 +1295,61 @@ mod tests {
         }
         assert_eq!(slots.take(Duration::from_secs(60)), Err(NoSlot::AllDirty), "said at once: waiting frees none");
         assert_eq!(slots.held(), 0);
+    }
+
+    /// Runs that stay never take the last places, so a call that ends by
+    /// itself always has one it can wait for; and however many calls there
+    /// are, one that stays is given no more than its own share.
+    #[test]
+    fn runs_that_stay_leave_places_for_those_that_end() {
+        assert_eq!([1, 2, 3, 4, 5, 6, 7, 8].map(sessions_most), [0, 1, 2, 3, 3, 4, 5, 6]);
+        for usable in 1..=8 {
+            assert!(sessions_most(usable) < usable, "{usable}");
+        }
+        let now = Duration::ZERO;
+        let slots = Slots::new(6);
+        let stay: Vec<usize> = (0..4).map(|_| slots.take_session(now).unwrap()).collect();
+        assert!(!slots.session_fits());
+        assert_eq!(slots.take_session(Duration::from_millis(20)), Err(NoSlot::SessionsFull(4)), "two are free, and not theirs");
+        let ends = [slots.take(now).unwrap(), slots.take(now).unwrap()];
+        assert!(ends.iter().all(|slot| !stay.contains(slot)));
+        assert_eq!((slots.take(now), slots.held()), (Err(NoSlot::AllHeld), 6));
+        // One of theirs given back is anyone's.
+        slots.give(stay[0], true);
+        assert!(slots.session_fits());
+        assert_eq!(slots.take(now), Ok(stay[0]));
+        assert!(!slots.session_fits(), "none is free");
+        assert_eq!(slots.take_session(now), Err(NoSlot::SessionsFull(4)));
+        slots.give(stay[0], true);
+        assert_eq!(slots.take_session(now), Ok(stay[0]));
+
+        // Places out of use leave fewer to stay in, never none to end in.
+        let slots = Slots::new(4);
+        slots.give(0, false);
+        slots.give(1, false);
+        let stays = slots.take_session(now).unwrap();
+        assert_eq!(slots.take_session(now), Err(NoSlot::SessionsFull(1)));
+        let ends = slots.take(now).unwrap();
+        slots.give(stays, false);
+        assert_eq!(slots.take_session(now), Err(NoSlot::SessionsFull(0)), "the one left is for calls");
+        slots.give(ends, true);
+        assert_eq!(slots.take_session(now), Err(NoSlot::SessionsFull(0)));
+        assert_eq!(slots.take(now), Ok(ends));
+        slots.give(ends, false);
+        assert_eq!(slots.take_session(Duration::from_secs(60)), Err(NoSlot::AllDirty), "said at once: waiting frees none");
+    }
+
+    /// One that stays waits for another to end, and is let in as it does.
+    #[test]
+    fn a_run_that_stays_is_let_in_as_another_ends() {
+        let slots = Slots::new(4);
+        let held: Vec<usize> = (0..3).map(|_| slots.take_session(Duration::ZERO).unwrap()).collect();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| slots.take_session(Duration::from_secs(30)));
+            std::thread::sleep(Duration::from_millis(50));
+            slots.give(held[1], true);
+            assert_eq!(waiting.join().unwrap(), Ok(held[1]));
+        });
     }
 
     #[test]

@@ -112,3 +112,9 @@ Cost: one Search API request per check (`POST /search`, billed per request, not 
 - No TLS downgrades and no CA overrides.
 - Reachable from elsewhere by default: like every connected integration, a call from another machine, a sandbox or an Isolated VM goes through the hub once its project has an access grant, and the owner can turn that off for the connection with the "Other machines and sandboxes" switch in Settings. Proxied calls get only scrubbed output, and the key stays on the hosting node.
 - No artificial fences: the safety notes point out what costs the most, and that questions go to Perplexity ("keep secrets and private personal data out of them unless the member asks").
+
+## Windows (2027-01-02)
+
+A thread's session with this server is held in an AppContainer on Windows for as long as it lasts, a local thread's too, and reaches only the hosts its manifest lets it, through Pill's own broker. **That takes the one-time administrator setup** (`pill-node setup-windows-confinement`, [the integration guide](../../../docs/plugins/integration.md#install)): without it every session is refused, with the command to run, and nothing is started. Setup's own check is not held, so it can pass on a machine where sessions still need that.
+
+Checked held that way on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path and given a synthetic sign-in: `tools/list` returned 5 tools in 4.1 s, and a call reached Perplexity, which refused the made-up key (401). When the session closed, nothing of it was left: no process, no access to the install, no profile or run folder.

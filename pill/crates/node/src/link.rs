@@ -4209,13 +4209,13 @@ mod tests {
 
     /// `#54761` n2: Windows says the sandbox and egress confinement only once
     /// its administrator setup is whole, with the word that it is; before, its
-    /// tier and helper programs alone. The hub reads each as it is meant, and
+    /// tier, that it holds a server, and helper programs alone. The hub reads each as it is meant, and
     /// no other system says Windows' words.
     #[test]
     fn windows_says_egress_confinement_only_with_its_setup_whole() {
         use crate::integration_egress::Net;
         use pill_proto::integrations_exec::{
-            CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CIDRS_FEATURE as CIDRS,
+            CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE as SERVERS, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CIDRS_FEATURE as CIDRS,
             INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_PORTS_FEATURE as PORTS, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
             INTEGRATION_UNIX_SOCKETS_FEATURE as SOCKETS,
         };
@@ -4227,16 +4227,16 @@ mod tests {
             let said = said(confines);
             CallsHeld::said(|feature| said.iter().any(|f| f == feature))
         };
-        assert_eq!(said(OFFLINE_ALONE), [HELPERS, CONTAINER]);
-        assert_eq!(read(OFFLINE_ALONE), CallsHeld { sandbox: false, egress: false, container: true });
-        assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, CONTAINER, PROXIED]);
-        assert_eq!(read(whole(Net::AppContainer)), CallsHeld { sandbox: true, egress: true, container: true });
+        assert_eq!(said(OFFLINE_ALONE), [HELPERS, CONTAINER, SERVERS]);
+        assert_eq!(read(OFFLINE_ALONE), CallsHeld { sandbox: false, egress: false, container: true, servers: true });
+        assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, CONTAINER, SERVERS, PROXIED]);
+        assert_eq!(read(whole(Net::AppContainer)), CallsHeld { sandbox: true, egress: true, container: true, servers: true });
         for net in [Net::Seatbelt, Net::UserNetns, Net::LandlockTcp] {
             let mut each = vec![SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, net.feature()];
             // But for the local sockets a Mac's sandbox alone can name.
             each.extend((net == Net::Seatbelt).then_some(SOCKETS));
             assert_eq!(said(whole(net)), each, "the same of each");
-            assert_eq!(read(whole(net)), CallsHeld { sandbox: true, egress: true, container: false });
+            assert_eq!(read(whole(net)), CallsHeld { sandbox: true, egress: true, container: false, servers: false });
         }
     }
 

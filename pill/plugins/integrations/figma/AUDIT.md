@@ -39,7 +39,7 @@ Published 2026-12-17; needs Node 20.20 or newer (`engines`). It was diffed again
 | `--stdio` | Without it the server starts an HTTP server (`express`, `127.0.0.1:3333` by default, or `FRAMELINK_HOST`/`FRAMELINK_PORT`). With it, nothing listens: checked with `ss -ltn` during a run. |
 | `--no-telemetry` | The server sends a PostHog event per tool call to `https://us.i.posthog.com` unless opted out (`chunk-5CUYIBQE.js`: tool name, client name and version, OS, Node version, timing and error text). The flag and `FRAMELINK_TELEMETRY=off` (in `env_overrides`) are both opt-outs it reads; with either, no PostHog client is created. |
 | `--skip-image-downloads` | Removes the `download_figma_images` tool, which writes PNG, SVG and GIF files under the server's working folder. With it, `tools/list` returns one tool. `SKIP_IMAGE_DOWNLOADS=true` in `env_overrides` says the same. |
-| `--env=/dev/null` | **A `.env` file could override everything.** At start the server calls `dotenv.config({ path, override: true })` on `.env` in its working folder (`wt()` in `chunk-5CUYIBQE.js`). `override: true` lets that file replace real environment variables. Reproduced: with `FIGMA_API_KEY=from-real-env` and `FRAMELINK_TELEMETRY=off` in the environment, a working-folder `.env` holding `FIGMA_API_KEY=from-dotenv-file` and `FRAMELINK_TELEMETRY=on` won both. Pointing `--env` at `/dev/null` reads an empty file, and the same run kept `from-real-env` and `off`. On Windows the node gives it as `\\.\NUL` ([Windows](#windows-2027-01-01)). |
+| `--env=/dev/null` | **A `.env` file could override everything.** At start the server calls `dotenv.config({ path, override: true })` on `.env` in its working folder (`wt()` in `chunk-5CUYIBQE.js`). `override: true` lets that file replace real environment variables. Reproduced: with `FIGMA_API_KEY=from-real-env` and `FRAMELINK_TELEMETRY=off` in the environment, a working-folder `.env` holding `FIGMA_API_KEY=from-dotenv-file` and `FRAMELINK_TELEMETRY=on` won both. Pointing `--env` at `/dev/null` reads an empty file, and the same run kept `from-real-env` and `off`. On Windows the node gives it as `\\.\NUL` ([Windows](#windows-2027-01-02)). |
 
 `env_overrides` also sets `NODE_ENV` empty: `development` would make the server write debug logs into a `logs/` folder of its working folder.
 
@@ -72,10 +72,12 @@ With the pins, `tools/list` returns exactly one tool:
 
 - Figma's hosted MCP server (write tools, Code Connect context, screenshots) waits on Figma approving Pill as an MCP client.
 - Big files: whole-file reads are slow and can meet Figma's REST rate limits; the safety notes ask agents to read a frame by `node-id`.
-- Windows is not offered: see [Windows](#windows-2027-01-01).
+- On Windows it needs the administrator setup first: see [Windows](#windows-2027-01-02).
 
-## Windows (2027-01-01)
+## Windows (2027-01-02)
 
-**Not offered on Windows.** A thread's session with this server is always held in the system's sandbox, on the machine that keeps it as from any other, and Pill cannot hold an MCP server (`stdio_mcp`) on Windows yet: every thread, local or remote, would be refused. So `os_support` leaves Windows out until it can, which is separate work.
+A thread's session with this server is held in an AppContainer on Windows for as long as it lasts, a local thread's too, and reaches only the hosts its manifest lets it, through Pill's own broker. **That takes the one-time administrator setup** (`pill-node setup-windows-confinement`, [the integration guide](../../../docs/plugins/integration.md#install)): without it every session is refused, with the command to run, and nothing is started. Setup's own check is not held, so it can pass on a machine where sessions still need that.
 
-The server itself was checked there, started outside any sandbox (as no thread's session is), on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path (`docs/plugins/integration.md`, `npm` on Windows). The server answered `initialize` and `tools/list` with this manifest's arguments. `/dev/null` would be `C:\dev\null` there, a file any user of the machine may make, so the node gives the argument as Windows' own empty device, `--env=\\.\NUL`. Checked with the server's own `dotenv` and the same call it makes: a planted `.env` in the working folder won without it, and set nothing with it.
+Checked held that way on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path and given a synthetic sign-in: `tools/list` returned its one tool in 7.6 s. When the session closed, nothing of it was left: no process, no access to the install, no profile or run folder.
+
+`/dev/null` would be `C:\dev\null` there, a file any user of the machine may make, so the node gives the argument as Windows' own empty device, `--env=\\.\NUL`. Checked with the server's own `dotenv` and the same call it makes: a planted `.env` in the working folder won without it, and set nothing with it.

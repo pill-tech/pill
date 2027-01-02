@@ -91,6 +91,15 @@ pub fn mcp_needs_egress_cidrs(entry: &Entry) -> bool {
     mcp_confined(entry) && !manifest_cidrs(&entry.manifest).is_empty()
 }
 
+/// Whether a `stdio_mcp` server held in its host's sandbox
+/// ([`mcp_confined`]) may reach the network, whatever profile it runs as
+/// ([`reaches_no_network`]): a Windows machine without its administrator
+/// setup holds only one that never does
+/// ([`pill_proto::integrations_exec::CallsHeld::refuses_server`]).
+pub fn mcp_needs_network(entry: &Entry) -> bool {
+    mcp_confined(entry) && !reaches_no_network(&entry.manifest)
+}
+
 /// Whether a `stdio_mcp` server runs only on a machine that gives it a
 /// `HOME` of the profile's own (`profiles.isolate_home`): one that says
 /// [`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`], or a

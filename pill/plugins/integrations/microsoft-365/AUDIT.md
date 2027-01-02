@@ -81,7 +81,7 @@ The server keeps the account in memory and writes it back to the token file when
 
 - **`MS365_MCP_USE_KEYTAR=false`** keeps the sign-in off the macOS Keychain, Windows Credential Manager and the Linux Secret Service. Those entries have one fixed name, so two profiles would share one sign-in.
 - The key sits beside the file it opens. It guards against a glance, not against someone who can already read the profile's folder.
-- On Windows the file modes do not apply: the folder's own permissions protect it. The variables and paths are the same on all three systems. Only Linux was run.
+- On Windows the file modes do not apply: the folder's own permissions protect it. The variables and paths are the same on all three systems. This was checked on Linux alone.
 - After each run (starting, listing tools, checking the sign-in, starting a sign-in, `--logout`, `--list-permissions`), the home, working and temporary folders were empty.
 - The logs stay on the machine. They describe what a call was given by its kind and size rather than writing it out, and addresses are redacted. `audit.log` keeps one line per tool call (its name, the Graph address, how it ended) and is not capped in size; the other two are.
 
@@ -149,3 +149,9 @@ Read from the pinned package, `@softeria/ms-365-mcp-server` 0.207.2 (`dist/endpo
 - **What that misses.** A message moved into the folder that was received before the newest one seen there, and all but the newest 50 of more than 50 between two polls.
 - **Left out: Teams chats and channels.** Microsoft lets an app poll them once a day ("If your app polls to see whether a resource has changed, you can only do that once per day"), and counts faster polling as a violation of the Microsoft APIs Terms of Use, for which it may throttle, suspend or end an app's use (https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview#polling-requirements, read 2026-12-26). What it offers instead is change notifications, which are webhooks, and Pill takes none.
 - **Left out: calendar changes.** `get-calendar-view` needs a start and an end, which a trigger cannot move along.
+
+## Windows (2027-01-02)
+
+A thread's session with this server is held in an AppContainer on Windows for as long as it lasts, a local thread's too, and reaches only the hosts its manifest lets it, through Pill's own broker. **That takes the one-time administrator setup** (`pill-node setup-windows-confinement`, [the integration guide](../../../docs/plugins/integration.md#install)): without it every session is refused, with the command to run, and nothing is started. Setup's own check is not held, so it can pass on a machine where sessions still need that.
+
+Checked held that way on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path and given a synthetic sign-in: `tools/list` returned 194 tools in 12.0 s, and `verify-login` answered that there is no token. When the session closed, nothing of it was left: no process, no access to the install, no profile or run folder. No real sign-in was made there.

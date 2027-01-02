@@ -160,6 +160,8 @@ mod prereqs;
 mod remote_browser;
 #[cfg(all(test, unix))]
 mod removal_tests;
+#[cfg(all(test, windows))]
+mod held_server_tests;
 mod run_folder;
 mod short_dirs;
 mod telegram_auth;
@@ -1001,10 +1003,10 @@ const PYTHON_FLOOR: (u32, u32) = (3, 11);
 
 /// The folder of a uv install's own tools (`UV_TOOL_DIR`), in its
 /// version's folder: one virtual environment (and `pyvenv.cfg`) per tool.
-const UV_TOOLS: &str = "tools";
+pub(crate) const UV_TOOLS: &str = "tools";
 
 /// The most of a `pyvenv.cfg` that is read.
-const PYVENV_CFG_MOST: u64 = 64 * 1024;
+pub(crate) const PYVENV_CFG_MOST: u64 = 64 * 1024;
 
 /// Whether a proxied `run` (a call from another machine or a sandbox) runs
 /// with [`PYTHON_SAFE_PATH`]: every one but a custom plugin's Python script
@@ -1033,6 +1035,52 @@ fn pyvenv_python(cfg: &str) -> Option<(u32, u32)> {
         Some(value) => read(value),
         None => field("version").and_then(read),
     }
+}
+
+/// What uv is told of every install on Windows, for a program held in an
+/// app container. Its files are copied, never hard links out of its cache:
+/// [`open_with_its_folder`] then changes no list but the install's own. And
+/// compiled: a held program writes nothing beside its code, so it would
+/// compile all of it anew at each start, longer than an MCP server is waited
+/// on.
+const UV_ON_WINDOWS: [(&str, &str); 2] = [("UV_LINK_MODE", "copy"), ("UV_COMPILE_BYTECODE", "1")];
+
+/// The file in a version's folder that says its uv install is laid out for
+/// a held run ([`UV_ON_WINDOWS`], [`open_with_its_folder`]), and what it
+/// holds. Written last, so an install from before this has none, nor one cut
+/// short: it is made again from nothing, never opened as it is. Its files may
+/// be hard links out of uv's cache, which have one access list between them.
+const UV_LAID_OUT: (&str, &str) = (".pill-uv-layout", "copy compiled inherited\n");
+
+#[cfg(test)]
+thread_local! {
+    /// Has an install on this thread laid out as on Windows
+    /// ([`uv_laid_out_here`]).
+    static AS_ON_WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a uv install here is laid out for a held run ([`UV_LAID_OUT`]):
+/// on Windows alone.
+fn uv_laid_out_here() -> bool {
+    #[cfg(test)]
+    if AS_ON_WINDOWS.get() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+/// Has all a uv install left in `dir` (a version's folder) take the access
+/// given on that folder, as a held run is given it: uv leaves files with a
+/// list of their own, as where two packages have the same one.
+#[cfg(windows)]
+async fn open_with_its_folder(dir: &Path) -> Result<(), String> {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || pill_platform::appcontainer::inherit_within(&dir))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|done| done.map_err(|e| e.to_string()))
+        .map(drop)
+        .map_err(|why| format!("the install's files could not be opened to the runs that are held: {why}"))
 }
 
 /// Every uv tool installed in `dir` (a version's folder) runs on Python
@@ -1342,6 +1390,81 @@ impl McpRun {
         Ok(command)
     }
 
+    /// Starts its server held in an AppContainer (Windows), as
+    /// [`bounded_confined`] starts a call that ends by itself: offline, or
+    /// with the node's broker as its one way out. What [`McpRun::command`]
+    /// says of its environment, its folder and its `owner` holds here too.
+    /// One that reaches the network waits for a place among those servers may
+    /// hold, and starts nothing once `within` is past; an offline one needs no
+    /// place and is not held to `within` here, only by who waits on its start.
+    /// What it was prepared with is kept until the whole of it is torn down
+    /// ([`HeldServer::run`]), one whose start is no longer waited for
+    /// included.
+    #[cfg(windows)]
+    pub(crate) async fn start_held(self: Arc<Self>, owner: Option<&pill_proto::ThreadId>, within: Duration) -> Result<HeldServer, String> {
+        use crate::integration_egress::{Net, w0};
+        let prepared = &self.prepared;
+        // A browser is driven a call at a time, each let in by its room.
+        if prepared._browser.is_some() {
+            return Err("a browser held for another machine is driven by no server: it is never run so".into());
+        }
+        let Some(confine) = prepared.confine.clone() else { return Err("a call from elsewhere has no sandbox made for it: it is never run unconfined".into()) };
+        let Some(egress) = &prepared.egress else { return Err("a call from elsewhere has no network held for it: it is never run unconfined".into()) };
+        let ticket = egress.ticket().map(|ticket| ticket.for_session().within(within));
+        if egress.net() != Net::AppContainer || egress.port().is_some() != ticket.is_some() {
+            return Err("this Windows machine cannot hold this MCP server: it is never run unconfined".into());
+        }
+        if prepared.called_off() {
+            return Err(owner_step::REMOVED_BEFORE.into());
+        }
+        let mut env = prepared.env.clone();
+        // A variable's name is the same in any case here.
+        env.retain(|name, _| !name.eq_ignore_ascii_case(crate::mcp_host::THREAD_ID_ENV));
+        if let Some(thread) = owner {
+            env.insert(crate::mcp_host::THREAD_ID_ENV.to_owned(), thread.as_str().to_owned());
+        }
+        let held = self.clone();
+        // Profiles, access lists and the spawn are blocking calls. Given back
+        // with what was started, and after it: a start no longer waited for
+        // drops both here, the server first.
+        let (begun, held) = tokio::task::spawn_blocking(move || {
+            let of = &held.prepared;
+            let begun = w0::start(&confine.install, &confine, &of.program, &of.args, &env, &of.cwd, true, ticket, &|| of.called_off());
+            (begun, held)
+        })
+        .await
+        .map_err(|_| "the integration's MCP server could not start: its start was cut short".to_owned())?;
+        let w0::Started { run, stdin, stdout, stderr } = match begun {
+            Err(why) if prepared.called_off() => return Err(if refused_after_start(&why) { prepared.removed_while() } else { owner_step::REMOVED_BEFORE.into() }),
+            begun => begun?,
+        };
+        // Torn down on every way out from here on, off the runtime's threads.
+        let run = w0::Guard::new(run).holding(held);
+        // Removed just as it started.
+        if prepared.called_off() {
+            run.end().await;
+            return Err(prepared.removed_while());
+        }
+        if let Err(why) = self.egress_started() {
+            run.end().await;
+            return Err(why);
+        }
+        let Some(stdin) = stdin else {
+            run.end().await;
+            return Err("the integration's MCP server has no stdin".into());
+        };
+        let pipe = tokio::fs::File::from_std;
+        Ok(HeldServer { stdin: pipe(stdin), stdout: pipe(stdout), stderr: pipe(stderr), run })
+    }
+
+    /// Whether its server, held in an AppContainer with a way out to the
+    /// network, would find a place for its session now; `None` for one that
+    /// takes none.
+    #[cfg(windows)]
+    pub(crate) fn place_free(&self) -> Option<bool> {
+        self.prepared.egress.as_ref().and_then(crate::integration_egress::Egress::session_fits)
+    }
+
     /// Its egress proxy, once its server runs: one that cannot start says
     /// why, and the server is stopped by its caller.
     pub(crate) fn egress_started(&self) -> Result<(), String> {
@@ -1368,6 +1491,19 @@ impl McpRun {
     pub(crate) fn scrubber(&self) -> TriggerScrub {
         self.prepared.scrubber()
     }
+}
+
+/// An MCP server started in an AppContainer ([`McpRun::start_held`]): its
+/// streams, and what ends it.
+#[cfg(windows)]
+pub(crate) struct HeldServer {
+    pub(crate) stdin: tokio::fs::File,
+    pub(crate) stdout: tokio::fs::File,
+    pub(crate) stderr: tokio::fs::File,
+    /// Ended or dropped, every process of it is killed, its folders' grants
+    /// are revoked, its profile goes (a place in the pool is cleaned and
+    /// given back), and last of all what it was prepared with.
+    pub(crate) run: crate::integration_egress::w0::Guard,
 }
 
 /// Scrubs a trigger's output before a byte of it leaves this machine.
@@ -1528,7 +1664,7 @@ impl Runner {
     }
 
     /// [`Runner::mcp_preparing`], here and now.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn prepare_mcp(&self, run: &IntegrationRunSpec) -> Result<McpRun, String> {
         self.mcp_preparing(run)?()
     }
@@ -2056,10 +2192,13 @@ impl Runner {
                     install_relative(path)?;
                 }
                 // There already, at the version pinned, with its files as
-                // the order gives them ([`install_files_match`]): nothing is
-                // run.
+                // the order gives them ([`install_files_match`]), and a uv
+                // install laid out as one here is ([`UV_LAID_OUT`]): nothing
+                // is run.
+                let laid_out = uv_package.is_some() && uv_laid_out_here();
                 if let Some(program) = &order.program
                     && install_files_match(&dir, files)
+                    && (!laid_out || install_file_is(&dir, UV_LAID_OUT.0, UV_LAID_OUT.1.as_bytes()))
                     && let Ok(Some(found)) = self.find(program)
                     && crate::vm::paths::below(&found, &crate::vm::paths::resolved(&dir)).is_some()
                     && let Ok(checked) = self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, program, &found).await
@@ -2095,11 +2234,12 @@ impl Runner {
                 for (path, content) in files {
                     seed_one(&dir, path, content.as_bytes(), true).map_err(|why| format!("the install's {path} could not be written: {why}"))?;
                 }
-                // A uv install not reused (from before the Python floor, or
-                // never made) starts from no tools: uv would otherwise say
-                // an older Python's tool is installed already, and refuse
-                // to replace the programs it linked.
+                // A uv install not reused (from before the Python floor or
+                // its layout on Windows, or never made) starts from no tools:
+                // uv would otherwise say an older Python's tool is installed
+                // already, and refuse to replace the programs it linked.
                 if uv_package.is_some() {
+                    remove_install_part(&dir.join(UV_LAID_OUT.0))?;
                     remove_install_part(&dir.join(UV_TOOLS))?;
                     if let Some(sub) = bin_dir {
                         install_relative(sub)?;
@@ -2153,6 +2293,11 @@ impl Runner {
                 }
                 if uv_package.is_some() {
                     uv_libmagic::point_at_it(&dir)?;
+                    #[cfg(windows)]
+                    open_with_its_folder(&dir).await?;
+                    if laid_out {
+                        seed_one(&dir, UV_LAID_OUT.0, UV_LAID_OUT.1.as_bytes(), true).map_err(|why| format!("the install could not be noted as laid out for the runs that are held: {why}"))?;
+                    }
                 }
                 // Checked where it landed, then linked: a version that is
                 // not the one pinned is never the one runs find.
@@ -2296,7 +2441,8 @@ impl Runner {
 
     /// The environment an install and its checks run with: none of the
     /// node's own but [`INSTALL_PASSTHROUGH_ENV`], then [`INSTALL_ENV`] and
-    /// uv's tool folders, which only ever name the version's own folder.
+    /// uv's tool folders, which only ever name the version's own folder;
+    /// on Windows [`UV_ON_WINDOWS`] too.
     fn install_env(&self, env: &BTreeMap<String, String>, dir: &Path) -> Result<BTreeMap<String, String>, String> {
         let dir_text = dir.to_str().ok_or("the install's folder is not UTF-8")?;
         let mut out = BTreeMap::new();
@@ -2318,6 +2464,9 @@ impl Runner {
         }
         for (name, value) in INSTALL_ENV {
             out.insert((*name).to_owned(), (*value).to_owned());
+        }
+        if cfg!(windows) {
+            out.extend(UV_ON_WINDOWS.map(|(name, value)| (name.to_owned(), value.to_owned())));
         }
         Ok(out)
     }
@@ -10297,12 +10446,13 @@ fn sandboxed(program: &Path, args: &[String], confine: &Confine, egress: &crate:
     crate::integration_egress::linux::command(program, args, confine, egress)
 }
 
-/// Windows: a confined call is started by [`bounded_confined`] alone (an
-/// AppContainer's child is no `Command`). Every other start of one (a
-/// trigger's stream, an MCP server's, a sign-in step's) is refused.
+/// Windows: a confined call is started by [`bounded_confined`], and an MCP
+/// server for its session by [`McpRun::start_held`] (an AppContainer's child
+/// is no `Command`). Every other start of one (a trigger's stream, a sign-in
+/// step's) is refused.
 #[cfg(windows)]
 fn sandboxed(_program: &Path, _args: &[String], _confine: &Confine, _egress: &crate::integration_egress::Egress) -> Result<tokio::process::Command, String> {
-    Err("on Windows a call from another machine runs once, to its end (in an AppContainer of its own): a stream, a server or a sign-in from elsewhere cannot be held there yet, and is never run unconfined".into())
+    Err("on Windows a call from another machine runs once, to its end, or as an MCP server for its session (in an AppContainer of its own): a stream or a sign-in from elsewhere cannot be held there yet, and is never run unconfined".into())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -23511,6 +23661,55 @@ esac
                 assert!(!why.contains("Python"), "{why}");
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On Windows a uv install from before its files were laid out for a held
+    /// run has no mark of it ([`UV_LAID_OUT`]): never reused, it is made again
+    /// from no tools, and marked only once it is whole. A marked one is
+    /// reused, and no other system marks or asks for one.
+    #[tokio::test]
+    async fn a_uv_install_from_before_its_layout_on_windows_is_made_again() {
+        let dir = scratch("uv-layout");
+        let mut runner = runner(&dir, "unrelated", "#!/bin/sh\n");
+        let tools = dir.join("fake-bin");
+        fake_uv(&tools, "3.12.3");
+        runner.path = OsString::from(format!("{}:/usr/bin:/bin", tools.display()));
+        let version_dir = runner.install_dir("dev.pill.example", "1.2.3").unwrap();
+        let mark = version_dir.join(UV_LAID_OUT.0);
+        let before = version_dir.join(UV_TOOLS).join("ex-tool").join("from-before");
+        let calls = || std::fs::read_to_string(tools.join("uv-calls")).unwrap_or_default().lines().count();
+        let install = async || match runner.answer(IntegrationOp::Install { install: uv_order() }).await {
+            IntegrationResult::Installed { installed, reason, .. } => (installed, reason.unwrap_or_default()),
+            other => panic!("{other:?}"),
+        };
+        let done = (true, String::new());
+
+        // As any other system installs one, and reuses it: no mark.
+        assert_eq!((install().await, calls()), (done.clone(), 1));
+        assert_eq!((install().await, calls()), (done.clone(), 1));
+        assert!(!mark.exists());
+        std::fs::write(&before, "").unwrap();
+
+        // The same one found on Windows: made again from no tools, once.
+        AS_ON_WINDOWS.set(true);
+        assert_eq!((install().await, calls()), (done.clone(), 2));
+        assert!(!before.exists(), "nothing of it kept");
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), UV_LAID_OUT.1);
+        assert_eq!((install().await, calls()), (done.clone(), 2), "marked: reused");
+
+        // A mark of another layout is none.
+        std::fs::write(&mark, "another\n").unwrap();
+        assert_eq!((install().await, calls()), (done.clone(), 3));
+        // One cut short leaves no mark, whatever was there before it.
+        std::fs::write(version_dir.join(UV_TOOLS).join("ex-tool").join("pyvenv.cfg"), "home = /usr/bin\nversion_info = 3.10.12\n").unwrap();
+        let uv = std::fs::read_to_string(tools.join("uv")).unwrap();
+        crate::test_files::write_executable(&tools.join("uv"), "#!/bin/sh\nexit 7\n");
+        assert!(!install().await.0 && !mark.exists());
+        crate::test_files::write_executable(&tools.join("uv"), &uv);
+        assert_eq!((install().await, calls()), (done, 4));
+        assert!(mark.exists());
+        AS_ON_WINDOWS.set(false);
         let _ = std::fs::remove_dir_all(dir);
     }
 

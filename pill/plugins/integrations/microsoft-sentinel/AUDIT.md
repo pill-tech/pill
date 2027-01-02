@@ -14,11 +14,11 @@ Audited 2026-12-18. The upstream checks ran in clean cloud machines: the npm pac
 
 ## Why it is held back
 
-Agents reach this server only in the OS's sandbox, and it does not run there on any system Pill offers it on:
+Agents reach this server only in the OS's sandbox, and it does not run there on every system Pill offers it on:
 
 - **Linux.** Checked 2026-12-24 at 3.0.3, started as an agent's session starts it: npm's launcher starts the native build as a second process, which stops with `Failed to create CoreCLR, HRESULT: 0x8007000E` before it answers `initialize`, with user namespaces and with Landlock alone. Outside the sandbox the same install answers, so setup's own check can pass. The native build started directly answers in both sandboxes.
 - **macOS.** Not checked again that day. In earlier work on it, .NET's TLS needed `com.apple.SecurityServer`, which the sandbox denies.
-- **Windows.** The node refuses every sandboxed MCP server there.
+- **Windows.** It answers there since 2027-01-02, in an AppContainer ([Windows](#windows-2027-01-02)), once an administrator has done the one-time setup.
 
 To offer it again, make it answer in the sandbox, then take its line out of `HIDDEN_BUILT_IN_INTEGRATIONS` and the app's `HIDDEN_CATALOG_IDS`.
 
@@ -91,6 +91,12 @@ Once it can, `incidents.new` needs no query put together from anyone's words. `m
 ## What a live end-to-end test needs
 
 An Azure subscription with a Log Analytics workspace that has Microsoft Sentinel turned on, and an app registration with reader roles on it. Sentinel bills by data ingested, so a test workspace with little data costs little.
+
+## Windows (2027-01-02)
+
+A thread's session with this server is held in an AppContainer on Windows for as long as it lasts, a local thread's too, and reaches only the hosts its manifest lets it, through Pill's own broker. **That takes the one-time administrator setup** (`pill-node setup-windows-confinement`, [the integration guide](../../../docs/plugins/integration.md#install)): without it every session is refused, with the command to run, and nothing is started. Setup's own check is not held, so it can pass on a machine where sessions still need that.
+
+Checked held that way on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path and given a synthetic sign-in: `tools/list` returned 14 tools in 6.0 s, and a call answered 401, with no Azure sign-in to use. When the session closed, nothing of it was left: no process, no access to the install, no profile or run folder. It stays hidden for what it does on Linux ([why](#why-it-is-held-back)).
 
 ## Re-audit
 

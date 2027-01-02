@@ -527,8 +527,10 @@ fn host_state(host: &NodeId, now: Option<&NodeNow>, os: &str, run: &IntegrationT
         Some("the machine that keeps its integration runs a pill.dev from before integration triggers: update it")
     } else {
         trigger_not_held(now, run).map(|why| match why {
-            // Its server stays up between polls, as a session's does.
-            NotHeld::RunsOnce if run.mcp.is_some() => crate::mcp_proxy::HOST_CANNOT_HOLD,
+            // Its server stays up between polls, which no Windows machine's
+            // Pill holds one for, a thread's sessions held there or not: never
+            // told to update.
+            NotHeld::RunsOnce if run.mcp.is_some() => "the machine that keeps its integration runs Windows, which cannot hold an MCP server between a trigger's polls, and this one runs only held: keep the integration on another machine",
             NotHeld::NoEgress => "the machine that keeps its integration runs a pill.dev from before integrations' network egress confinement: update it",
             NotHeld::NoSandbox => "the machine that keeps its integration cannot hold an integration's run in its own sandbox (its system has none pill can use), and this trigger runs only held in one",
             NotHeld::NeedsSetup => "the machine that keeps its integration runs Windows without the one-time administrator setup this trigger needs to reach the network: run `pill-node setup-windows-confinement` there as an administrator, with Pill up to date",
@@ -4422,6 +4424,7 @@ mod tests {
             INTEGRATION_SANDBOX_FEATURE,
             INTEGRATION_EGRESS_CONFINEMENT_FEATURE,
             INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE,
+            pill_proto::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE,
         ]) {
             assert!(known.contains(&word), "{word}");
         }
@@ -4433,8 +4436,8 @@ mod tests {
     #[test]
     fn a_held_trigger_goes_to_a_windows_host_only_as_it_holds_one() {
         use pill_proto::integrations_exec::{
-            IntegrationRunSpec, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS,
-            INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+            IntegrationRunSpec, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE as SERVERS, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED,
+            INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
         };
         use pill_proto::TriggerRunKind::{Poll, Stream};
         let run = |kind: pill_proto::TriggerRunKind, hosts: &[&str], proxied: bool| pill_proto::wire::IntegrationTriggerRun {
@@ -4467,6 +4470,10 @@ mod tests {
         assert_eq!(all(&[CONTAINER]), [setup, once, None, once]);
         assert_eq!(all(&[SANDBOX, EGRESS, CONTAINER]), [setup, once, None, once], "one from before, which said too much");
         assert_eq!(all(&[SANDBOX, EGRESS, CONTAINER, PROXIED]), [None, once, None, once]);
+        // One that holds an MCP server for its session's life still holds no
+        // trigger's stream.
+        assert_eq!(all(&[CONTAINER, SERVERS]), [setup, once, None, once]);
+        assert_eq!(all(&[SANDBOX, EGRESS, CONTAINER, PROXIED, SERVERS]), [None, once, None, once]);
         assert_eq!(all(&[SANDBOX, EGRESS, SEATBELT]), [None; 4]);
         assert_eq!(all(&[SANDBOX, EGRESS]), [None; 4], "one that says no tier");
         assert_eq!(all(&[SANDBOX]), [Some(NotHeld::NoEgress); 4]);
@@ -4508,12 +4515,16 @@ mod tests {
         let unshared: Vec<&str> = windows.into_iter().filter(|said| *said != INTEGRATION_TRIGGER_SHARED_FEATURE).collect();
         assert_eq!(host_state(&host, Some(&now(&unshared)), "Windows 11", &poll, false, true), HostState::Ready);
         assert!(unable(&unshared, &poll, true).contains("from before live subscriptions"));
-        // An MCP server a trigger polls stays up between its polls: held, it
-        // is as its sessions are there, and says so in their words.
+        // An MCP server a trigger polls stays up between its polls: no
+        // Windows machine holds it, and no update is said to change that.
         let mut tool = run(pill_proto::TriggerRunKind::McpPoll, &["api.example.com"], true);
         tool.mcp = Some(Default::default());
         let says_all: Vec<&str> = windows.into_iter().chain([INTEGRATION_MCP_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE]).collect();
-        assert_eq!(unable(&says_all, &tool, false), crate::mcp_proxy::HOST_CANNOT_HOLD);
+        let servers: Vec<&str> = says_all.iter().copied().chain([SERVERS]).collect();
+        for (said, whose) in [(&says_all, "one from before it held a server"), (&servers, "one that holds a thread's")] {
+            let why = unable(said, &tool, false);
+            assert!(why.contains("cannot hold an MCP server between a trigger's polls") && !why.contains("update"), "{whose}: {why}");
+        }
         let linux: Vec<&str> = says_all.iter().copied().filter(|said| ![CONTAINER, PROXIED].contains(said)).collect();
         assert_eq!(host_state(&host, Some(&now(&linux)), "Ubuntu 24.04", &tool, true, true), HostState::Ready);
     }

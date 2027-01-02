@@ -44,7 +44,7 @@ The wheel has one console script, `openscad-mcp` (`openscad_mcp.server:main`). I
 | `aarch64-unknown-linux-gnu` (Linux arm64) | OK, 63 packages |
 | `x86_64-pc-windows-msvc` (Windows x86_64) | OK, 64 packages |
 
-A real `uv tool install --no-cache --no-build --python 3.12 openscad-mcp==0.6.1` on Linux x86_64 installed the script. With OpenSCAD 2021.01 installed from Ubuntu, `initialize` over stdio (MCP `2025-06-18`) answered as `OpenSCAD MCP Server`, `tools/list` returned 12 tools, and `check_openscad` ran. `openscad-mcp check --help` exits 0. Only Linux x86_64 was run end to end; the other platforms are verified by wheel resolution.
+A real `uv tool install --no-cache --no-build --python 3.12 openscad-mcp==0.6.1` on Linux x86_64 installed the script. With OpenSCAD 2021.01 installed from Ubuntu, `initialize` over stdio (MCP `2025-06-18`) answered as `OpenSCAD MCP Server`, `tools/list` returned 12 tools, and `check_openscad` ran. `openscad-mcp check --help` exits 0. Linux x86_64 and Windows x86_64 (see Windows below) were run; the other platforms are verified by wheel resolution.
 
 ## Finding OpenSCAD
 
@@ -138,6 +138,12 @@ Nothing to sign in to: `flow: none`. `test_args` is `check --help`, which proves
 |---|---|
 | `setup_url` https://openscad.org/downloads.html | 200 |
 | https://github.com/RobertCoop/openscad-mcp | 200 |
+
+## Windows (2027-01-02)
+
+Checked on Windows 11 Pro 26H2 as a standard user, with the pinned version laid by Pill's own install step and held in an AppContainer as a thread's session is: `initialize` was answered and `tools/list` returned 12 tools, 9.1 seconds after the start. No process, folder grant, ledger or AppContainer profile was left once the session closed.
+
+It names no host, so it is held offline and **needs no administrator setup**. OpenSCAD was not installed on that machine, so no tool that renders was run there.
 
 ## Checks
 

@@ -72,8 +72,7 @@
     ],
     "os_support": [
       "macos",
-      "linux",
-      "windows"
+      "linux"
     ],
     "execution_locality": "any_node",
     "capability_tiers": [

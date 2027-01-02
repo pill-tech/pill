@@ -4612,9 +4612,9 @@ mod live_w0 {
             let runner = crate::integrations::Runner { data: install.clone(), path: Default::default(), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
             let wiped = tokio::runtime::Runtime::new().unwrap().block_on(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }));
             match (&wiped, kind) {
-                (IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }, "shut") => {}
+                (IntegrationResult::ProfileWiped { removed_profile_dir: true, left: None, .. }, "shut") => {}
                 // Part of it is kept: said, and where.
-                (IntegrationResult::Refused { reason }, "owner") if reason.contains("left-behind") => println!("live: {reason}"),
+                (IntegrationResult::ProfileWiped { removed_profile_dir: true, left: Some(left), .. }, "owner") if left.contains("left-behind") => println!("live: {left}"),
                 _ => panic!("{kind}: {wiped:?}"),
             }
             assert!(std::fs::symlink_metadata(&profile).is_err(), "gone");
@@ -5762,4 +5762,35 @@ fn a_mount_is_known_by_its_whole_path() {
     assert!(!linux::mounted_at(b"\n36 35\n\\04", Path::new("/")));
     // Nothing on this machine is in the sandbox of a browser there is none of.
     assert!(!linux::any_seeing(Path::new("/var/tmp/pill-0/nobodys/s")));
+}
+
+/// A uv tool's Python is the one its environment names, where that is a
+/// Python's own folder: never one that is not there, nor another folder a
+/// `pyvenv.cfg` names.
+#[test]
+fn a_uv_tools_python_is_the_one_its_environment_names() {
+    let root = std::env::temp_dir().join(format!("pill-uv-python-{}", uuid::Uuid::new_v4().simple()));
+    let (python, other) = (root.join("python/cpython-3.12"), root.join("other"));
+    std::fs::create_dir_all(python.join("Lib")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    for file in [python.join("python.exe"), python.join("Lib/os.py"), other.join("python.exe")] {
+        std::fs::write(file, "").unwrap();
+    }
+    let install = root.join("install");
+    let tool = |name: &str, cfg: &str| {
+        let dir = install.join("tools").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pyvenv.cfg"), cfg).unwrap();
+    };
+    assert!(uv_base_pythons(&install).is_empty(), "no uv install");
+    tool("a", &format!("home = {}\nversion_info = 3.12.3\n", python.display()));
+    tool("b", &format!("implementation = CPython\nhome={}\n", python.display()));
+    tool("c", &format!("home = {}\n", other.display()));
+    tool("d", &format!("home = {}\n", root.join("gone").display()));
+    tool("e", "home = python/cpython-3.12\n");
+    tool("f", "version_info = 3.12.3\n");
+    let found = uv_base_pythons(&install);
+    let real = std::fs::canonicalize(&python).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(found, [real]);
 }

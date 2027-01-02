@@ -2844,6 +2844,24 @@ fn a_tool_runs_offline_only_where_no_call_of_it_could_reach_the_network() {
     assert!(!runs_offline(&served));
 }
 
+/// Which shipped servers a Windows machine that holds one needs its
+/// administrator setup for: each held one that could reach the network, by a
+/// host, a profile's own or an address range. One held in no sandbox needs
+/// nothing of it.
+#[test]
+fn a_held_server_needs_the_network_unless_no_session_of_it_could_reach_it() {
+    let catalog = bundled();
+    let needs = |id: &str| {
+        let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is shipped"));
+        (mcp_confined(entry), mcp_needs_network(entry))
+    };
+    assert_eq!(needs("openscad"), (true, false));
+    for id in ["figma", "google-search-console", "exa", "perplexity", "telegram", "nextcloud-files", "nextcloud-talk", "defectdojo", "dependency-track"] {
+        assert_eq!(needs(id), (true, true), "{id}");
+    }
+    assert_eq!(needs("freecad"), (false, false), "held in none");
+}
+
 /// The address ranges a run may reach are an audited built-in's own
 /// (`permissions.network_cidrs`), each checked, once, and never past
 /// the most there may be; Telegram's server, held in its machine's
@@ -3314,4 +3332,74 @@ fn gh_jq_and_escape_sequences_pass_while_path_escapes_stay_refused() {
         };
         assert!(proxied_path_check(&run).is_err(), "{bad:?}");
     }
+}
+
+/// What pill-node's live Windows test runs (`held_server_tests`,
+/// `live_plans_of_bundled_servers_are_held`): every bundled server held in
+/// its host's sandbox that says it runs on Windows, or that `PILL_LIVE_IDS`
+/// names, as this hub plans its install and its session, with a synthetic
+/// sign-in, one file each in the folder `PILL_LIVE_PLANS` names.
+#[test]
+#[ignore = "writes the plans of a live Windows test"]
+fn live_windows_server_plans() {
+    let folder = std::path::PathBuf::from(std::env::var("PILL_LIVE_PLANS").expect("PILL_LIVE_PLANS names a folder"));
+    let more = std::env::var("PILL_LIVE_IDS").unwrap_or_default();
+    std::fs::create_dir_all(&folder).unwrap();
+    let id = "00000000-0000-4000-8000-000000000000";
+    let google = json!({ "type": "authorized_user", "client_id": "1-a.apps.googleusercontent.com", "client_secret": "synthetic", "refresh_token": "synthetic" }).to_string();
+    let mut unplanned = Vec::new();
+    for entry in bundled().entries.values().filter(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp && mcp_confined(entry)) {
+        let manifest = &entry.manifest;
+        if !manifest.runtime.os_support.iter().any(|os| format!("{os:?}").eq_ignore_ascii_case("windows")) && !more.split(',').any(|id| id == entry.id) {
+            continue;
+        }
+        let provider = manifest.auth.ways().iter().find(|way| way.telegram_auth.is_none()).and_then(|way| way.provider.map(str::to_owned));
+        let way = manifest.way(provider.as_deref()).unwrap();
+        let fields: Vec<(&str, &str)> = way
+            .fields
+            .iter()
+            .filter(|field| field.required || field.default.is_some())
+            .map(|field| {
+                let value = match field.name.as_str() {
+                    _ if field.default.is_some() => field.default.as_deref().unwrap_or_default(),
+                    "server" => "https://example.com",
+                    "identity" => "Pill Test test@example.com",
+                    "username" => "test",
+                    "api_id" => "1234567",
+                    "client_id" if entry.id == "google-search-console" => "1-a.apps.googleusercontent.com",
+                    _ => id,
+                };
+                (field.name.as_str(), value)
+            })
+            .collect();
+        let row = with_values(1, &entry.id, provider.as_deref(), &fields);
+        let (run, mut order) = match (plan_mcp_run(entry, Some(&row)), plan_install(entry)) {
+            (Ok(run), Ok(order)) if run.proxied => (run, order),
+            (run, order) => {
+                unplanned.push(format!("{}: {:?} {:?}", entry.id, run.map(|run| run.proxied), order.map(|_| ())));
+                continue;
+            }
+        };
+        let secrets: BTreeMap<&str, String> = run
+            .secret_envs
+            .iter()
+            .map(|env| {
+                let value = match env.as_str() {
+                    "GOOGLE_APPLICATION_CREDENTIALS" => google.clone(),
+                    "INBODY_LOGIN_ID" => "5550100".into(),
+                    "TELEGRAM_API_HASH" => "0".repeat(32),
+                    // Telethon's form: a data center's address, its port and
+                    // a key no account has.
+                    "TELEGRAM_SESSION_STRING" => format!("1ApWapzMBu{}=", "A".repeat(342)),
+                    _ => format!("synthetic-{}", env.to_lowercase()),
+                };
+                (env.as_str(), value)
+            })
+            .collect();
+        order.os_support.clear();
+        let call = way.test_mcp_tool.map(|tool| json!({ "name": tool.name, "arguments": tool.arguments }));
+        std::fs::write(folder.join(format!("{}.json", entry.id)), json!({ "order": order, "run": run, "secrets": secrets, "call": call }).to_string()).unwrap();
+        println!("{}: {} {:?}", entry.id, run.program, run.allowed_hosts);
+    }
+    assert!(unplanned.is_empty(), "{unplanned:#?}");
 }

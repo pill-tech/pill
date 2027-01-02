@@ -139,6 +139,12 @@ Read in the source at `v0.21.1` against `v0.19.0`, and run with the pinned argum
 - **A search is not confirmed on this version.** On 2026-12-31 GovInfo answered the first `searchGovInfo` query above with an error ("Issue while processing request, Please report it to Govinfo team"), both through the bridge and in a direct request without it. The bridge passed the server's answer on unchanged, so the fault is not the bridge's. The searches under "The live run" were made with the version before.
 - **Dependencies** are the same three, and none of the 13 installed packages has an install script. `npm audit`: 0 vulnerabilities.
 
+## Windows (2027-01-02)
+
+A thread's session with this server is held in an AppContainer on Windows for as long as it lasts, a local thread's too, and reaches only the hosts its manifest lets it, through Pill's own broker. **That takes the one-time administrator setup** (`pill-node setup-windows-confinement`, [the integration guide](../../../docs/plugins/integration.md#install)): without it every session is refused, with the command to run, and nothing is started. Setup's own check is not held, so it can pass on a machine where sessions still need that.
+
+Checked held that way on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path and given a synthetic sign-in: the bridge started and reached GovInfo through the broker, which refused the made-up key (401, `API_KEY_INVALID`), and the bridge then ended by itself, as it does anywhere with a key GovInfo refuses. So its tools have not been listed on Windows: that needs a real api.data.gov key. When the session closed, nothing of it was left: no process, no access to the install, no profile or run folder.
+
 ## Re-audit
 
 Re-probe the server's authentication and tools when GPO changes its MCP guide, and switch to a hosted connection if it ever offers an OAuth sign-in.

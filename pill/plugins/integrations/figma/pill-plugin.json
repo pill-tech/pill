@@ -39,7 +39,7 @@
       "SKIP_IMAGE_DOWNLOADS": "true",
       "NODE_ENV": ""
     },
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only"]
   },

@@ -1586,6 +1586,68 @@ pub fn names(path: &Path, sid: &Sid) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Has everything in the folder `dir` take the access its own folder has:
+/// each file or folder in it whose access list is protected from inheritance
+/// is given an empty one that is not, so that [`grant`] on `dir` opens it
+/// too. An installer may leave such files (uv does, where two packages have
+/// the same one). `dir` itself is left as it is, and so is a link or junction
+/// in it, with all it leads to. How many were changed.
+///
+/// A file with a second name elsewhere is one file with one list: only for a
+/// folder an installer was told to copy into.
+pub fn inherit_within(dir: &Path) -> io::Result<usize> {
+    use std::os::windows::fs::MetadataExt;
+    // Its real path is the `\\?\` form, which Windows' own calls take past
+    // 260 characters, as deep a package goes.
+    let mut folders = vec![std::fs::canonicalize(dir)?];
+    let mut changed = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let path = entry?.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+            // A folder before what is in it, which then takes its new list.
+            changed += usize::from(take_inherited(&path)?);
+            if meta.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// [`inherit_within`]'s change to one file or folder that is no link.
+fn take_inherited(path: &Path) -> io::Result<bool> {
+    let _held = ACL_EDIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let wpath = wide(path.as_os_str());
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: a NUL-ended path; the descriptor given is LocalAlloc'd and
+    // freed by `Local`.
+    let error = unsafe { GetNamedSecurityInfoW(wpath.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), null_mut(), null_mut(), &mut descriptor) };
+    if error != ERROR_SUCCESS {
+        return Err(win32(&format!("{}: GetNamedSecurityInfoW", path.display()), error));
+    }
+    let _descriptor = Local(descriptor);
+    let (mut control, mut revision) = (0u16, 0u32);
+    // SAFETY: the descriptor read above.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(last_error("GetSecurityDescriptorControl"));
+    }
+    if control & SE_DACL_PROTECTED == 0 {
+        return Ok(false);
+    }
+    let none = ACL { AclRevision: 2, Sbz1: 0, AclSize: std::mem::size_of::<ACL>() as u16, AceCount: 0, Sbz2: 0 };
+    // SAFETY: a NUL-ended path and a list with no entries; to it the call
+    // adds those the parent folder passes down.
+    let error = unsafe { SetNamedSecurityInfoW(wpath.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &none, null()) };
+    if error != ERROR_SUCCESS {
+        return Err(win32(&format!("{}: SetNamedSecurityInfoW", path.display()), error));
+    }
+    Ok(true)
+}
+
 /// Held across a file access list's read, change and write, so two threads
 /// of this process granting at once never lose each other's entry.
 static ACL_EDIT: Mutex<()> = Mutex::new(());
@@ -2876,6 +2938,61 @@ mod tests {
         remove_shut(&outside, &root.join("away"), &mut aside).expect("the read-only file goes with its folder");
         remove_shut(&outside, &root.join("away"), &mut aside).expect("nor here");
         assert!(aside.is_none() && !root.join("away").exists(), "nothing there, nothing made");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// What an installer shut its folder's access out of is opened with the
+    /// folder again, however deep; the folder's own list, and what a junction
+    /// in it leads to, stay as they were.
+    #[test]
+    fn what_is_in_a_folder_takes_its_access_and_a_junction_is_not_followed() {
+        use std::process::Command;
+        let root = std::env::temp_dir().join(format!("pill-inherit-{}-{:016x}", std::process::id(), random_u64().unwrap()));
+        let (dir, outside) = (root.join("dir"), root.join("outside"));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let owner = sid_text(User::current().unwrap().sid());
+        let (own, own_dir) = (format!("D:P(A;;FA;;;{owner})"), format!("D:P(A;OICI;FA;;;{owner})"));
+        shut::give_list(&dir, &own_dir);
+        let (open, locked, canary) = (dir.join("open.txt"), sub.join("locked.txt"), outside.join("canary.txt"));
+        // Past the 260 characters an ordinary path may have.
+        let deep = (0..6).fold(std::fs::canonicalize(&sub).unwrap(), |path, _| path.join("d".repeat(50)));
+        std::fs::create_dir_all(&deep).unwrap();
+        let deep = deep.join("locked.txt");
+        for file in [&open, &locked, &canary, &deep] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let made = Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J"]).arg(dir.join("junction")).arg(&outside).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        for file in [&locked, &canary, &deep] {
+            shut::give_list(file, &own);
+        }
+        shut::give_list(&sub, &own_dir);
+        let listed = |path: &Path| String::from_utf8_lossy(&Command::new("icacls.exe").arg(path).output().unwrap().stdout).into_owned();
+        let before = [&dir, &outside, &canary].map(|path| listed(path));
+
+        assert_eq!(inherit_within(&dir).unwrap(), 3, "the folder and its two files");
+        assert_eq!([&dir, &outside, &canary].map(|path| listed(path)), before);
+        assert_eq!(inherit_within(&dir).unwrap(), 0, "once");
+
+        // What is granted on the folder now reaches each, and goes again.
+        let sid = Profile::derive("Pill.Probe.inherit").unwrap().sid;
+        let named = sid.to_string();
+        let sddl = |path: &Path| {
+            let script = "(Get-Acl -LiteralPath $env:PILL_ACL_OF).Sddl";
+            let out = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("PILL_ACL_OF", path).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        grant(&dir, &sid, Access::ReadExecute).unwrap();
+        for path in [&open, &sub, &locked, &deep] {
+            assert!(sddl(path).contains(&named), "{}", path.display());
+        }
+        assert!(!sddl(&canary).contains(&named));
+        revoke(&dir, &sid).unwrap();
+        assert!(!sddl(&locked).contains(&named));
+        assert_eq!(std::fs::read_to_string(&deep).unwrap(), "x", "and it is still its owner's");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -76,6 +76,12 @@ One poll every 900 s: `findings.new`, `list_project_findings` `{project_uuid, mi
 
 There is no public demo. An authenticated test needs a Dependency-Track of one's own, free to run from upstream's container images, with a project and an SBOM loaded.
 
+## Windows (2027-01-02)
+
+A thread's session with this server is held in an AppContainer on Windows for as long as it lasts, a local thread's too, and reaches only the hosts its manifest lets it, through Pill's own broker. **That takes the one-time administrator setup** (`pill-node setup-windows-confinement`, [the integration guide](../../../docs/plugins/integration.md#install)): without it every session is refused, with the command to run, and nothing is started. Setup's own check is not held, so it can pass on a machine where sessions still need that.
+
+Checked held that way on Windows 11 Pro 26H2 as a standard user, with the pinned release, and given a synthetic sign-in: `tools/list` returned 7 tools in 0.6 s. When the session closed, nothing of it was left: no process, no access to the install, no profile or run folder.
+
 ## Re-audit
 
 On a new release, re-pin every SHA-256, re-read the tool list and its read-only marks, and re-read the client for any request that is not a `GET`.

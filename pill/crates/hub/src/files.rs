@@ -9050,14 +9050,17 @@ mod waiting_tests {
         let whole = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, CONTAINER, PROXIED];
         for offline in [&[INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, CONTAINER][..], &whole[..5]] {
             files.note_features(&node, &said(offline), false);
-            assert_eq!(files.calls_held(&node), CallsHeld { sandbox: false, egress: false, container: true }, "{offline:?}");
+            assert_eq!(files.calls_held(&node), CallsHeld { sandbox: false, egress: false, container: true, servers: false }, "{offline:?}");
             assert!(!files.sandboxes_integrations(&node) && !files.confines_integration_egress(&node) && files.runs_integration_exec_helpers(&node));
             assert_eq!(files.integration_confinement_tier(&node), Some("appcontainer"));
             assert_eq!((files.lets_tool_in(&node, true), files.lets_tool_in(&node, false)), (true, false), "an offline tool alone: {offline:?}");
         }
         files.note_features(&node, &said(&whole), false);
-        assert_eq!(files.calls_held(&node), CallsHeld { sandbox: true, egress: true, container: true });
+        assert_eq!(files.calls_held(&node), CallsHeld { sandbox: true, egress: true, container: true, servers: false });
         assert!(files.lets_tool_in(&node, true) && files.lets_tool_in(&node, false), "set up, both");
+        let servers: Vec<&str> = whole.into_iter().chain([pill_proto::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE]).collect();
+        files.note_features(&node, &said(&servers), false);
+        assert_eq!(files.calls_held(&node), CallsHeld { sandbox: true, egress: true, container: true, servers: true }, "one that holds a server says so");
         files.forget_node(&node);
         assert_eq!(files.calls_held(&node), CallsHeld::default());
         assert!(!files.lets_tool_in(&node, true) && !files.lets_tool_in(&node, false), "one that said nothing lets none in");

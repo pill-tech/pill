@@ -20,6 +20,9 @@
 //!   all that, its ledger is removed. One that cannot be cleaned keeps its
 //!   ledger, and stays out of use until a start of the node's puts it right
 //!   ([`reconcile`]).
+//!   An MCP server holds its slot for its whole session, so such runs may
+//!   hold only some of them ([`Ticket::for_session`]): a call that ends by
+//!   itself never waits for a server that does not.
 //! - **One broker** ([`Broker`]), as the filters name one port: opened with
 //!   the pool, on that port alone. Another program on it, and no run that
 //!   names a host starts: never another port, which no filter names.
@@ -228,7 +231,7 @@ pub(crate) fn put_right(data: &Path, name: &str) -> bool {
 /// Why a run that names a host is refused where the setup is not whole.
 #[cfg(windows)]
 fn not_set_up(why: &std::io::Error) -> String {
-    format!("this Windows machine cannot hold a call from another machine that reaches the network (RequiresAdministratorSetup: {why}): it is never run unconfined")
+    format!("this Windows machine cannot hold an integration's call or MCP server that reaches the network (RequiresAdministratorSetup: {why}): it is never run unconfined. Run `pill-node setup-windows-confinement` on it once as an administrator, then retry")
 }
 
 /// A planned run's hold on the broker: its credential, made before it
@@ -252,8 +255,13 @@ impl Proxied {
         self.token.proxy_credentials()
     }
 
+    /// Whether an MCP server's session would find a slot now.
+    pub(super) fn session_fits(&self) -> bool {
+        self.broker.pool.session_fits()
+    }
+
     pub(super) fn ticket(&self, policy: Policy) -> Ticket {
-        Ticket { broker: self.broker.clone(), token: self.token.clone(), policy, wait: LEASE_WAIT, until: None }
+        Ticket { broker: self.broker.clone(), token: self.token.clone(), policy, wait: LEASE_WAIT, until: None, session: false }
     }
 }
 
@@ -281,6 +289,8 @@ pub(crate) struct Ticket {
     wait: Duration,
     /// When the call it is for is given up on, where that is known.
     until: Option<Instant>,
+    /// Whether it is an MCP server's, which stays for its session.
+    session: bool,
 }
 
 /// Refuses a run whose call is over by `now`: it would be killed as it
@@ -332,6 +342,14 @@ pub(crate) fn leased_in_time<L>(until: Option<Instant>, now: impl Fn() -> Instan
 
 #[cfg(windows)]
 impl Ticket {
+    /// The same for an MCP server, which holds its slot for its whole
+    /// session: one of those such runs may hold
+    /// ([`pool::Pool::lease_session`]).
+    pub(crate) fn for_session(mut self) -> Ticket {
+        self.session = true;
+        self
+    }
+
     /// The same, waiting no longer for a slot than the call itself may take
     /// from now, and starting nothing after that: whoever asked for it waits
     /// no longer either.
@@ -364,8 +382,8 @@ impl Ticket {
             // No setup is missing: every place is taken, or none is left.
             why => why.to_string(),
         };
-        let taken = |why: &pool::NoLease| matches!(why, pool::NoLease::Taken(_));
-        let lease = || leased_in_turns(self.wait, Instant::now, called_off, |wait| self.broker.pool.lease(wait), taken, said);
+        let taken = |why: &pool::NoLease| matches!(why, pool::NoLease::Taken(_) | pool::NoLease::SessionsFull { .. });
+        let lease = || leased_in_turns(self.wait, Instant::now, called_off, |wait| if self.session { self.broker.pool.lease_session(wait) } else { self.broker.pool.lease(wait) }, taken, said);
         leased_in_time(self.until, Instant::now, called_off, lease, pool::Lease::give_back)
     }
 

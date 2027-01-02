@@ -351,21 +351,33 @@ pub(crate) struct Started {
 /// a thread that may block: a teardown waits on processes, and the runtime's
 /// own threads never do.
 #[cfg(windows)]
-pub(crate) struct Guard(Option<Arc<Run>>);
+pub(crate) struct Guard {
+    run: Option<Arc<Run>>,
+    /// What the run uses while it lasts ([`Guard::holding`]).
+    keeps: Option<Box<dyn Send>>,
+}
 
 #[cfg(windows)]
 impl Guard {
     pub(crate) fn new(run: Run) -> Guard {
-        Guard(Some(Arc::new(run)))
+        Guard { run: Some(Arc::new(run)), keeps: None }
+    }
+
+    /// Keeps `what` (its folders, its secret files, its network) until the
+    /// run is torn down, whichever way it ends: dropped after every process
+    /// of it has ended and its grants are off, never while one may use it.
+    pub(crate) fn holding(mut self, what: impl Send + 'static) -> Guard {
+        self.keeps = Some(Box::new(what));
+        self
     }
 
     /// The run, for a blocking wait of its own.
     pub(crate) fn run(&self) -> Arc<Run> {
-        self.0.clone().expect("held until `end` or drop takes it, which end the guard")
+        self.run.clone().expect("held until `end` or drop takes it, which end the guard")
     }
 
     pub(crate) fn kill(&self) {
-        if let Some(run) = &self.0 {
+        if let Some(run) = &self.run {
             run.kill();
         }
     }
@@ -378,12 +390,14 @@ impl Guard {
     }
 
     fn tear(&mut self) -> Option<tokio::task::JoinHandle<()>> {
-        let run = self.0.take()?;
+        let run = self.run.take()?;
         run.kill();
+        // One tuple: its fields are dropped in order, run or not.
+        let held = (run, self.keeps.take());
         match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => Some(runtime.spawn_blocking(move || drop(run))),
+            Ok(runtime) => Some(runtime.spawn_blocking(move || drop(held))),
             Err(_) => {
-                drop(run);
+                drop(held);
                 None
             }
         }

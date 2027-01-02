@@ -585,6 +585,14 @@ pub enum NoLease {
     Taken(usize),
     /// None is left: what earlier runs left in them is still there.
     NoneLeft,
+    /// As many as MCP servers' sessions may hold are held, for as long as
+    /// was waited ([`Pool::lease_session`]).
+    SessionsFull {
+        /// How many they may hold at once.
+        most: usize,
+        /// How many places there are.
+        size: usize,
+    },
     /// The setup is not whole now, or the slot's profile cannot be made.
     NotReady(io::Error),
 }
@@ -595,6 +603,15 @@ impl std::fmt::Display for NoLease {
             NoLease::Taken(size) => write!(f, "all {size} places for integration calls with network access are taken: try again shortly"),
             NoLease::NoneLeft => f.write_str(
                 r"no place for integration calls with network access is left: what earlier runs left in them could not be deleted. Pill's log says what: a folder under %LOCALAPPDATA%\Packages, a registry key, or that %LOCALAPPDATA%\Pill.LeftBehind is full. Pill tries again when it next starts; what it still cannot delete then, an administrator has to",
+            ),
+            NoLease::SessionsFull { most: 0, .. } => {
+                f.write_str("no place is left for an MCP server with network access on this Windows machine: the one still in use is kept for other integration calls, and what earlier runs left in the others could not be deleted (Pill's log says what). Restart Pill there to try it again")
+            }
+            NoLease::SessionsFull { most, size } => write!(
+                f,
+                "every place for an MCP server with network access on this Windows machine is in use ({most} at once; the rest of its {size} places are kept for other integration calls): end a thread that uses one, or wait until one is idle, then retry. An administrator can make more, up to {} in all, with `pill-node setup-windows-confinement --pool-size {}`",
+                POOL_SIZES.end(),
+                POOL_SIZES.end()
             ),
             NoLease::NotReady(why) => write!(f, "{why}"),
         }
@@ -648,9 +665,28 @@ impl Pool {
     /// A slot for one run, once the setup is found whole again; waits up to
     /// `wait` for one to come free. Blocks. Never one another run holds.
     pub fn lease(self: &Arc<Self>, wait: Duration) -> Result<Lease, NoLease> {
-        let slot = self.slots.take(wait).map_err(|why| match why {
-            NoSlot::AllHeld => NoLease::Taken(self.setup.slots.len()),
+        self.leased(self.slots.take(wait))
+    }
+
+    /// [`Pool::lease`] for a run that stays until it is ended (an MCP
+    /// server's session): one of the places such runs may hold
+    /// ([`judge::sessions_most`]), never one kept for calls that end by
+    /// themselves.
+    pub fn lease_session(self: &Arc<Self>, wait: Duration) -> Result<Lease, NoLease> {
+        self.leased(self.slots.take_session(wait))
+    }
+
+    /// Whether [`Pool::lease_session`] would find a place now.
+    pub fn session_fits(&self) -> bool {
+        self.slots.session_fits()
+    }
+
+    fn leased(self: &Arc<Self>, taken: Result<usize, NoSlot>) -> Result<Lease, NoLease> {
+        let size = self.setup.slots.len();
+        let slot = taken.map_err(|why| match why {
+            NoSlot::AllHeld => NoLease::Taken(size),
             NoSlot::AllDirty => NoLease::NoneLeft,
+            NoSlot::SessionsFull(most) => NoLease::SessionsFull { most, size },
         })?;
         // Given back clean on an error here: nothing has used it.
         let made = ready(&self.data).and_then(|now| {

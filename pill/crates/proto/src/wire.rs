@@ -851,7 +851,8 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// ([`crate::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]; on
 /// Windows that tier alone until its administrator setup is made, then
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`]
-/// with the rest), and
+/// with the rest, and in either state
+/// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE`]), and
 /// [`crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE`] where it can
 /// hold a browser for such a call, and
 /// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`] and
@@ -889,6 +890,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE,
+    crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE,
     crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE,
     crate::vault::VAULT_CARD_FILL_FEATURE,
     crate::vault::VAULT_SYNC_FEATURE,

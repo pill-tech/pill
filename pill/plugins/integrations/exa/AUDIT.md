@@ -37,3 +37,9 @@ With a key, upstream's default tools are `web_search_exa` (search with highlight
 - `execution_locality: any_node`, `os_support: ["macos", "linux", "windows"]`: pure Node, nothing machine-specific.
 - `multi_profile: true` with `xdg_env` isolation: each profile has its own key.
 - Calls from other machines and sandboxes are allowed by default, as for every connected integration, once a project has an access grant; the owner can turn them off with the "Other machines and sandboxes" switch in Settings. The key stays on the machine that keeps the connection.
+
+## Windows (2027-01-02)
+
+A thread's session with this server is held in an AppContainer on Windows for as long as it lasts, a local thread's too, and reaches only the hosts its manifest lets it, through Pill's own broker. **That takes the one-time administrator setup** (`pill-node setup-windows-confinement`, [the integration guide](../../../docs/plugins/integration.md#install)): without it every session is refused, with the command to run, and nothing is started. Setup's own check is not held, so it can pass on a machine where sessions still need that.
+
+Checked held that way on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, installed by the node's own npm path and given a synthetic sign-in: `tools/list` returned 3 tools in 3.0 s, and a search reached Exa, which refused the made-up key (401). When the session closed, nothing of it was left: no process, no access to the install, no profile or run folder.

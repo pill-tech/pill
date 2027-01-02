@@ -199,9 +199,10 @@ pub const INTEGRATION_EGRESS_SEATBELT_FEATURE: &str = "integration_egress_seatbe
 
 /// Windows: an AppContainer of the run's own (`pill_platform::appcontainer`).
 /// Unlike the other tiers it changes where a call goes ([`CallsHeld`]): it
-/// holds one run to its end, never a stream, a server or a live sign-in;
+/// holds one run to its end, never a stream or a live sign-in, and an MCP
+/// server's session only beside [`INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE`];
 /// and said without [`INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`] it
-/// holds only a run that reaches no network (W0: no administrator setup). A
+/// holds only what reaches no network (W0: no administrator setup). A
 /// node in that state says neither [`INTEGRATION_SANDBOX_FEATURE`] nor
 /// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`], so a hub from before this
 /// one, which drops this feature as unknown, sends it no call from
@@ -216,6 +217,14 @@ pub const INTEGRATION_EGRESS_APPCONTAINER_FEATURE: &str = "integration_egress_ap
 /// said those three with no setup made: without this one they are never
 /// taken as egress confinement ([`CallsHeld::said`]).
 pub const INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE: &str = "integration_egress_appcontainer_proxied";
+/// Windows: an MCP server's session is held in an AppContainer for as long
+/// as it is open, as a run is to its end. Said beside
+/// [`INTEGRATION_EGRESS_APPCONTAINER_FEATURE`], set up or not: without
+/// [`INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`] it is a server that
+/// reaches no network alone ([`CallsHeld::refuses_server`]). A Windows node
+/// from before it refuses to start one, so it is never sent a call of one. No
+/// stream of a trigger and no live sign-in is held by it.
+pub const INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE: &str = "integration_egress_appcontainer_mcp";
 
 /// The confinement tiers, each with its short name (`user_netns`), as a
 /// node says them.
@@ -227,8 +236,9 @@ pub const INTEGRATION_EGRESS_TIER_FEATURES: [(&str, &str); 4] = [
 ];
 
 /// How a node holds a call from elsewhere, as its features say it: the one
-/// reading of them. An order, a routine's trigger and a call of an MCP server
-/// a node hosts are all sent by the whole of it ([`CallsHeld::refuses`]).
+/// reading of them. An order and a routine's trigger are sent by the whole of
+/// it ([`CallsHeld::refuses`]), and so is a call of an MCP server a node hosts
+/// ([`CallsHeld::refuses_server`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CallsHeld {
     /// In the OS's own sandbox, whatever its manifest names
@@ -241,6 +251,10 @@ pub struct CallsHeld {
     /// ([`INTEGRATION_EGRESS_APPCONTAINER_FEATURE`]): one run to its end,
     /// and without `egress` only one that reaches no network.
     pub container: bool,
+    /// In that AppContainer, an MCP server's session too
+    /// ([`INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE`]). Never without
+    /// `container`: every other system holds one as it holds a run.
+    pub servers: bool,
 }
 
 /// Why a node may not be sent a call from elsewhere ([`CallsHeld::refuses`]).
@@ -250,9 +264,12 @@ pub enum NotHeld {
     NoSandbox,
     /// Its Pill is from before a call's network was held.
     NoEgress,
-    /// Windows without its administrator setup: offline runs alone.
+    /// Windows without its administrator setup: what reaches no network
+    /// alone.
     NeedsSetup,
-    /// Windows holds one run to its end alone.
+    /// Windows holds one run to its end alone, and an MCP server only on a
+    /// Pill that says so: an update puts right a server's session
+    /// ([`CallsHeld::refuses_server`]), and nothing else this refuses.
     RunsOnce,
 }
 
@@ -266,14 +283,16 @@ impl CallsHeld {
         let (sandbox, egress) = (says(INTEGRATION_SANDBOX_FEATURE), says(INTEGRATION_EGRESS_CONFINEMENT_FEATURE));
         if container {
             let whole = proxied && sandbox && egress;
-            return CallsHeld { sandbox: whole, egress: whole, container };
+            return CallsHeld { sandbox: whole, egress: whole, container, servers: says(INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE) };
         }
-        CallsHeld { sandbox, egress, container }
+        CallsHeld { sandbox, egress, container, servers: false }
     }
 
     /// Why a call from elsewhere may not be sent to it, if it may not: one
     /// that reaches the network or does not (`network`), run once to its end
-    /// or not (`once`: a stream, a server, a live sign-in).
+    /// or not (`once`: a stream, a live sign-in, a server a trigger polls or
+    /// a probe starts). An MCP server's own session is asked of
+    /// [`CallsHeld::refuses_server`].
     pub fn refuses(self, network: bool, once: bool) -> Option<NotHeld> {
         if self.container {
             return match (once, network && !self.egress) {
@@ -286,6 +305,16 @@ impl CallsHeld {
             return Some(NotHeld::NoSandbox);
         }
         (!self.egress).then_some(NotHeld::NoEgress)
+    }
+
+    /// Why a session of an MCP server held in its host's sandbox may not be
+    /// opened on it, if it may not: one that reaches the network or does not
+    /// (`network`). As any call that is not one run to its end
+    /// ([`CallsHeld::refuses`]), but on a Windows node that says it holds a
+    /// server ([`INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE`]): that one
+    /// holds it as it holds a run.
+    pub fn refuses_server(self, network: bool) -> Option<NotHeld> {
+        self.refuses(network, self.container && self.servers)
     }
 }
 
@@ -19475,12 +19504,12 @@ mod tests {
             vec![container, sandbox, egress, INTEGRATION_EGRESS_USER_NETNS_FEATURE],
         ] {
             let held = held(&said);
-            assert_eq!(held, CallsHeld { sandbox: false, egress: false, container: true }, "{said:?}");
+            assert_eq!(held, CallsHeld { sandbox: false, egress: false, container: true, servers: false }, "{said:?}");
             assert_eq!(all(held), offline_alone, "{said:?}");
         }
         // Set up: every one-shot run, still no stream or server.
         let whole = held(&[sandbox, egress, helpers, container, proxied]);
-        assert_eq!(whole, CallsHeld { sandbox: true, egress: true, container: true });
+        assert_eq!(whole, CallsHeld { sandbox: true, egress: true, container: true, servers: false });
         assert_eq!(all(whole), [None, None, Some(RunsOnce), Some(RunsOnce)]);
         // macOS and Linux, with or without a tier said.
         for tier in [INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE, "unknown"] {
@@ -19494,6 +19523,65 @@ mod tests {
         let before: Vec<&str> = crate::wire::known_features().into_iter().filter(|feature| ![container, proxied].contains(feature)).collect();
         let kept = crate::version::intersect_features(&before, &[container, helpers]);
         assert_eq!(all(CallsHeld::said(|feature| kept.iter().any(|kept| kept == feature))), [Some(NoSandbox); 4]);
+    }
+
+    /// `itm_01MB8ERP3PFCC9R1486KHRXWNH`: an MCP server's session is held by a
+    /// Windows node that says it holds one, offline until its setup is whole;
+    /// by one from before, never. A stream or a live sign-in is held by
+    /// neither, and the other systems' nodes hold a server as they hold a run,
+    /// whatever they say of Windows' way.
+    #[test]
+    fn an_appcontainer_holds_a_server_only_where_it_says_so() {
+        use NotHeld::*;
+        let held = |features: &[&str]| CallsHeld::said(|feature| features.contains(&feature));
+        // A server that reaches no network, and one that does.
+        let servers = |held: CallsHeld| [false, true].map(|network| held.refuses_server(network));
+        let (sandbox, egress) = (INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE);
+        let (container, proxied, mcp) = (INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE);
+        for (said, expected) in [
+            // From before: none, set up or not.
+            (vec![container], [Some(RunsOnce); 2]),
+            (vec![container, proxied, sandbox, egress], [Some(RunsOnce); 2]),
+            // No setup, or one that is not whole: offline alone.
+            (vec![container, mcp], [None, Some(NeedsSetup)]),
+            (vec![container, mcp, sandbox, egress], [None, Some(NeedsSetup)]),
+            (vec![container, mcp, proxied], [None, Some(NeedsSetup)]),
+            (vec![container, mcp, proxied, sandbox], [None, Some(NeedsSetup)]),
+            (vec![container, mcp, proxied, egress], [None, Some(NeedsSetup)]),
+            (vec![container, mcp, proxied, sandbox, egress], [None; 2]),
+            // The word alone is no sandbox at all.
+            (vec![mcp], [Some(NoSandbox); 2]),
+            (vec![], [Some(NoSandbox); 2]),
+            (vec![sandbox], [Some(NoEgress); 2]),
+            (vec![sandbox, mcp], [Some(NoEgress); 2]),
+            (vec![sandbox, egress], [None; 2]),
+            (vec![sandbox, egress, mcp], [None; 2]),
+        ] {
+            let held = held(&said);
+            assert_eq!(servers(held), expected, "{said:?}");
+            assert_eq!(held.servers, said.contains(&container) && said.contains(&mcp), "{said:?}");
+            if held.container {
+                assert_eq!([false, true].map(|network| held.refuses(network, false)), [Some(RunsOnce); 2], "a stream or a live sign-in: {said:?}");
+            }
+        }
+        // So an update is what a server waits for there, and nothing that a
+        // stream or a live sign-in does.
+        for before in [vec![container], vec![container, proxied, sandbox, egress]] {
+            let updated = held(&[&before[..], &[mcp]].concat());
+            let before = held(&before);
+            for network in [false, true] {
+                assert_eq!(before.refuses_server(network), Some(RunsOnce));
+                assert_ne!(updated.refuses_server(network), Some(RunsOnce));
+                assert_eq!((before.refuses(network, false), updated.refuses(network, false)), (Some(RunsOnce), Some(RunsOnce)));
+            }
+        }
+        // Said only by a machine that can: every hub knows it, and no node
+        // says it as a matter of course.
+        assert!(crate::wire::HOST_FEATURES.contains(&mcp) && crate::wire::known_features().contains(&mcp) && !crate::wire::WIRE_FEATURES.contains(&mcp));
+        // A hub from before it drops the word, and sends the node no server.
+        let before: Vec<&str> = crate::wire::known_features().into_iter().filter(|feature| *feature != mcp).collect();
+        let kept = crate::version::intersect_features(&before, &[container, mcp, proxied, sandbox, egress]);
+        assert_eq!(servers(CallsHeld::said(|feature| kept.iter().any(|kept| kept == feature))), [Some(RunsOnce); 2]);
     }
 
     /// What an op asks of a node that holds one run to its end, offline or

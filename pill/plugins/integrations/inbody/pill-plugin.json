@@ -29,7 +29,7 @@
     },
     {
       "title": "Not on Intel Macs yet",
-      "text": "A library it needs has no Intel Mac build at a safe version, so install stops there. Apple silicon Macs, Linux and Windows work."
+      "text": "A library it needs has no Intel Mac build at a safe version, so install stops there. Apple silicon Macs and Linux work."
     }
   ],
   "category": "everyday_personal",
@@ -52,7 +52,7 @@
     "env_overrides": {
       "PYTHON_DOTENV_DISABLED": "1"
     },
-    "os_support": ["macos", "linux", "windows"],
+    "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only"]
   },

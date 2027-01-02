@@ -122,7 +122,7 @@ pub(crate) use planning::{
 };
 use planning::{
     flags_pass_at, forge_token_hosts, manifest_cidrs, manifest_hosts, pin_level, pinned_split, plan_run_held, plugin_tier,
-    profiles_add_no_host, proto_tier, proxy_clamp_said, signing_way, PASTED_CODE_IS_THE_OWNERS,
+    profiles_add_no_host, proto_tier, reaches_no_network, proxy_clamp_said, signing_way, PASTED_CODE_IS_THE_OWNERS,
     PASTED_CODE_NEEDS_A_NEWER_SCREEN,
 };
 #[cfg(test)]
@@ -199,7 +199,7 @@ use extension_pair::pair_section;
 #[cfg(test)]
 use extension_pair::{pair_row, proof_given};
 pub use mcp_bridge::{
-    is_mcp, mcp_confined, mcp_held_by_hub, mcp_needs_egress_cidrs, mcp_needs_isolate_home, mcp_proxy_allowed,
+    is_mcp, mcp_confined, mcp_held_by_hub, mcp_needs_egress_cidrs, mcp_needs_isolate_home, mcp_needs_network, mcp_proxy_allowed,
     mcp_tier_pins, plan_mcp_run, plan_mcp_run_for_tier, reach_allowed, remote_mcp_auth, unconfined,
     RemoteMcpAuth,
 };

@@ -411,6 +411,14 @@ struct Session {
     checked: Mutex<(u64, HashSet<(String, bool)>)>,
     closed: AtomicBool,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// What tears its server down once its tasks are over
+    /// ([`hold_session`]): waited for as they are ([`settled`]), never
+    /// aborted.
+    tearing: OnceLock<tokio::task::AbortHandle>,
+    /// Whether its server holds one of the few places a Windows machine has
+    /// for those that reach the network ([`McpHost::end_idle_placed`]).
+    #[cfg(any(windows, test))]
+    placed: AtomicBool,
     /// The last of what its server said on stderr.
     stderr: Arc<StderrTail>,
     /// Its host, told when its server says a list of its changed.
@@ -1002,6 +1010,9 @@ impl Session {
             checked: Mutex::default(),
             closed: AtomicBool::new(false),
             tasks: Mutex::default(),
+            tearing: OnceLock::new(),
+            #[cfg(any(windows, test))]
+            placed: AtomicBool::new(false),
             stderr: Arc::new(StderrTail::new()),
             host,
             discovery,
@@ -1096,10 +1107,11 @@ impl Session {
     /// gone once they are finished ([`settled`]).
     fn end_tasks(&self) -> Vec<tokio::task::AbortHandle> {
         self.closed.store(true, Ordering::Release);
-        let tasks: Vec<tokio::task::AbortHandle> = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..).collect();
+        let mut tasks: Vec<tokio::task::AbortHandle> = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..).collect();
         for task in &tasks {
             task.abort();
         }
+        tasks.extend(self.tearing.get().cloned());
         self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         tasks
     }
@@ -1234,6 +1246,11 @@ impl McpHost {
     /// own config reads it.
     fn data(&self) -> Option<PathBuf> {
         self.data.get().cloned().or_else(|| std::env::var_os("PILL_NODE_DATA").filter(|data| !data.is_empty()).map(PathBuf::from))
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn data_for_test(&self) -> PathBuf {
+        self.data().expect("its data folder is set")
     }
 
     fn catalog(&self) -> std::sync::MutexGuard<'_, HashMap<McpServerId, Arc<Hosted>>> {
@@ -1896,6 +1913,33 @@ impl McpHost {
         Ok(Slot { host: self, held: true })
     }
 
+    /// Ends one idle session whose server holds a place others need
+    /// ([`Session::placed`]), as [`Self::reserve`] chooses one: discovery's
+    /// idle longest first, then the triggers' own, then the harness's own
+    /// idle longest with nothing waiting on it; for a trigger's `poll` only
+    /// another of the triggers' own. Says whether one was. Never one that is
+    /// over already and still in the table: ending it again frees no place.
+    #[cfg(any(windows, test))]
+    fn end_idle_placed(&self, poll: bool) -> bool {
+        let placed = |session: &Session| session.alive() && session.placed.load(Ordering::Acquire);
+        let ended = {
+            let mut table = self.table();
+            let probe = table.probes.iter().filter(|(_, p)| !poll && placed(&p.session) && !p.session.busy() && !p.pinned()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone());
+            if let Some(probe) = probe {
+                table.probes.remove(&probe).map(|probe| probe.session.clone())
+            } else if let Some(idle) = table.polls.iter().filter(|(_, p)| placed(&p.session) && !p.session.busy()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone()) {
+                table.polls.remove(&idle).map(|poll| poll.session.clone())
+            } else if poll {
+                None
+            } else {
+                let oldest = table.live.iter().filter(|(_, s)| placed(s) && !s.in_use()).max_by_key(|(_, s)| s.unused_for()).map(|(k, _)| k.clone());
+                oldest.and_then(|oldest| table.live.remove(&oldest))
+            }
+        };
+        // Its place is free once it is torn down: waited for by who needs it.
+        ended.inspect(|session| session.end()).is_some()
+    }
+
     /// A live session started for `hosted` and said `init` (a request, or
     /// a batch holding one), all within `init`'s own time: a start of its
     /// server's ([`MAX_CONCURRENT_SPAWNS_PER_SERVER`]) and of the host's
@@ -1951,7 +1995,7 @@ impl McpHost {
         let _spawning = Counted(&self.spawning);
         // Prepared within what is left of its handshake time, and never
         // longer than an Integration's server is prepared for.
-        let session = match self.spawn(hosted, owner, notices, matches!(phase, Phase::Probe | Phase::Poll), left().min(PREPARE_WAIT)).await {
+        let session = match self.spawn(hosted, owner, notices, phase, left().min(PREPARE_WAIT)).await {
             Ok(session) => session,
             Err(why) => {
                 self.note_init(hosted, phase, at.elapsed(), InitEnd::Failed);
@@ -2480,8 +2524,13 @@ impl McpHost {
     /// started, its server's own messages to `notices`, a process told
     /// `owner`, the thread whose session it is ([`THREAD_ID_ENV`]). An
     /// Integration's server is prepared off Tokio first, waited on
-    /// `prepare_wait` at most ([`prepare_integration`]).
-    async fn spawn(&self, hosted: &Hosted, owner: Option<&ThreadId>, notices: Notices, discovery: bool, prepare_wait: Duration) -> Result<Arc<Session>, String> {
+    /// `prepare_wait` at most ([`prepare_integration`]); on Windows, its
+    /// place in the OS's sandbox is waited for in what is left of it
+    /// ([`start_held_integration`]).
+    async fn spawn(&self, hosted: &Hosted, owner: Option<&ThreadId>, notices: Notices, phase: Phase, prepare_wait: Duration) -> Result<Arc<Session>, String> {
+        let discovery = matches!(phase, Phase::Probe | Phase::Poll);
+        #[cfg(windows)]
+        let began = Instant::now();
         let (to_server, lines) = mpsc::channel::<String>(TO_SERVER);
         let session = Session::new(hosted.spec.id.clone(), hosted.print.clone(), to_server, self.me.get().cloned().unwrap_or_default(), discovery);
         let weak = Arc::downgrade(&session);
@@ -2499,7 +2548,20 @@ impl McpHost {
                 if self.signing_out(&hosted.spec) {
                     return Err(SIGNING_OUT.to_owned());
                 }
-                start_integration(run, runner, prepared, owner, lines, weak, notices)?
+                #[cfg(windows)]
+                let tasks = if prepared.confined() {
+                    // No place for it: an idle session gives way, as for the
+                    // host's own most ([`Self::reserve`]).
+                    if prepared.place_free() == Some(false) {
+                        self.end_idle_placed(phase == Phase::Poll);
+                    }
+                    start_held_integration(run, runner, prepared, owner, lines, weak, notices, prepare_wait.saturating_sub(began.elapsed())).await?
+                } else {
+                    start_integration(run, runner, prepared, owner, lines, weak, notices)?
+                };
+                #[cfg(not(windows))]
+                let tasks = start_integration(run, runner, prepared, owner, lines, weak, notices)?;
+                tasks
             }
             (None, McpTransport::Stdio { command, args, cwd, env }) => start_stdio(command, args, cwd.as_deref(), env, &hosted.spec.secrets, owner, lines, weak, notices)?,
             (None, McpTransport::Http { url, headers }) => {
@@ -3436,16 +3498,7 @@ fn start_integration(
     let mut stdin = child.stdin.take().ok_or("the integration's MCP server has no stdin")?;
     let stdout = child.stdout.take().ok_or("the integration's MCP server has no stdout")?;
     let stderr = child.stderr.take().ok_or("the integration's MCP server has no stderr")?;
-    let tail = match session.upgrade() {
-        Some(held) => {
-            let _ = held.scrub.set(scrub.clone());
-            let longest = pill_proto::integrations_exec::scrub_forms(scrub.secrets()).iter().map(String::len).max().unwrap_or(0);
-            let (own, folders) = (scrub.clone(), runner.clone());
-            let _ = held.stderr.scrub.set(StderrScrub { said: Box::new(move |text, front, back| own.scrub_cut(&folders.redact(text), front, back)), longest });
-            held.stderr.clone()
-        }
-        None => return Err(ENDED.to_owned()),
-    };
+    let tail = scrubbed_by(&session, &scrub, &runner)?;
     let reader = tokio::spawn(read_lines(tokio::io::BufReader::new(stdout), session.clone(), notices));
     // Read to its end, so it never blocks; its last bytes kept.
     let errors = tokio::spawn(read_stderr(stderr, tail));
@@ -3473,6 +3526,117 @@ fn start_integration(
         }
         end_session(&session);
     });
+    Ok(vec![reader.abort_handle(), errors.abort_handle(), writer.abort_handle()])
+}
+
+/// Has `session` scrub what its server says by its integration's own
+/// `scrub`, its stderr of this machine's folders besides, before any of it
+/// is read: where its stderr is kept.
+fn scrubbed_by(session: &Weak<Session>, scrub: &Arc<crate::integrations::TriggerScrub>, runner: &crate::integrations::Runner) -> Result<Arc<StderrTail>, String> {
+    let held = session.upgrade().ok_or_else(|| ENDED.to_owned())?;
+    let _ = held.scrub.set(scrub.clone());
+    let longest = pill_proto::integrations_exec::scrub_forms(scrub.secrets()).iter().map(String::len).max().unwrap_or(0);
+    let (own, folders) = (scrub.clone(), runner.clone());
+    let _ = held.stderr.scrub.set(StderrScrub { said: Box::new(move |text, front, back| own.scrub_cut(&folders.redact(text), front, back)), longest });
+    Ok(held.stderr.clone())
+}
+
+/// [`start_integration`] for a server held in an AppContainer (Windows,
+/// `crate::integrations::McpRun::start_held`): offline, or with the node's
+/// broker as its one way out, for which it holds a place of few for its
+/// whole session. Started within `within`, a wait for that place included.
+/// Ended any way at all, it is torn down whole ([`hold_session`]).
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+async fn start_held_integration(
+    run: &pill_proto::integrations_exec::IntegrationRunSpec,
+    runner: crate::integrations::Runner,
+    prepared: crate::integrations::McpRun,
+    owner: Option<&ThreadId>,
+    lines: mpsc::Receiver<String>,
+    session: Weak<Session>,
+    notices: Notices,
+    within: Duration,
+) -> Result<Vec<tokio::task::AbortHandle>, String> {
+    let scrub = Arc::new(prepared.scrubber());
+    let tail = scrubbed_by(&session, &scrub, &runner)?;
+    let placed = prepared.place_free().is_some();
+    let prepared = Arc::new(prepared);
+    let crate::integrations::HeldServer { stdin, stdout, stderr, run: server } = prepared.clone().start_held(owner, within).await.map_err(|why| scrub.scrub(&runner.redact(&why)))?;
+    tracing::debug!(integration = %run.integration_id, placed, "an integration's MCP server started for a session in an AppContainer");
+    if let Some(held) = session.upgrade() {
+        held.placed.store(placed, Ordering::Release);
+    }
+    // The server's own hold of what it was prepared with is the last to go.
+    let removed = async move { prepared.removed().await };
+    hold_session(stdin, stdout, stderr, lines, session, notices, tail, removed, async move { server.end().await })
+}
+
+/// How long the last of a server's stderr is waited for once it has closed
+/// its stdout, before it is killed.
+#[cfg(any(windows, test))]
+const LAST_WORDS: Duration = Duration::from_millis(500);
+
+/// A session's tasks over a server's streams, and the one that ends the
+/// server: `end`, run to its end as the session is over whichever way that
+/// comes (its tasks aborted, its server's stdout or stdin closed, its profile
+/// `removed`), and never aborted with them: [`settled`] waits for it
+/// ([`Session::tearing`]). Dropped unrun (the runtime shut down), `end` ends
+/// the server as it goes.
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+fn hold_session(
+    mut stdin: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+    stdout: impl AsyncRead + Unpin + Send + 'static,
+    stderr: impl AsyncRead + Unpin + Send + 'static,
+    mut lines: mpsc::Receiver<String>,
+    session: Weak<Session>,
+    notices: Notices,
+    tail: Arc<StderrTail>,
+    removed: impl Future<Output = ()> + Send + 'static,
+    end: impl Future<Output = ()> + Send + 'static,
+) -> Result<Vec<tokio::task::AbortHandle>, String> {
+    let held = session.upgrade().ok_or_else(|| ENDED.to_owned())?;
+    // Each held by its task, run or not: gone once that is over.
+    let (reading, read) = oneshot::channel::<()>();
+    let (hearing, heard) = oneshot::channel::<()>();
+    let (writing, written) = oneshot::channel::<()>();
+    let of = session.clone();
+    let reader = tokio::spawn(async move {
+        let _reading = reading;
+        read_lines(tokio::io::BufReader::new(stdout), of, notices).await;
+    });
+    // Read to its end, so it never blocks; its last bytes kept.
+    let errors = tokio::spawn(async move {
+        let _hearing = hearing;
+        read_stderr(stderr, tail).await;
+    });
+    let writer = tokio::spawn(async move {
+        let _writing = writing;
+        while let Some(line) = lines.recv().await {
+            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let tearing = tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            () = removed => {}
+            _ = written => {}
+            // It said its last: a server that ended holds nothing longer.
+            _ = read => {
+                let _ = tokio::time::timeout(LAST_WORDS, heard).await;
+            }
+        }
+        end_session(&session);
+        // Its place goes with its server, torn down from here on.
+        if let Some(session) = session.upgrade() {
+            session.placed.store(false, Ordering::Release);
+        }
+        end.await;
+    });
+    let _ = held.tearing.set(tearing.abort_handle());
     Ok(vec![reader.abort_handle(), errors.abort_handle(), writer.abort_handle()])
 }
 
@@ -4034,7 +4198,7 @@ done
         host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec.clone()] });
         let signing_out = host.sign_change("example", "work", true).await;
         let hosted = host.hosted(&spec.id).unwrap();
-        assert_eq!(host.spawn(&hosted, None, quiet(), false, PREPARE_WAIT).await.err().as_deref(), Some(SIGNING_OUT));
+        assert_eq!(host.spawn(&hosted, None, quiet(), Phase::Direct, PREPARE_WAIT).await.err().as_deref(), Some(SIGNING_OUT));
         assert!(!folder.exists(), "a folder was made of a profile being signed out");
         signing_out.finish().await;
 
@@ -6327,6 +6491,138 @@ done
         drop(p.host.reserve(false).unwrap());
         assert!(!p.live(&one) && p.live(&four), "a harness's start may end the idlest");
         assert_eq!(p.host.table().reserved, 0);
+    }
+
+    /// A place its sandbox has few of is taken from an idle session that
+    /// holds one, and from no other: for a trigger's poll, never a harness's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_place_is_taken_from_an_idle_session_that_holds_one() {
+        let p = PolledHost::new("no-secret-here", 3);
+        let (one, two) = (p.opened(1, quiet()).await, p.opened(2, quiet()).await);
+        soon("a poll", p.poll(3)).await.unwrap();
+        assert!(!p.host.end_idle_placed(false), "none holds a place");
+        p.host.table().live[&two].placed.store(true, Ordering::Release);
+        p.host.table().polls[&server_n(3)].session.placed.store(true, Ordering::Release);
+        assert!(p.host.end_idle_placed(true) && p.host.table().polls.is_empty());
+        assert!(!p.host.end_idle_placed(true), "a poll takes no harness's");
+        assert!(p.live(&one) && p.live(&two));
+        assert!(p.host.end_idle_placed(false));
+        assert!(p.live(&one) && !p.live(&two), "the one that held a place, not the one idle longest");
+    }
+
+    /// A session over already, still in the table as its server is torn
+    /// down, is never the one ended for a place, idle longest though it is:
+    /// a live one that holds a place is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_that_is_over_is_never_the_one_ended_for_a_place() {
+        let p = PolledHost::new("no-secret-here", 5);
+        let over = |session: &Session| {
+            session.placed.store(true, Ordering::Release);
+            session.closed.store(true, Ordering::Release);
+        };
+        // The harness's own: the first idle longest, and over.
+        let (one, two) = (p.opened(1, quiet()).await, p.opened(2, quiet()).await);
+        over(&p.host.table().live[&one]);
+        assert!(!p.host.end_idle_placed(false), "none is live and holds a place");
+        p.host.table().live[&two].placed.store(true, Ordering::Release);
+        // Discovery's and a poll's, over too: each looked at first.
+        let probed = p.opened(3, quiet()).await;
+        soon("a poll", p.poll(4)).await.unwrap();
+        let probe_key = {
+            let mut table = p.host.table();
+            over(&table.polls[&server_n(4)].session);
+            let session = table.live.remove(&probed).unwrap();
+            over(&session);
+            let probe = Probe { session, next: AtomicU64::new(2), init_answer: Value::Null, in_use: AtomicUsize::new(0), retired: AtomicBool::new(false), retired_probes: table.retired_probes.clone() };
+            let key: ProbeKey = (server_n(3), "2025-06-18".into());
+            table.probes.insert(key.clone(), Arc::new(probe));
+            key
+        };
+        assert!(!p.host.end_idle_placed(true), "no poll's is live");
+        assert!(p.host.end_idle_placed(false));
+        {
+            let table = p.host.table();
+            assert!(!table.live.contains_key(&two), "the live one gave its place up");
+            assert!(table.live.contains_key(&one) && table.probes.contains_key(&probe_key) && table.polls.contains_key(&server_n(4)), "none that was over was taken for it");
+        }
+        assert!(!p.host.end_idle_placed(false), "no other is live");
+    }
+
+    /// A session over a server's streams ([`hold_session`]): the server's
+    /// ends of its stdin and stdout, and whether it was torn down.
+    fn held_session(removed: impl Future<Output = ()> + Send + 'static) -> (Arc<Session>, [tokio::io::DuplexStream; 2], Arc<AtomicBool>) {
+        let (to_server, lines) = mpsc::channel(4);
+        let session = Session::new(server_n(1), "p".into(), to_server, Weak::new(), false);
+        let ((stdin, server_in), (server_out, stdout)) = (tokio::io::duplex(1024), tokio::io::duplex(1024));
+        let torn = Arc::new(AtomicBool::new(false));
+        let end = {
+            let torn = torn.clone();
+            async move {
+                // A teardown waits on processes.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                torn.store(true, Ordering::Release);
+            }
+        };
+        let tasks = hold_session(stdin, stdout, tokio::io::empty(), lines, Arc::downgrade(&session), quiet(), session.stderr.clone(), removed, end).unwrap();
+        session.tasks.lock().unwrap().extend(tasks);
+        (session, [server_in, server_out], torn)
+    }
+
+    /// However a held server's session ends, its server is torn down to the
+    /// end, and that is waited for with its tasks.
+    #[tokio::test]
+    async fn a_held_servers_session_tears_it_down_whichever_way_it_ends() {
+        let torn_down = async |what: &str, torn: &AtomicBool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !torn.load(Ordering::Acquire) {
+                assert!(Instant::now() < until, "{what}: torn down");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        // Ended here: its tasks are stopped, its teardown never is.
+        let (session, _server, torn) = held_session(std::future::pending());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(session.alive() && !torn.load(Ordering::Acquire), "held while it lives");
+        settled(session.end_tasks()).await;
+        assert!(torn.load(Ordering::Acquire), "waited for");
+
+        let (session, [_server_in, server_out], torn) = held_session(std::future::pending());
+        session.placed.store(true, Ordering::Release);
+        drop(server_out);
+        torn_down("its stdout closed", &torn).await;
+        assert!(!session.alive() && !session.placed.load(Ordering::Acquire), "its place gone with it");
+
+        let (said, removed) = oneshot::channel::<()>();
+        let (session, _server, torn) = held_session(async move {
+            let _ = removed.await;
+        });
+        said.send(()).unwrap();
+        torn_down("its profile removed", &torn).await;
+        assert!(!session.alive());
+
+        // Its last owner gone without a word.
+        let (session, _server, torn) = held_session(std::future::pending());
+        drop(session);
+        torn_down("dropped", &torn).await;
+    }
+
+    /// A session gone before its server is held: what ends the server is
+    /// let go of unrun, which ends it ([`hold_session`]).
+    #[tokio::test]
+    async fn a_server_whose_session_is_gone_is_let_go_of() {
+        struct Gone(Arc<AtomicBool>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let (gone, (_lines, lines)) = (Arc::new(AtomicBool::new(false)), mpsc::channel(1));
+        let guard = Gone(gone.clone());
+        let said = hold_session(tokio::io::sink(), tokio::io::empty(), tokio::io::empty(), lines, Weak::new(), quiet(), Arc::new(StderrTail::new()), std::future::pending(), async move { drop(guard) });
+        assert_eq!(said.err().as_deref(), Some(ENDED));
+        assert!(gone.load(Ordering::Acquire));
     }
 
     /// Only a harness's own requests, and their answers, are its use of a

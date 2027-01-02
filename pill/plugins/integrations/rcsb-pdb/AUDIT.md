@@ -29,7 +29,7 @@ Strategy `npm`: Pill installs exactly `@cyanheads/protein-mcp-server@0.9.1` with
 
 ## Runtime
 
-- argv: `protein-mcp-server`, no arguments, no shell. `mode: stdio_mcp`, tier `open_source_mcp`, `execution_locality: any_node`, `os_support`: macos, linux, windows. `capability_tiers: ["read_only"]`: every tool reads public data.
+- argv: `protein-mcp-server`, no arguments, no shell. `mode: stdio_mcp`, tier `open_source_mcp`, `execution_locality: any_node`, `os_support`: macos, linux (why not [Windows](#windows-2027-01-02)). `capability_tiers: ["read_only"]`: every tool reads public data.
 - **stdio only, never a listener.** The transport comes from `MCP_TRANSPORT_TYPE`, parsed by `@cyanheads/mcp-ts-core` as `z.enum(['stdio', 'http']).default('stdio')` with an empty value read as unset. Pill passes no node variable through, and `env_overrides` sets `MCP_TRANSPORT_TYPE=""`, so the default `stdio` always wins and the Streamable HTTP server (`MCP_HTTP_PORT`, default 3010) never starts. Smoke test (the server started with only `PATH`, `HOME` and Pill's baseline): `initialize` answered over stdio (`protein-mcp-server` `0.9.1`, protocol `2025-06-18`). The server's log said `Starting transport: stdio`. The server and its children held **0 TCP sockets and 0 listeners** (from `/proc/<pid>/fd` and `/proc/net/tcp{,6}`).
 - **No command-line options.** The server's `dist/` never reads `process.argv`; `process.argv` appears only in `mcp-ts-core`'s own `cli/` (a separate `mcp-ts-core` bin, not run here) and in `appRoot.js`, which reads only the entry script's path. So there is no yargs/commander parser and no `blocked_flags` residual (the yargs dot-notation residual does not apply). A `stdio_mcp` runtime takes no caller arguments anyway.
 - `env_overrides` (on top of Pill's baseline `DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1`, `DISABLE_TELEMETRY=1`). Every value is one `env_overrides` allows, and every name passes `dangerousEnv`:
@@ -72,6 +72,12 @@ Strategy `npm`: Pill installs exactly `@cyanheads/protein-mcp-server@0.9.1` with
 Run in clean cloud sandboxes:
 - `audit-integrations.mjs --offline --require-icons --only <slugs>`, `--offline` over all built-ins, `--self-test`, and `--only <slugs> --fail-on-advisory` (live npm latest-version, OSV and GitHub advisory lookups).
 - `cargo test --locked -p pill-plugin --no-fail-fast`, and a scratch test, run only in the sandbox's throwaway copy: `from_json` plus `check(Some(package_dir), true)` (which checks the `stdio_mcp` runtime, the `npm` install and every `env_overrides` name and value), and a JSON round trip.
+
+## Windows (2027-01-02)
+
+**Not offered on Windows.** A thread's session is always held in the system's sandbox, and there this server stops before it answers `initialize`. Checked on Windows 11 Pro 26H2 as a standard user, with Node.js 26.15.1 and the pinned version, held in an AppContainer after the administrator setup: it ended with `Skills folder … cannot be served … ENOENT`, naming a `skills` folder in the run's working folder.
+
+The cause, read in its source: `@cyanheads/mcp-ts-core` finds the package's folder with `realpathSync(process.argv[1])` (`dist/config/appRoot.js`). Node.js asks about every parent folder for that, the AppContainer refuses the ones above the install, and the framework then falls back to the working folder, which holds none of the package's files. Offer it again once the framework finds its folder another way or the node can hold a program that does this.
 
 ## Known gaps and follow-ups
 

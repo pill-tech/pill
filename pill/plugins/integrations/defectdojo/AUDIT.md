@@ -57,7 +57,7 @@ Tool list read live on 2026-12-18 (DefectDojo 3.6 demo):
 
 ## Placement
 
-- `execution_locality: any_node`, `os_support: ["macos", "linux", "windows"]`: pure Python wheels, nothing machine-specific.
+- `execution_locality: any_node`, `os_support: ["macos", "linux"]`: pure Python wheels, nothing machine-specific. Windows is left out for how it is held there (see "Windows").
 - `multi_profile: true` with `xdg_env` isolation: each profile has its own instance, key and changes choice.
 
 ## Triggers
@@ -73,6 +73,12 @@ One poll every 600 s: `findings.new`, `list_findings` `{product_id?, severity?, 
 ## What a live end-to-end test needs
 
 Read-only calls were tested against the public demo. Testing imports and triage end to end needs a DefectDojo of one's own (free to run from upstream's container images); no paid account is needed.
+
+## Windows (2027-01-02)
+
+**Not offered on Windows.** A thread's session is always held in the system's sandbox, and there this server never answers `initialize`. Checked on Windows 11 Pro 26H2 as a standard user, with the pinned version, held in an AppContainer after the administrator setup: it was still starting when its 15 seconds were up, and its stack showed it waiting as `asyncio` made its event loop.
+
+The cause is in how Python starts there. Its `asyncio` opens a connection to itself over `127.0.0.1` for every event loop on Windows (`socket.socketpair()`, called by `_make_self_pipe` in `asyncio/proactor_events.py`). A server that needs the network is held behind Pill's own broker, whose filters stop it reaching this machine's own addresses, so that the other programs on the machine stay out of its reach. They cannot tell its own address from theirs, so the connection is never made and Python waits on it. Offer it again once Python makes that pair without the network or the node can hold a program that does this.
 
 ## Re-audit
 

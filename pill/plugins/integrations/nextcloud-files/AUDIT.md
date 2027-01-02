@@ -78,7 +78,7 @@ A real `uv tool install --no-cache --no-build nextcloud-mcp-server==0.304.0` (uv
 | `aarch64-unknown-linux-gnu` (Linux arm64) | OK, 106 packages |
 | `x86_64-pc-windows-msvc` (Windows x86_64) | OK, 108 packages |
 
-`os_support` is macOS, Linux and Windows, matching this check. Only Linux x86_64 was run end to end.
+`os_support` is macOS and Linux. This check passes for Windows too, which is left out for how it is held there (see "Windows"). Only Linux x86_64 was run end to end.
 
 The optional extras (`documents`, `semantic`, `postgres`, `observability`) are not installed. So there is no PDF/Office parsing subprocess, no vector store, no Postgres worker and no Pyroscope agent.
 
@@ -240,6 +240,12 @@ Read from the source at 0.267.1 (`nextcloud_mcp_server/server/webdav.py`, `model
 - **At most 1,000 entries** in a folder, Pill's limit for a watched list. In a larger one the poll fails and says so.
 - **A page can shift.** Each poll reads the 50 newest comments (`file.comment_added`) and passes on any it had not seen. With more than 50, deleting one of them brings an older one into the page, and it reads as new.
 - **No webhook.** Pill asks; nothing listens.
+
+## Windows (2027-01-02)
+
+**Not offered on Windows.** A thread's session is always held in the system's sandbox, and there this server never answers `initialize`. Checked on Windows 11 Pro 26H2 as a standard user, with the pinned version, held in an AppContainer after the administrator setup: it was still starting each time its 15 seconds were up.
+
+Two things are against it. It is large: 13,671 files once compiled, which took about 5 seconds to open to a session, and with nothing holding it the server needs about 7 more to answer. Six seconds after it started, its stack showed it still loading its own modules. And it runs on Python's `asyncio`, which opens a connection to itself over `127.0.0.1` for every event loop on Windows. Pill's filters for a server that needs the network stop that connection, as they stop every other to this machine's own addresses, and Python waits on it for good. That was seen in the stacks of four other Python servers (the [Telegram audit](../telegram/AUDIT.md) has the detail), not in this one's, which was not caught that far along. Offer it again once Python makes that pair without the network, or the node can hold a program that does this, and it answers in time.
 
 ## Known gaps
 

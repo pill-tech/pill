@@ -51,11 +51,11 @@
     },
     {
       "title": "Not on Intel Macs yet",
-      "text": "A library it needs has no Intel Mac build at a safe version, so installing there tries to build it from source and usually stops. Apple silicon Macs, Linux and Windows work."
+      "text": "A library it needs has no Intel Mac build at a safe version, so installing there tries to build it from source and usually stops. Apple silicon Macs and Linux work."
     },
     {
       "title": "Git is needed to install",
-      "text": "Pill installs this from its source, so the machine needs git: Command Line Tools on a Mac, the git package on Linux, Git for Windows on Windows."
+      "text": "Pill installs this from its source, so the machine needs git: Command Line Tools on a Mac, the git package on Linux."
     }
   ],
   "category": "everyday_personal",
@@ -106,8 +106,7 @@
     "blocked_arg_prefixes": ["/", "~", ".", "\\"],
     "os_support": [
       "macos",
-      "linux",
-      "windows"
+      "linux"
     ],
     "execution_locality": "any_node",
     "capability_tiers": [
