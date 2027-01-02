@@ -1,7 +1,7 @@
 // Unit tests: arguments, the safety guard, secret redaction and the scorecard.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -344,6 +344,26 @@ test("--deadline-s and --sweep-only arguments", () => {
   const o = parseArgs(["--sweep-only", "--run-id", "abcd1234", "--plugin", "/x/pill-sandbox-y", "--credential-env", "K"]);
   assert.equal(o.sweepOnly, true);
   assert.notEqual(o.staticOnly, true);
+});
+
+// ---------------------------------------------------------------- the pill-node a sandbox is given
+
+test("sandboxNodeBin: a pill-node at the hub's limit goes as it is; one past it that strip cannot help says what makes one that fits", async () => {
+  const { SANDBOX_NODE_MOST, sandboxNodeBin } = await import("../lib/hubenv.mjs");
+  const root = mkdtempSync(join(tmpdir(), "pill-node-size-"));
+  const node = join(root, "pill-node");
+  try {
+    // Sparse, and no program: strip makes nothing of it.
+    writeFileSync(node, "");
+    truncateSync(node, SANDBOX_NODE_MOST);
+    assert.deepEqual(sandboxNodeBin({ root }, node), { path: node, bytes: SANDBOX_NODE_MOST, stripped: false });
+    truncateSync(node, SANDBOX_NODE_MOST + 1);
+    const past = sandboxNodeBin({ root }, node);
+    assert.deepEqual([past.path, past.bytes], [null, SANDBOX_NODE_MOST + 1]);
+    assert.match(past.why, /past the hub's 256 MiB.*verify\.sh build/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------- SP-0c-FU: sp0bGates and category 3's harness

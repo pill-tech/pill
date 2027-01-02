@@ -82,10 +82,18 @@ step() {
       cargo --version
       # Debug builds: the suite drives them, it does not time them, and they build in about half the time.
       cargo build -p pill-hub
-      (cd crates/node && cargo build --bin pill-node)
-      # Stripped: the hub puts at most 256 MiB of pill-node into a thread's sandbox, and a debug build is ~450 MiB.
+      # The hub puts at most 256 MiB of pill-node into a thread's sandbox (sandbox_bin.rs MAX_BIN_BYTES). An
+      # unoptimised one is past that even stripped (~287 MiB), so the node alone is built at opt-level 1, without
+      # debug info, then stripped. It is still a dev build: its debug assertions stay on.
+      (cd crates/node && CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-1}" CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-false}" cargo build --bin pill-node)
       strip -o target/debug/pill-node crates/node/target/debug/pill-node 2>/dev/null || cp crates/node/target/debug/pill-node target/debug/pill-node
       ls -la target/debug/pill-hub target/debug/pill-node
+      # Said here, not as a skipped scenario that fails `hub` later.
+      node_bytes=$(($(wc -c <target/debug/pill-node)))
+      if [ "$node_bytes" -gt $((256 * 1024 * 1024)) ]; then
+        echo "verify build: pill-node is $node_bytes bytes, past the 256 MiB the hub puts into a sandbox: 'hub' would fail. Is strip installed, and CARGO_PROFILE_DEV_OPT_LEVEL not 0?" >&2
+        exit 1
+      fi
       ;;
     hub)
       node_up

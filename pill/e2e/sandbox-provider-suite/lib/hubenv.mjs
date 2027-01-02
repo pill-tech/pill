@@ -57,8 +57,9 @@ export const SANDBOX_NODE_MOST = 256 * 1024 * 1024;
 /**
  * The pill-node the hub puts into a thread's sandbox: the build's own when
  * it is under the hub's 256 MiB limit, else a stripped copy in the run
- * folder (a debug build is ~450 MiB, most of it debug info). `path` null,
- * with `why`, when no copy under the limit can be made.
+ * folder. That is enough for a build with debug info, not for one built at
+ * opt-level 0 (~287 MiB stripped): `verify.sh build` makes one that fits.
+ * `path` null, with `why`, when no copy under the limit can be made.
  */
 export function sandboxNodeBin(run, node) {
   const size = statSync(node).size;
@@ -68,7 +69,7 @@ export function sandboxNodeBin(run, node) {
   const out = join(dir, "pill-node");
   const r = spawnSync("strip", ["-o", out, node], { encoding: "utf8" });
   if (r.status === 0 && existsSync(out) && statSync(out).size <= SANDBOX_NODE_MOST) return { path: out, bytes: statSync(out).size, stripped: true };
-  return { path: null, bytes: size, why: `pill-node is ${Math.round(size / 1048576)} MiB, past the hub's 256 MiB for a sandbox, and ${r.error ? "no strip is installed" : "stripping it did not bring it under"}` };
+  return { path: null, bytes: size, why: `pill-node is ${Math.round(size / 1048576)} MiB, past the hub's 256 MiB for a sandbox, and ${r.error ? "no strip is installed" : "stripping it did not bring it under"}: 'verify.sh build' makes one that fits, as does a release build` };
 }
 
 function decorate(hub, run, bins, secrets) {
