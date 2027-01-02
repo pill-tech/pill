@@ -101,11 +101,15 @@ enum CancelSeam {
     Marked,
     /// A row is out of the queue, and its message not yet written.
     Delivering,
+    /// The request it was held with is taken too, and it is not yet handed on.
+    Unheld,
     /// A command's message has a new id, and is not yet dispatched.
     Renamed,
     /// An agent's message may go under its id, and is not yet written.
     Allowed,
-    /// A prompt is in the transcript, and not yet handed on.
+    /// A prompt is not yet handed on, and its write to the transcript is
+    /// behind it: made, failed, or left for later (a steer's with no message
+    /// id, or while an agent update is pending).
     Written,
     /// A prompt is about to look whether its id is free.
     Claiming,
@@ -6852,21 +6856,25 @@ impl DocHost {
     /// way, that may be the command's own: it was left by it, whatever it says
     /// since it was edited, or it says the same. That row is told apart as it is
     /// taken, and takes the mark left here along ([`Self::take_row`]); on its
-    /// way, it may be what is shown. Nor anything shown once `command` has
-    /// claimed `id`, which it can't where that clashes ([`Self::claim_id`]): it
-    /// is its own, maybe in other words (its files are named by their paths
-    /// here, [`Self::resolve_request_attachments`]).
+    /// way, it may be what is shown. Nor anything once `command` has claimed
+    /// `id`, which it can't where that clashes ([`Self::claim_id`]), nor can a
+    /// row that clashes be taken under it then ([`Self::take_row`]). What is
+    /// there says the same, maybe in other words since: what is shown names its
+    /// files by their paths here ([`Self::resolve_request_attachments`]), and a
+    /// held row reads as if it listed its own once its request is taken to be
+    /// sent ([`row_said`]).
     fn another_under(&self, handle: &ChatDocHandle, under_way: &UnderWay, id: &str, command: &SessionCommandEntry) -> bool {
         let Some(said) = command_said(command) else {
             return false;
         };
         let row = under_way.row.as_ref().filter(|row| row.id == id);
         let send = under_way.send.as_ref().filter(|send| send.message_id == id);
-        let claimed = send.is_some_and(|send| send.command == command.id);
+        if send.is_some_and(|send| send.command == command.id) {
+            return false;
+        }
         row.is_some_and(|row| row_said(handle, row).clashes(&said) && !self.left_by(handle, row).contains(&command.id))
-            || send.is_some_and(|send| !claimed && send.said.clashes(&said))
-            || (!claimed
-                && shown_under(handle, id).is_ok_and(|shown| shown.is_some_and(|shown| shown.clashes(&said)))
+            || send.is_some_and(|send| send.said.clashes(&said))
+            || (shown_under(handle, id).is_ok_and(|shown| shown.is_some_and(|shown| shown.clashes(&said)))
                 && !handle.doc.read_queue().map_or(true, |rows| {
                     rows.iter().chain(&under_way.row).any(|row| {
                         let own = || self.left_by(handle, row).contains(&command.id);
@@ -7128,6 +7136,8 @@ impl DocHost {
         // A send held for the turn end goes out exactly as it was sent: its
         // text never carried the queue's image note.
         let held = lock(&handle.held_sends).remove(&item.key());
+        #[cfg(test)]
+        self.at_seam(CancelSeam::Unheld);
         let mut prompt = if held.is_some() {
             item.text.clone()
         } else {
@@ -12980,6 +12990,102 @@ mod sent_message_tests {
             rig.until(&what, || !rig.marked("c-1")).await;
             rig.never_told("STOPPED", &what).await;
             assert_eq!(rig.users(), ["m-0", "m-1", "m-last"], "{what}: shown, once");
+            rig.close().await;
+        }
+    }
+
+    /// A Stop on an agent's message sent again drops it, though the first copy
+    /// of it is on its way just then: a run that was held with a file its words
+    /// don't name, whose row reads as if it listed it once the request it was
+    /// held with is taken. The first copy, which nothing stopped, runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_drops_an_agents_message_sent_again_while_its_held_copy_goes_out() {
+        for file in [false, true] {
+            let what = format!("with a file: {file}");
+            let rig = Rig::new();
+            rig.core.uploads.commit_fetched("up-1", "a.png", b"png").unwrap();
+            // Sent before the turn began, so held until it ends.
+            let sent = now_ms();
+            rig.send(&SessionCommandEntry { issued_at: sent - 3000, ..Rig::run("c-0", "m-0", "hold: busy") });
+            assert_eq!(rig.resolved("c-0").await.0, SessionCommandStatus::Applied, "{what}");
+            rig.until("busy", || rig.was_told("busy") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+            let copy = |id: &str, issued_at| {
+                let mut entry = SessionCommandEntry { issued_at, ..Rig::agents(Rig::run(id, "m-1", "TWICE")) };
+                if file && let SessionCommandPayload::Run { request, .. } = &mut entry.payload {
+                    request.attachments = vec![crate::uploads::pending_ref("up-1", "a.png")];
+                }
+                entry
+            };
+            rig.send(&copy("c-1", sent - 2000));
+            assert_eq!(rig.resolved("c-1").await.1.as_deref(), Some(HELD_FOR_TURN), "{what}");
+            rig.pause().await;
+            assert!(rig.core.sessions.interrupt(CHAT).await.unwrap(), "{what}");
+            rig.until("idle", || !rig.core.sessions.turn_in_flight(CHAT)).await;
+            assert!(rig.queued("m-1") && rig.was_told("TWICE") == 0, "{what}: the premise");
+
+            let again = copy("c-2", now_ms());
+            let said = command_said(&again).unwrap();
+            let claimed = AtomicBool::new(false);
+            let may_go = AtomicBool::new(false);
+            let seen = Arc::new(Mutex::new(None));
+            // In place: see `once_told`.
+            let wait = |is: &dyn Fn() -> bool| {
+                tokio::task::block_in_place(|| {
+                    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while !is() && std::time::Instant::now() < by {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                })
+            };
+            let (host, handle, sessions, told) =
+                (rig.host().clone(), rig.handle.clone(), rig.core.sessions.clone(), rig.told.clone());
+            let saw = seen.clone();
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| match seam {
+                CancelSeam::Delivering => {
+                    handle.doc.queue_command(&again).unwrap();
+                    // The chat's own task may wait for the queue by now, which
+                    // is held till this row is sent.
+                    let (host, handle) = (host.clone(), handle.clone());
+                    tokio::spawn(async move { host.drain_commands(&handle).await });
+                    wait(&|| claimed.load(Ordering::Acquire));
+                }
+                CancelSeam::Allowed => {
+                    claimed.store(true, Ordering::Release);
+                    wait(&|| may_go.load(Ordering::Acquire));
+                }
+                CancelSeam::Unheld => {
+                    let clashes = {
+                        let under_way = lock(&handle.under_way);
+                        let claims = under_way.send.as_ref().is_some_and(|send| send.command == "c-2" && send.message_id == "m-1");
+                        claims.then(|| under_way.row.as_ref().is_some_and(|row| row_said(&handle, row).clashes(&said)))
+                    };
+                    let pending = host.cancel_pending_prompt(CHAT, "c-2", "m-1").unwrap();
+                    let on = sessions.cancelled_with_command(CHAT, "c-2");
+                    // The stopped one goes first. (A mark is taken by the
+                    // message's id alone: were the row first, it would take it.)
+                    may_go.store(true, Ordering::Release);
+                    wait(&|| {
+                        let commands = handle.doc.read_commands().unwrap();
+                        commands.iter().any(|c| c.id == "c-2" && c.status != SessionCommandStatus::Pending)
+                            && !sessions.turn_in_flight(CHAT)
+                    });
+                    let runs = lock(&told).iter().filter(|prompt| prompt.contains("TWICE")).count();
+                    *lock(&saw) = Some((clashes, pending, on, runs));
+                }
+                _ => {}
+            }));
+            assert!(rig.host().send_queued_now(CHAT, "m-1").await.unwrap(), "{what}");
+            let (clashes, pending, on, runs) = lock(&seen).clone().unwrap();
+            assert_eq!((clashes, pending), (Some(file), true), "{what}: claimed, pending, and the row reads otherwise");
+            assert_eq!(on.as_deref(), Some("m-1"), "{what}: its mark is on the id it has claimed");
+            assert_eq!(runs, 0, "{what}: over, and it never ran");
+            assert_eq!(rig.resolved("c-2").await.0, SessionCommandStatus::Applied, "{what}");
+            rig.until(&what, || !rig.core.sessions.turn_in_flight(CHAT)).await;
+            // Once this is told, all that was sent before it has been.
+            rig.says("by row", "c-last", "m-last", "the last of it").await;
+            assert_eq!(rig.users(), ["m-0", "m-1", "m-last"], "{what}: shown once");
+            assert!(!rig.marked("c-2"), "{what}: no mark is left");
+            assert_eq!(rig.was_told("TWICE"), 1, "{what}: the first copy did, alone");
             rig.close().await;
         }
     }
