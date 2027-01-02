@@ -540,6 +540,9 @@ pub struct Sandboxes {
     /// cleared: for [`crate::places::Places::telling_pauses`] alone, which
     /// waits out by itself a sighting whose time is up.
     pause_moved: tokio::sync::Notify,
+    /// Told of each pause seen and each one over, in the order they were
+    /// ([`Sandboxes::on_pause`]): locked only with `paused` held.
+    on_pause: Mutex<Vec<OnPause>>,
     /// How long a sighting of a pause is kept: [`PROVIDER_PAUSE_TTL`],
     /// shorter in a test alone.
     pause_ttl: Duration,
@@ -567,6 +570,17 @@ pub(crate) struct PauseSeen {
     /// [`Sandboxes::provider_unpaused`] says more, this pause is over.
     pub unpaused: u64,
 }
+
+/// What is said of a provider's pause as it is noted ([`Sandboxes::on_pause`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PauseTold {
+    /// It was seen paused by its operator; the sighting is let go at `until`.
+    Seen { provider: SandboxProviderId, until: Instant },
+    /// It answered as one that is not paused, or is gone: the provider's id.
+    Over(String),
+}
+
+type OnPause = Box<dyn Fn(PauseTold) + Send + Sync>;
 
 /// How long a provider seen paused by its operator is taken as paused
 /// with nothing more said of it: long enough that every wake and target
@@ -1926,6 +1940,7 @@ impl Sandboxes {
             paused: Mutex::default(),
             unpaused: tokio::sync::watch::Sender::new(HashMap::new()),
             pause_moved: tokio::sync::Notify::new(),
+            on_pause: Mutex::default(),
             pause_ttl: PROVIDER_PAUSE_TTL,
             daemons: Arc::new(crate::sandbox_daemon::DaemonPool::default().with_bulk_uploads(Arc::clone(&bulk_uploads))),
             bulk_uploads,
@@ -1970,6 +1985,7 @@ impl Sandboxes {
         if paused.insert(provider_id.clone(), ProviderPause { reason, at }).is_none() {
             self.pause_moved.notify_one();
         }
+        self.tell_pause(&PauseTold::Seen { provider: provider_id.clone(), until: at + self.pause_ttl });
         PauseSeen { until: at + self.pause_ttl, unpaused: self.provider_unpaused(provider_id) }
     }
 
@@ -1983,6 +1999,27 @@ impl Sandboxes {
             self.pause_moved.notify_one();
         }
         self.unpaused.send_modify(|said| *said.entry(provider_id.to_owned()).or_default() += 1);
+        self.tell_pause(&PauseTold::Over(provider_id.to_owned()));
+    }
+
+    /// `listen` is told of every pause seen and every one over from now on,
+    /// those that still hold first. It is called with the sightings locked,
+    /// so what it is told is always in order: it must not ask for one here.
+    pub(crate) fn on_pause(&self, listen: impl Fn(PauseTold) + Send + Sync + 'static) {
+        let now = Instant::now();
+        let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        paused.retain(|_, p| now.saturating_duration_since(p.at) < self.pause_ttl);
+        for (provider, seen) in &*paused {
+            listen(PauseTold::Seen { provider: provider.clone(), until: seen.at + self.pause_ttl });
+        }
+        self.on_pause.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Box::new(listen));
+    }
+
+    /// Tells who listens, `paused` held by the caller.
+    fn tell_pause(&self, told: &PauseTold) {
+        for listen in &*self.on_pause.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            listen(told.clone());
+        }
     }
 
     /// Every provider taken as paused by its operator as at `now`, in the
@@ -2008,7 +2045,10 @@ impl Sandboxes {
     pub(crate) fn provider_paused_anew(&self, provider_id: &SandboxProviderId, why: &str) {
         let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.unpaused.send_modify(|said| *said.entry(provider_id.to_string()).or_default() += 1);
-        paused.insert(provider_id.clone(), ProviderPause { reason: redact_token(why), at: Instant::now() });
+        self.tell_pause(&PauseTold::Over(provider_id.to_string()));
+        let at = Instant::now();
+        paused.insert(provider_id.clone(), ProviderPause { reason: redact_token(why), at });
+        self.tell_pause(&PauseTold::Seen { provider: provider_id.clone(), until: at + self.pause_ttl });
     }
 
     /// How often a provider was said not to be paused so far.
@@ -18749,6 +18789,34 @@ esac
         sandboxes.provider_left(&boat);
         assert_eq!(sandboxes.provider_paused_reason(&boat), None);
         assert!(sandboxes.provider_unpaused(&boat) > 0 && sandboxes.provider_paused_reason(&home).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Who listens for pauses is told of those that still hold, never of one
+    /// whose time is up, then of each seen and each over as it is, in order.
+    #[test]
+    fn who_listens_for_pauses_is_told_of_each_in_order() {
+        let dir = std::env::temp_dir().join(format!("pill-provider-pause-told-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let sandboxes = Sandboxes::new(keys);
+        let home = SandboxProviderId::parse("sbx_01JD0000000000000000000004").unwrap();
+        let boat = SandboxProviderId::parse("sbx_01JD0000000000000000000003").unwrap();
+        let now = Instant::now();
+        sandboxes.note_provider_paused_at(&home, "provider_paused: create: paused", now.checked_sub(PROVIDER_PAUSE_TTL).expect("the clock runs"));
+        let held = sandboxes.note_provider_paused_at(&boat, "provider_paused: create: paused", now);
+        let told: Arc<Mutex<Vec<PauseTold>>> = Arc::default();
+        sandboxes.on_pause({
+            let told = told.clone();
+            move |said| told.lock().unwrap().push(said)
+        });
+        assert_eq!(*told.lock().unwrap(), [PauseTold::Seen { provider: boat.clone(), until: held.until }]);
+        assert_eq!(sandboxes.paused.lock().unwrap().keys().cloned().collect::<Vec<_>>(), std::slice::from_ref(&boat), "the one over is let go");
+        told.lock().unwrap().clear();
+        let seen = sandboxes.note_provider_paused(&home, "provider_paused: create: paused");
+        sandboxes.clear_provider_paused(boat.as_str());
+        sandboxes.clear_provider_paused(home.as_str());
+        assert_eq!(*told.lock().unwrap(), [PauseTold::Seen { provider: home.clone(), until: seen.until }, PauseTold::Over(boat.to_string()), PauseTold::Over(home.to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

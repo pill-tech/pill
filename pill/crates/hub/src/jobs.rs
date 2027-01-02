@@ -140,13 +140,16 @@ const PACKS_PER_NODE: usize = 3;
 /// its folder is packed at all, so a burst of queued jobs never piles up
 /// archives of up to `SANDBOX_ARCHIVE_MOST` each that no provider has
 /// taken yet. Finite however many sandbox jobs run at once (`at_once`).
-/// A turn is let go at the job's first grant, so it never holds back the
-/// jobs that run. The archive of a job past its first grant stays on disk
-/// through failovers and capacity requeues (each provider tried before its
-/// command starts is sent it), and is removed once its command started in
-/// a sandbox (`JobRun::remove_folder_after_start`), or at the latest when
-/// the job ends ([`SpoolCleanup`]); so jobs that have a provider are
-/// bounded by the scheduler's caps, not by this.
+/// A turn is lent out while its job is at a provider
+/// ([`SpoolPermit::lend`]), so it never holds back the jobs that run, and
+/// taken back while a job turned away waits for the next one
+/// ([`SpoolPermit::take_back`]): never waited for, it only keeps others from
+/// being packed just to wait beside it. The archive of a job past its first
+/// grant stays on disk through failovers and capacity requeues (each
+/// provider tried before its command starts is sent it), and is removed once
+/// its command started in a sandbox (`JobRun::remove_folder_after_start`),
+/// or at the latest when the job ends ([`SpoolCleanup`]); so jobs that have
+/// a provider are bounded by the scheduler's caps, not by this.
 ///
 /// One gate for the hub, turns going round-robin by project as the
 /// scheduler's do (`crate::placement`), and given by placement: a job a
@@ -1735,8 +1738,13 @@ struct SpoolLine {
     held_by: HashMap<String, usize>,
     /// Turns held while their job's folder is packed and read, by machine.
     fetching_by: HashMap<NodeId, usize>,
-    /// Turns given to jobs that would have waited for a provider then.
+    /// Turns given to jobs that would have waited for a provider then, or
+    /// that wait for one now ([`SpoolPermit::take_back`]).
     wait_held: usize,
+    /// The jobs that wait for a provider past [`SpoolGate::wait_cap`], with a
+    /// turn that is in `held` no more ([`TurnCount::Over`]): those of jobs a
+    /// provider had room for, which then turned them away or went to others.
+    wait_over: usize,
     /// Turns given to jobs a provider had room for, by that provider, until
     /// each is given one ([`SpoolPermit::bound`]): counted as running there
     /// when the next waiting job is looked at, so one free slot never sends
@@ -1909,6 +1917,18 @@ struct SpoolSnapshot {
     held_on: HashMap<pill_proto::SandboxProviderId, usize>,
 }
 
+/// How a turn is counted ([`SpoolLine`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnCount {
+    /// Among those held.
+    Held,
+    /// Not at all: its job is at a provider ([`SpoolPermit::lend`]).
+    Lent,
+    /// Among the jobs that wait for a provider alone, past as many as hold a
+    /// turn to wait ([`SpoolLine::wait_over`]).
+    Over,
+}
+
 /// A turn of the [`SpoolGate`]: given back when dropped, to the next job
 /// in its fair order. A turn its waiter could no longer take is disarmed
 /// (`gate: None`) as the gate takes it back, so it never gives itself back
@@ -1916,10 +1936,12 @@ struct SpoolSnapshot {
 struct SpoolPermit {
     gate: Option<Arc<SpoolGate>>,
     group: String,
+    count: TurnCount,
     /// The machine packing its job's folder while it does (until
     /// [`SpoolPermit::mark_fetched`]).
     fetching: Option<NodeId>,
-    /// Given to a job that would have waited for a provider then.
+    /// Given to a job that would have waited for a provider then, or its job
+    /// waits for one now ([`SpoolPermit::take_back`]).
     waited: bool,
     /// Given to a job that provider had room for then: counted toward it
     /// ([`SpoolLine::bound`]) until the turn is given back.
@@ -1938,6 +1960,8 @@ struct SpoolPermit {
     /// given back, or its job placed ([`SpoolPermit::mark_placed`]): none
     /// for a job run in a kept sandbox.
     thread: Option<ThreadId>,
+    /// That thread, counted for it or not now.
+    of_thread: Option<ThreadId>,
 }
 
 impl SpoolPermit {
@@ -1957,10 +1981,63 @@ impl SpoolPermit {
     fn mark_placed(&mut self) {
         let Some(gate) = self.gate.clone() else { return };
         let mut line = gate.line();
-        SpoolGate::unbind(&mut line, self);
+        self.unbind(&mut line);
+        gate.give(&mut line);
+    }
+
+    /// Its job is at a provider, which is about to be asked for its sandbox:
+    /// the turn goes to the next job that waits for one, for as long as that
+    /// provider does not turn this one away.
+    fn lend(&mut self) {
+        let Some(gate) = self.gate.clone().filter(|_| self.count != TurnCount::Lent) else { return };
+        let mut line = gate.line();
+        SpoolGate::uncount(&mut line, self);
+        self.fetching = None;
+        self.unbind(&mut line);
+        self.count = TurnCount::Lent;
+        gate.give(&mut line);
+    }
+
+    /// Its job waits for a provider, its archive here: turned away by the one
+    /// it was at, or given its turn for room that went to others. Counted
+    /// among those that wait from now on, so no more jobs are given a turn
+    /// just to wait beside it, and never waited for. Past as many as may hold
+    /// a turn so ([`SpoolGate::wait_cap`]) it is counted as waiting alone:
+    /// those turns stay free for jobs a provider has room for.
+    fn take_back(&mut self) {
+        let Some(gate) = self.gate.clone().filter(|_| !self.waited) else { return };
+        let wait_cap = gate.wait_cap();
+        let mut line = gate.line();
+        self.unbind(&mut line);
+        (self.waited, self.thread) = (true, self.of_thread.clone());
+        if let Some(thread) = &self.thread {
+            line.by_thread.entry(thread.clone()).or_default().waited += 1;
+        }
+        let count = if line.wait_held + line.wait_over < wait_cap { TurnCount::Held } else { TurnCount::Over };
+        if count != self.count {
+            // Held, or lent: never over already, as that one waits.
+            match count {
+                TurnCount::Held => {
+                    line.held += 1;
+                    *line.held_by.entry(self.group.clone()).or_default() += 1;
+                }
+                _ => {
+                    SpoolGate::uncount(&mut line, self);
+                    self.fetching = None;
+                }
+            }
+            self.count = count;
+        }
+        let waiting = if count == TurnCount::Over { &mut line.wait_over } else { &mut line.wait_held };
+        *waiting += 1;
+        gate.give(&mut line);
+    }
+
+    /// No longer counted toward where its job may go, nor for its thread.
+    fn unbind(&mut self, line: &mut SpoolLine) {
+        SpoolGate::unbind(line, self);
         (self.waited, self.bound, self.followup_bound, self.thread) = (false, None, None, None);
         self.wait_bound.clear();
-        gate.give(&mut line);
     }
 }
 
@@ -2370,7 +2447,7 @@ impl SpoolGate {
                 let room = waiter.place.as_ref().is_none_or(|p| line.fetching_by.get(&p.node).copied().unwrap_or(0) < self.per_node);
                 room && match tier {
                     SpoolTier::Now(_) => true,
-                    SpoolTier::Wait => line.wait_held < wait_cap,
+                    SpoolTier::Wait => line.wait_held + line.wait_over < wait_cap,
                     SpoolTier::Held(_) | SpoolTier::ThreadFull => false,
                 }
             });
@@ -2425,7 +2502,7 @@ impl SpoolGate {
             line.given += 1;
             let given = line.given;
             line.served.insert(waiter.group.clone(), given);
-            let permit = SpoolPermit { gate: Some(self.clone()), group: waiter.group, fetching, waited, bound, unpinned, followup_bound, wait_bound, thread };
+            let permit = SpoolPermit { gate: Some(self.clone()), group: waiter.group, count: TurnCount::Held, fetching, waited, bound, unpinned, followup_bound, wait_bound, of_thread: thread.clone(), thread };
             if let Err(mut permit) = waiter.tx.send(permit) {
                 permit.gate = None;
                 Self::let_go(line, &permit);
@@ -2452,23 +2529,31 @@ impl SpoolGate {
 
     /// A turn given back.
     fn let_go(line: &mut SpoolLine, permit: &SpoolPermit) {
-        line.held = line.held.saturating_sub(1);
-        if let Some(n) = line.held_by.get_mut(&permit.group) {
-            *n -= 1;
-            if *n == 0 {
-                line.held_by.remove(&permit.group);
+        Self::uncount(line, permit);
+        Self::unbind(line, permit);
+    }
+
+    /// A turn no longer among those held, where it is, nor its machine's.
+    fn uncount(line: &mut SpoolLine, permit: &SpoolPermit) {
+        if permit.count == TurnCount::Held {
+            line.held = line.held.saturating_sub(1);
+            if let Some(n) = line.held_by.get_mut(&permit.group) {
+                *n -= 1;
+                if *n == 0 {
+                    line.held_by.remove(&permit.group);
+                }
             }
         }
         if let Some(node) = &permit.fetching {
             Self::fetched(line, node);
         }
-        Self::unbind(line, permit);
     }
 
     /// A turn no longer counted toward the providers its job may go to.
     fn unbind(line: &mut SpoolLine, permit: &SpoolPermit) {
         if permit.waited {
-            line.wait_held = line.wait_held.saturating_sub(1);
+            let n = if permit.count == TurnCount::Over { &mut line.wait_over } else { &mut line.wait_held };
+            *n = n.saturating_sub(1);
         }
         if let Some(thread) = &permit.thread {
             if let Some(turns) = line.by_thread.get_mut(thread) {
@@ -2793,9 +2878,8 @@ struct SandboxSetup {
     /// The hub's turns for jobs that send a folder, on their way to their
     /// first provider ([`PRE_SLOT_SPOOL_PERMITS`]), given by where the
     /// scheduler would place each ([`SpoolGate::placed`]): one is taken
-    /// before the folder is packed and let go at the job's first grant, or,
-    /// should it end before one, once its archive is removed
-    /// ([`SpoolCleanup`]).
+    /// before the folder is packed, lent out while the job is at a provider,
+    /// and let go once its archive is removed ([`SpoolCleanup`]).
     spool: Arc<SpoolGate>,
     /// The hub's turns for what running jobs bring back ([`Jobs::pull_spool`]):
     /// a gate of its own, never the uploads' one. A job waits for one while
@@ -2847,8 +2931,11 @@ impl SandboxSetup {
                 self.made().insert((provider.id.to_string(), sandbox.clone()));
                 crate::sandboxes::note_made(&self.ledger, run, sandbox);
                 creating.answered();
-                // Made: the provider's lists no longer hold all it has.
+                // Made: the provider's lists no longer hold all it has, and
+                // its operator does not pause it. Told now: a job whose folder
+                // is still on its way keeps none of those behind it waiting.
                 self.sandboxes.forget_lists(provider);
+                self.sandboxes.clear_provider_paused(provider.id.as_str());
             }
             Err(err) => {
                 // Not refused: one may have been made all the same, and is
@@ -3324,9 +3411,12 @@ fn note_create_pause(sandboxes: &Sandboxes, provider: &pill_proto::SandboxProvid
 
 /// A time of the system's clock as tokio's: as far from tokio's now as it
 /// is from the system's, so it holds where tokio's clock stands still or
-/// is moved by hand (a test's) too.
+/// is moved by hand (a test's) too. Never before it: how far is looked at
+/// first, so what was held until then is over on the system's clock too once
+/// it is on tokio's.
 fn on_tokio_clock(at: std::time::Instant) -> tokio::time::Instant {
-    tokio::time::Instant::now() + at.saturating_duration_since(std::time::Instant::now())
+    let left = at.saturating_duration_since(std::time::Instant::now());
+    tokio::time::Instant::now() + left
 }
 
 /// How often a job counts a provider's pause afresh as it was said not to be
@@ -3346,16 +3436,13 @@ struct HeldPause {
     /// Its own `create` told this job so, since last counted afresh: not
     /// asked as the last one left.
     asked: bool,
-    /// To be asked after all as the last one left, whatever was seen of it:
-    /// that once, over as it is given to the job.
-    released: bool,
     /// [`crate::sandboxes::PauseSeen::unpaused`] of the sighting held.
     unpaused: u64,
 }
 
 impl HeldPause {
     fn new(seen: crate::sandboxes::PauseSeen) -> HeldPause {
-        HeldPause { first: tokio::time::Instant::now(), times: 0, restarts: 0, asked: false, released: false, unpaused: seen.unpaused }
+        HeldPause { first: tokio::time::Instant::now(), times: 0, restarts: 0, asked: false, unpaused: seen.unpaused }
     }
 
     /// Whether `seen` is still the pause held: the provider was never said
@@ -3384,7 +3471,6 @@ impl HeldPause {
         }
         self.times += 1;
         self.asked |= asked;
-        self.released = false;
         self.unpaused = seen.unpaused;
         if asked && self.times > 1 && self.first.elapsed() >= most {
             return crate::placement::Out::Failed;
@@ -4229,6 +4315,15 @@ impl Jobs {
         self.use_keys(keys.clone());
         let SandboxPace { look_every, running_within, at_once, retry_destroys_first, retry_destroys, creates, progress_every, early_most, spool_permits, spool_per_node, placement } = pace;
         let (scheduler, mut notices) = crate::placement::Scheduler::new_with_clock(at_once, placement, Some(data.join("sandbox-minutes.json")), clock.clone());
+        // A provider's pause, whoever met it (a job, a thread's sandbox): it
+        // is given no job that may wait for another, until it is over.
+        sandboxes.on_pause({
+            let scheduler = scheduler.clone();
+            move |told| match told {
+                crate::sandboxes::PauseTold::Seen { provider, until } => scheduler.note_paused(&provider, on_tokio_clock(until)),
+                crate::sandboxes::PauseTold::Over(provider) => scheduler.note_unpaused(&provider),
+            }
+        });
         let setup = SandboxSetup {
             sandboxes,
             keys,
@@ -8116,13 +8211,14 @@ impl Jobs {
         // is taken ([`Jobs::pull_spool`]): let go only once that is removed.
         let pull_held: Arc<Mutex<Option<Box<dyn Send>>>> = Arc::new(Mutex::new(None));
         // Its turn of the hub's upload turns, held from before its folder is
-        // packed until its first grant ([`PRE_SLOT_SPOOL_PERMITS`]). Should
-        // it end before one (a panic too), its turn is let go only once its
-        // archive is removed: no more jobs ever pack, read or wait for a
-        // first provider with an archive than there are turns. Its archive
-        // itself stays past its first grant, through failovers and capacity
-        // requeues, until its command starts in a sandbox (removed there:
-        // `JobRun::remove_folder_after_start`) or it ends.
+        // packed and lent out while it is at a provider
+        // ([`PRE_SLOT_SPOOL_PERMITS`]). However it ends (a panic too), its
+        // turn is let go only once its archive is removed: no more jobs ever
+        // pack, read or wait for a first provider with an archive than there
+        // are turns. Its archive itself stays past its first grant, through
+        // failovers and capacity requeues, until its command starts in a
+        // sandbox (removed there: `JobRun::remove_folder_after_start`) or it
+        // ends.
         let mut spooled = SpoolCleanup { path: spool.clone(), permit: None, armed: true };
         // Where in Git its folder was packed from, once packed: a folder
         // outside Git, none sent, or a machine from before says none.
@@ -8296,10 +8392,19 @@ impl Jobs {
             // Whether some provider it may run on is only out of capacity, and
             // it may ask that one again still.
             let only_full = |out: &HashMap<pill_proto::SandboxProviderId, Out>, first_full: Option<tokio::time::Instant>| first_full.is_some_and(|first| first.elapsed() < scheduler.pace().requeue_most) && out.values().any(|o| matches!(o, Out::Full(_)));
-            // Those passed over as lately paused that never told this job so
-            // themselves: asked after all before it fails.
+            // Those passed over as lately paused, by this job or by the line
+            // it waited in, that never told this job so themselves in that
+            // pause: asked after all before it fails.
             let unasked = |out: &HashMap<pill_proto::SandboxProviderId, Out>, pauses: &HashMap<pill_proto::SandboxProviderId, HeldPause>| -> Vec<&SandboxProvider> {
-                candidates.iter().filter(|p| out.get(&p.id).is_some_and(Out::is_paused) && !pauses.get(&p.id).is_some_and(|held| held.asked)).collect()
+                let held_in_line = scheduler.paused_for(&ask_now(out, None));
+                candidates
+                    .iter()
+                    .filter(|p| match out.get(&p.id) {
+                        Some(Out::Paused(_)) => !pauses.get(&p.id).is_some_and(|held| held.asked),
+                        None => held_in_line.contains(&p.id) && !pauses.get(&p.id).is_some_and(|held| held.asked && !pause_is_over(&setup.sandboxes, &p.id, pauses)),
+                        Some(_) => false,
+                    })
+                    .collect()
             };
             // Whether `requeue` may have it ask again: only then is it worth
             // a look at whether anybody still waits for it.
@@ -8319,7 +8424,7 @@ impl Jobs {
             // operator and never asked: those are asked now, once, rather than
             // the job failing unasked (an unpause seen before its sighting is
             // let go still takes it); it says so.
-            let requeue = |out: &mut HashMap<pill_proto::SandboxProviderId, Out>, requeues: &mut u32, first_full: Option<tokio::time::Instant>, pauses: &mut HashMap<pill_proto::SandboxProviderId, HeldPause>, why: Option<&str>, said: &mut Option<String>| {
+            let requeue = |out: &mut HashMap<pill_proto::SandboxProviderId, Out>, requeues: &mut u32, first_full: Option<tokio::time::Instant>, pauses: &HashMap<pill_proto::SandboxProviderId, HeldPause>, why: Option<&str>, said: &mut Option<String>| {
                 if in_line(out) {
                     return Some(Duration::ZERO);
                 }
@@ -8330,10 +8435,9 @@ impl Jobs {
                     }
                     let paused: Vec<String> = unasked.iter().map(|p| hide(&p.name)).collect();
                     for provider in unasked {
-                        out.remove(&provider.id);
-                        if let Some(held) = pauses.get_mut(&provider.id) {
-                            held.released = true;
-                        }
+                        // Nor does what the scheduler knows of that pause
+                        // hold it back ([`Out::Released`]).
+                        out.insert(provider.id.clone(), Out::Released);
                     }
                     printed(JobStream::Stderr, format!("sandbox: no other provider took it; asking {} though lately paused by its operator\n", paused.join(", ")));
                     return Some(Duration::ZERO);
@@ -8341,7 +8445,7 @@ impl Jobs {
                 *requeues += 1;
                 let cooldown = scheduler.pace().cooldown.max(Duration::from_millis(10));
                 let backoff = (cooldown * 2u32.saturating_pow(*requeues - 1)).min(cooldown * 6);
-                out.retain(|_, o| o.is_failed() || o.is_paused());
+                out.retain(|_, o| o.is_failed() || o.is_paused() || matches!(o, Out::Released));
                 match why.filter(|why| said.as_deref() != Some(*why)) {
                     Some(why) => {
                         printed(JobStream::Stderr, format!("sandbox: every provider it may run on is out of capacity ({why}); asking again in {}\n", spoken(backoff)));
@@ -8411,7 +8515,7 @@ impl Jobs {
                         printed(JobStream::Stderr, OWNER_GONE_LINE.into());
                         break JobEnd::stopped();
                     }
-                    match requeue(&mut out, &mut requeues, first_full, &mut pauses, capacity_why.as_deref(), &mut capacity_said) {
+                    match requeue(&mut out, &mut requeues, first_full, &pauses, capacity_why.as_deref(), &mut capacity_said) {
                         // From when it was told: what its folder took since is
                         // part of it.
                         Some(backoff) => {
@@ -8486,11 +8590,6 @@ impl Jobs {
                         break JobEnd::failed(all_failed(&once_each(&failed)));
                     }
                 };
-                // Its first grant: its upload turn goes to the next job that
-                // sends a folder now, never held while it runs (nor through
-                // a failover or requeue after; its archive stays until it
-                // ends).
-                drop(spooled.permit.take());
                 // Asked again and given one: its next waits are said again.
                 not_before = None;
                 let Some(at) = candidates.iter().position(|p| p.id == grant.provider) else {
@@ -8505,7 +8604,10 @@ impl Jobs {
                 // Released as the last one left (that once), or with every
                 // other paused too: asked. So is one asked already, its
                 // sandbox made early.
-                let released = pauses.get_mut(&provider.id).is_some_and(|held| std::mem::take(&mut held.released));
+                let released = matches!(out.get(&provider.id), Some(Out::Released));
+                if released {
+                    out.remove(&provider.id);
+                }
                 if failover && !released && early.is_none() {
                     if let Some((reason, seen)) = setup.sandboxes.provider_pause_seen(&provider.id) {
                         // One full whose cooldown is over is one it waits for
@@ -8525,9 +8627,27 @@ impl Jobs {
                         }
                     }
                 }
+                // It asks that one: its upload turn goes to the next job that
+                // sends a folder now, never held while it runs. Turned away
+                // and in line again, it is counted once more, and never waits
+                // for a turn again ([`SpoolPermit::take_back`]; its archive
+                // stays until its command starts, or it ends).
+                if let Some(turn) = spooled.permit.as_mut() {
+                    turn.lend();
+                }
                 placements += 1;
-                printed(JobStream::Stderr, format!("sandbox: on {} ({})\n", hide(&provider.name), grant.reason.as_str()));
-                self.running_on(&row.id, JobPlacement { provider: provider.id.clone(), reason: grant.reason }, placements).await;
+                // Said and recorded to be on it: now, but for one lately seen
+                // paused by its operator, not before it made its sandbox. It
+                // may turn the job away as it did those before.
+                let placement = JobPlacement { provider: provider.id.clone(), reason: grant.reason };
+                let on_it = || async {
+                    printed(JobStream::Stderr, format!("sandbox: on {} ({})\n", hide(&provider.name), placement.reason.as_str()));
+                    self.running_on(&row.id, placement.clone(), placements).await;
+                };
+                let lately_paused = grant.lately_paused;
+                if !lately_paused {
+                    on_it().await;
+                }
                 // Running now: its thread's own sandbox kept awake for it
                 // (from the reaper's idle sleep alone) while this attempt
                 // lasts. Let go with it on a failover or requeue, so a job
@@ -8555,7 +8675,7 @@ impl Jobs {
                             printed(JobStream::Stderr, OWNER_GONE_LINE.into());
                             break JobEnd::stopped();
                         }
-                        match requeue(&mut out, &mut requeues, first_full, &mut pauses, capacity_why.as_deref(), &mut capacity_said) {
+                        match requeue(&mut out, &mut requeues, first_full, &pauses, capacity_why.as_deref(), &mut capacity_said) {
                             Some(backoff) => {
                                 not_before = Some(tokio::time::Instant::now() + backoff);
                                 continue;
@@ -8592,7 +8712,7 @@ impl Jobs {
                             printed(JobStream::Stderr, OWNER_GONE_LINE.into());
                             break JobEnd::stopped();
                         }
-                        match requeue(&mut out, &mut requeues, first_full, &mut pauses, capacity_why.as_deref(), &mut capacity_said) {
+                        match requeue(&mut out, &mut requeues, first_full, &pauses, capacity_why.as_deref(), &mut capacity_said) {
                             Some(backoff) => {
                                 not_before = Some(tokio::time::Instant::now() + backoff);
                                 continue;
@@ -8727,9 +8847,13 @@ impl Jobs {
                 };
                 // What it said of its operator's pause, kept where the next
                 // job, a thread's sandbox and `places.targets` look.
-                let paused_now = note_create_pause(&setup.sandboxes, &provider.id, made.as_ref().map(|_| ()), &hide);
+                // One made said so as it was ([`SandboxSetup::make_sandbox`]).
+                let paused_now = made.as_ref().err().and_then(|err| note_create_pause(&setup.sandboxes, &provider.id, Err(err), &hide));
                 match made {
                     Ok((sandbox, image)) => {
+                        if lately_paused {
+                            on_it().await;
+                        }
                         // Noted by now ([`SandboxSetup::make_sandbox`]). The
                         // record hears of one it keeps right before its
                         // command starts (`on_kept`).
@@ -8840,7 +8964,7 @@ impl Jobs {
                             printed(JobStream::Stderr, OWNER_GONE_LINE.into());
                             break JobEnd::stopped();
                         }
-                        match requeue(&mut out, &mut requeues, first_full, &mut pauses, capacity_why.as_deref(), &mut capacity_said) {
+                        match requeue(&mut out, &mut requeues, first_full, &pauses, capacity_why.as_deref(), &mut capacity_said) {
                             Some(backoff) => {
                                 not_before = Some(tokio::time::Instant::now() + backoff);
                                 continue;
@@ -9782,9 +9906,10 @@ impl Jobs {
     /// job says so, and every so often that it still waits and on what: how
     /// many run and the longest for how long, how many wait ahead of it.
     /// Counts and times alone: never whose they are. Stopped while it waits,
-    /// it leaves the line. Its upload `turn`, should it hold one still, is
-    /// let go once only pinned-only providers are left to it: it may wait
-    /// for days, and those turns are what a job that names one needs. (Its
+    /// it leaves the line. Its upload `turn` is counted among those that wait
+    /// once it does ([`SpoolPermit::take_back`]), and let go once only
+    /// pinned-only providers are left to it: it may wait for days, and those
+    /// turns are what a job that names one needs. (Its
     /// archive stays; no job is given a turn to wait so
     /// ([`SpoolGate::tier`]), so these are never more than held one as a
     /// provider was set aside.)
@@ -9796,6 +9921,9 @@ impl Jobs {
         if let Some(grant) = waiting.try_take() {
             self.say_run_next(&row.id, RUN_NEXT_LINE.into());
             return Ok(grant);
+        }
+        if let Some(turn) = turn.as_mut() {
+            turn.take_back();
         }
         // Its ticket is known while it waits, so a `queue.run_next` of it
         // finds it; one said before it asked puts it first at once. Each
@@ -18102,6 +18230,7 @@ esac
         let text = all_text(&jobs, &job);
         assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
         assert!(text.contains("ran\n") && !text.contains("paused"), "{text}");
+        assert_eq!(text.matches("sandbox: on Mock (primary)\n").count(), 1, "said once it made one: {text}");
         assert!(sandboxes.provider_paused_reason(&mock).is_none(), "it made one: paused no longer");
         assert_eq!(creates(), 1);
 
@@ -18114,6 +18243,7 @@ esac
         assert_eq!(row.state, JobState::Failed, "{text} {:?}", row.log);
         assert!(row.log.unwrap_or_default().contains("mock is paused"), "{text}");
         assert!(!text.contains("though lately paused") && !text.contains("asking again"), "{text}");
+        assert!(!text.contains("sandbox: on "), "never said to be on it: {text}");
         assert_eq!(creates(), 2, "asked once");
     }
 
@@ -18139,6 +18269,96 @@ esac
         assert!(!text.contains("though lately paused"), "{text}");
         assert_eq!(lines(&secondary.join("made")).len(), 2, "{text}");
         assert!(!lines(&primary.join("calls")).iter().any(|c| c == "create"));
+    }
+
+    /// A paused provider is nowhere else to go while a third only cools down:
+    /// a job whose sandbox did not answer before its command started still
+    /// gets its fresh one where it is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fresh_sandbox_is_made_though_another_is_paused_and_a_third_cools_down() {
+        let mut w = World::new("fresh-sandbox-paused-cooling").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.placement.cooldown = Duration::from_secs(120);
+        let named = [("Primary", PRIMARY_SECRET), ("Secondary", SECONDARY_SECRET), ("Tertiary", "tertiary-secret")];
+        let (jobs, [primary, secondary, tertiary], machine) = w.providers_pausing(named, pace, crate::sandboxes::PROVIDER_PAUSE_TTL).await;
+        let (second, third) = (w.provider_id("Secondary").await, w.provider_id("Tertiary").await);
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("hello.txt"), "hello from the folder\n").unwrap();
+        std::fs::write(primary.join("upload-lost"), UPLOAD_PART_TRIES.to_string()).unwrap();
+        std::fs::write(primary.join("create-held"), "").unwrap();
+        let job = w.sandbox_job("cat hello.txt", json!({})).await;
+        jobs.start(job.clone()).await;
+        w.pack_once(&jobs, &job, &folder).await;
+        until("Primary is asked", || creates(&primary) == 1).await;
+        let setup = jobs.sandboxes.get().unwrap();
+        setup.sandboxes.note_provider_paused(&second, "provider_paused: create: secondary is paused");
+        setup.scheduler.capacity_exhausted(&third);
+        std::fs::remove_file(primary.join("create-held")).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{text} {:?}", row.log);
+        assert_eq!(text.matches(&fresh_line("Primary")).count(), 1, "{text}");
+        assert!(text.contains("hello from the folder\n") && !text.contains("failing over"), "{text}");
+        assert_eq!((lines(&primary.join("made")).len(), creates(&secondary), creates(&tertiary)), (2, 0, 0), "{text}");
+    }
+
+    /// A job failed by its provider, the next paused and a third cooling
+    /// down, says it waits for another and why, never that it goes to the
+    /// paused one; it runs on the third.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_never_says_it_fails_over_to_a_paused_provider_while_a_third_cools_down() {
+        let mut w = World::new("failover-paused-cooling").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.placement.cooldown = Duration::from_secs(3);
+        let named = [("Primary", PRIMARY_SECRET), ("Secondary", SECONDARY_SECRET), ("Tertiary", "tertiary-secret")];
+        let (jobs, [primary, secondary, tertiary], _) = w.providers_pausing(named, pace, crate::sandboxes::PROVIDER_PAUSE_TTL).await;
+        let (second, third) = (w.provider_id("Secondary").await, w.provider_id("Tertiary").await);
+        let gate = w.dir.join("answer-gate");
+        std::fs::write(&gate, "").unwrap();
+        std::fs::write(primary.join("create-fails"), format!("{}\necho '{{\"error\":{{\"code\":\"unavailable\",\"message\":\"primary is down\"}}}}'\n", held_while(&gate))).unwrap();
+        let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        until("Primary is asked", || creates(&primary) == 1).await;
+        let setup = jobs.sandboxes.get().unwrap();
+        setup.sandboxes.note_provider_paused(&second, "provider_paused: create: secondary is paused");
+        setup.scheduler.capacity_exhausted(&third);
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        assert!(text.contains("; waiting for another provider (Secondary is paused by its operator; Tertiary is out of capacity for now)\n"), "{text}");
+        assert!(!text.contains("failing over") && text.contains("sandbox: on Tertiary (") && text.contains("ran\n"), "{text}");
+        assert_eq!((creates(&primary), creates(&secondary), creates(&tertiary)), (1, 0, 1), "{text}");
+    }
+
+    /// A job turned away by a full provider, its only other one paused,
+    /// waits out its backoff and asks the full one again: it is never said
+    /// to go to the paused one, nor asks it meanwhile.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_turned_away_past_a_paused_provider_asks_the_full_one_again() {
+        let mut w = World::new("failover-paused-backoff").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        pace.placement.requeue_most = Duration::from_secs(60);
+        let (jobs, primary, secondary, _) = w.two_providers_paced(pace).await;
+        let second = w.provider_id("Secondary").await;
+        let gate = w.dir.join("full-gate");
+        std::fs::write(&gate, "").unwrap();
+        // Full once: the file removes itself.
+        std::fs::write(primary.join("create-fails"), format!("rm -f \"$(dirname \"$0\")/create-fails\"\n{}\necho '{{\"error\":{{\"code\":\"capacity_exhausted\",\"message\":\"primary is full\"}}}}'\n", held_while(&gate))).unwrap();
+        let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        until("Primary is asked", || creates(&primary) == 1).await;
+        jobs.sandboxes.get().unwrap().sandboxes.note_provider_paused(&second, "provider_paused: create: secondary is paused");
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        assert_eq!(text.matches("asking again in ").count(), 1, "{text}");
+        assert!(!text.contains("failing over") && !text.contains("though lately paused") && text.contains("ran\n"), "{text}");
+        assert_eq!((creates(&primary), creates(&secondary)), (2, 0), "{text}");
     }
 
     /// `Secondary` at its cap of one, its slot held by a job until the gate
@@ -18240,9 +18460,9 @@ esac
         assert_eq!(w.ended(&holder).await.state, JobState::Done);
     }
 
-    /// A job in line past a paused provider, given it as the sighting it held
-    /// is let go, does not ask it when it was seen paused again meanwhile (by
-    /// another job): it waits on for the other.
+    /// A job in line past a paused provider is not given it as the sighting
+    /// it held is let go when it was seen paused again meanwhile (by another
+    /// job): it waits on for the other.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_provider_seen_paused_again_meanwhile_is_not_asked_by_a_job_in_line() {
@@ -18257,7 +18477,9 @@ esac
         jobs.start(job.clone()).await;
         until("it waits in line", || all_text(&jobs, &job).contains("waiting for a free slot")).await;
         sandboxes.note_provider_paused(&first, "provider_paused: create: primary is paused still");
-        until("it is given Primary", || all_text(&jobs, &job).contains("sandbox: Primary is still paused by its operator (provider_paused: create: primary is paused still); waiting for another provider\n")).await;
+        // Well past the first sighting.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(creates(&primary), 0, "{}", all_text(&jobs, &job));
         std::fs::remove_file(&gate).unwrap();
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
@@ -18299,7 +18521,8 @@ esac
         let saying = |what: &str| started.iter().filter(|job| all_text(&jobs, job).contains(what)).count();
         until("one asks Secondary, two wait for it", || creates(&secondary) == 1 && saying("waiting for a free slot") == 2).await;
         std::fs::remove_file(&answer).unwrap();
-        until("the two pass it over", || saying("sandbox: Secondary is paused by its operator (create: secondary is paused); waiting for another provider\n") == 2).await;
+        until("the first is told", || jobs.sandboxes.get().unwrap().sandboxes.provider_paused_reason(&second).is_some()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(creates(&secondary), 1, "asked by the first alone");
         // Back: each takes it, once.
         std::fs::remove_file(secondary.join("create-fails")).unwrap();
@@ -18336,7 +18559,7 @@ esac
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
-        assert!(text.contains("sandbox: Secondary is paused by its operator (provider_paused: create: secondary is paused); waiting for another provider\n"), "{text}");
+        assert!(text.contains("; failing over to Tertiary\n") && !text.contains("Secondary"), "{text}");
         assert!(text.contains("sandbox: on Tertiary (overflow)\n") && text.contains("ran\n"), "{text}");
         assert_eq!((creates(&primary), creates(&secondary), lines(&tertiary.join("made")).len()), (1, 0, 1), "{text}");
     }
@@ -18682,8 +18905,8 @@ esac
     async fn a_cooldown_sat_out_is_part_of_how_long_a_job_keeps_asking() {
         let mut w = World::new("cooldown-counts").await;
         let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
-        // Asked at 0, 3 (past its cooldown) and 6 s (past the backoff), then
-        // for as long as it may; the first 3 s left out, once more at 12 s.
+        // Asked at 0, 3 and 9 s (past its cooldown and the backoffs), then for
+        // as long as it may; those left out, once more at 21 s.
         pace.placement.cooldown = Duration::from_secs(3);
         pace.placement.requeue_most = Duration::from_secs(5);
         let (jobs, primary, secondary, _) = w.two_providers_paced(pace).await;
@@ -18700,7 +18923,7 @@ esac
         let text = all_text(&jobs, &job);
         assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
         assert!(text.contains("sandbox: no other provider took it; asking Secondary though lately paused by its operator\n"), "{text}");
-        assert_eq!((creates(&primary), creates(&secondary), text.matches("asking again in ").count()), (3, 1, 1), "{text}");
+        assert_eq!((creates(&primary), creates(&secondary), text.matches("asking again in ").count()), (3, 1, 2), "{text}");
     }
 
     /// Only time in line counts as such: from the last of when it asked, its
@@ -18746,16 +18969,15 @@ esac
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
-        let passed = text.find("sandbox: Secondary is paused by its operator (").unwrap_or_else(|| panic!("{text}"));
         let released = text.find("sandbox: no other provider took it; asking Secondary though lately paused by its operator\n").unwrap_or_else(|| panic!("{text}"));
-        assert!(passed < released && text.contains("ran\n"), "{text}");
+        assert!(text.rfind("asking again in ").is_some_and(|asked| asked < released) && text.contains("ran\n"), "{text}");
         assert!(creates(&primary) > 1, "the full one asked again before: {text}");
         assert_eq!((creates(&secondary), lines(&secondary.join("made")).len()), (1, 1), "{text}");
     }
 
     /// Turned away once by a full provider that is then at its cap, a job
-    /// waits for it past the longest it asks a full one again: each time the
-    /// next is let go and still seen paused, it is passed over, not asked.
+    /// waits for it past the longest it asks a full one again: the next,
+    /// still seen paused all along, is never asked.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_job_waits_on_for_one_no_longer_full_past_one_still_paused() {
@@ -18788,11 +19010,12 @@ esac
         sandboxes.note_provider_paused(&second, "provider_paused: create: secondary is paused");
         std::fs::remove_file(&full).unwrap();
         // Seen paused by others all along.
-        until("Secondary is passed over twice", || {
+        for _ in 0..10 {
             sandboxes.note_provider_paused(&second, "provider_paused: create: secondary is paused");
-            all_text(&jobs, &job).matches("paused by its operator (provider_paused: create: secondary is paused); waiting for another provider\n").count() == 2
-        })
-        .await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert!(!w.row(&job).await.state.ended(), "{}", all_text(&jobs, &job));
+        assert_eq!((creates(&primary), creates(&secondary)), (2, 0), "{}", all_text(&jobs, &job));
         std::fs::remove_file(&holding).unwrap();
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
@@ -18803,8 +19026,8 @@ esac
     }
 
     /// A provider that told a job it is paused, was back since and is then
-    /// seen paused by another, was not asked in that pause: it is asked, as
-    /// the last one left, before the job fails.
+    /// seen paused by another, was not asked in that pause: the job waits for
+    /// the other, and goes there as the last one left before it fails.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_provider_paused_anew_since_it_told_the_job_is_asked_last() {
@@ -18820,14 +19043,15 @@ esac
         // Back, and paused again at once.
         let sandboxes = jobs.sandboxes.get().unwrap().sandboxes.clone();
         sandboxes.provider_paused_anew(&first, "provider_paused: create: primary is paused anew");
-        until("it passes Primary over", || all_text(&jobs, &job).contains("sandbox: Primary is paused by its operator (provider_paused: create: primary is paused anew); waiting for another provider\n")).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(creates(&primary), 1, "not while it may wait for the other: {}", all_text(&jobs, &job));
         std::fs::remove_file(primary.join("create-fails")).unwrap();
         create_fails(&secondary, "unavailable", "secondary is down");
         std::fs::remove_file(&gate).unwrap();
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
-        assert!(text.contains("sandbox: no other provider took it; asking Primary though lately paused by its operator\n") && text.contains("ran\n"), "{text}");
+        assert!(text.contains("; failing over to Primary\n") && text.contains("ran\n"), "{text}");
         assert_eq!((creates(&primary), lines(&primary.join("made")).len()), (2, 1), "{text}");
         assert_eq!(w.ended(&holder).await.state, JobState::Done);
     }
@@ -18863,7 +19087,7 @@ esac
         let row = w.ended(&job).await;
         let text = all_text(&jobs, &job);
         assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
-        assert!(text.contains("sandbox: Secondary is paused by its operator (provider_paused: create: secondary is paused anew); waiting for another provider\n"), "{text}");
+        assert_eq!(text.matches("though lately paused").count(), 1, "{text}");
         assert_eq!((creates(&secondary), creates(&tertiary), lines(&tertiary.join("made")).len()), (1, 2, 1), "{text}");
     }
 
@@ -23779,7 +24003,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     #[cfg(unix)]
-    /// A job's upload turn is taken once: past its first grant, failing
+    /// A job's upload turn is waited for once: past its first grant, failing
     /// over to another provider it never waits for one again, though
     /// another job holds the only turn meanwhile.
     #[cfg(target_os = "linux")]
@@ -23799,7 +24023,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         jobs.start(first.clone()).await;
         w.pack_once(&jobs, &first, &folder).await;
         until("it is on Primary", || all_text(&jobs, &first).contains("sandbox: on Primary (primary)\n")).await;
-        // Its turn went at its grant: the next job takes the only one, and
+        // Its turn is lent out at its grant: the next job takes the only one, and
         // holds it while its machine packs.
         let second = started_saying(&mut w, &jobs, &thread, "sandbox: packing the folder on its machine\n").await;
         let pack = w.next_run().await;
@@ -25056,6 +25280,144 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let ask = move |pinned: bool, on: &[u8]| crate::placement::Ask { group: "g".into(), thread: None, high_priority: false, run_next: false, candidates: on.iter().map(|n| id(*n)).collect(), pinned, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
         let grant = scheduler.ask(ask(true, &[1])).try_take().expect("A has room");
         (scheduler, grant, ask, id)
+    }
+
+    /// A scheduler with a provider for each name and `max_jobs`, by number
+    /// from 1, every one open to overflow.
+    #[allow(clippy::type_complexity)]
+    fn spool_world_of(named: &[(&str, u32)]) -> (Arc<crate::placement::Scheduler>, impl Fn(bool, &[u8]) -> crate::placement::Ask, impl Fn(u8) -> pill_proto::SandboxProviderId) {
+        let id = |n: u8| pill_proto::SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n:02}")).unwrap();
+        let mut w: Workspace = serde_json::from_value(json!({ "name": "W", "rev": 1, "created_rev": 1 })).unwrap();
+        for (n, (name, max)) in (1u8..).zip(named) {
+            let p: pill_proto::SandboxProvider = serde_json::from_value(json!({ "id": id(n), "name": name, "kind": "custom", "plugin": format!("/opt/p{n}"), "added_at": 1, "use_for_heavy_jobs": true })).unwrap();
+            w.sandbox_providers.push(p);
+            w.sandbox_jobs.providers.insert(id(n), pill_proto::places::ProviderJobLimits { max_jobs: Some(pill_proto::places::JobCap::Count(*max)), overflow: Some(pill_proto::places::OverflowPolicy::WhenFull), ..Default::default() });
+        }
+        let (scheduler, _notices) = crate::placement::Scheduler::new(200, crate::placement::Pace::default(), None);
+        scheduler.configure(Some(&w));
+        let ask = move |pinned: bool, on: &[u8]| crate::placement::Ask { group: "g".into(), thread: None, high_priority: false, run_next: false, candidates: on.iter().map(|n| id(*n)).collect(), pinned, overflow: true, out: HashMap::new(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: false, existing_sandbox: None };
+        (scheduler, ask, id)
+    }
+
+    /// Turns held, those of them to wait, and the jobs that wait past those.
+    fn turns_of(gate: &SpoolGate) -> (usize, usize, usize) {
+        let line = gate.line();
+        (line.held, line.wait_held, line.wait_over)
+    }
+
+    /// Every upload turn given for a provider's room, and it is then paused:
+    /// jobs that come to wait instead hold no more turns than may be held to
+    /// wait, so a job another provider has room for has its turn at once.
+    /// Not paused, each gives its turn on as it is given the provider.
+    #[tokio::test(start_paused = true)]
+    async fn turns_given_for_room_that_is_then_paused_never_hold_every_turn() {
+        for paused in [false, true] {
+            let (scheduler, ask, id) = spool_world_of(&[("B", 64), ("A", 1), ("C", 8)]);
+            let _full = scheduler.ask(ask(true, &[2])).try_take().expect("A has room");
+            let gate = SpoolGate::placed(PRE_SLOT_SPOOL_PERMITS, PACKS_PER_NODE, scheduler.clone());
+            let join = |pinned: bool, on: &[u8]| gate.ask_at("g", Some(SpoolPlace { ask: ask(pinned, on), node: IdGen::new().id(8) })).0;
+            let mut turns: Vec<SpoolPermit> = (0..PRE_SLOT_SPOOL_PERMITS).map(|_| join(false, &[1, 2]).rx.try_recv().expect("B has room")).collect();
+            turns.iter_mut().for_each(SpoolPermit::mark_fetched);
+            assert_eq!(turns_of(&gate), (16, 0, 0));
+            if paused {
+                scheduler.note_paused(&id(1), tokio::time::Instant::now() + Duration::from_secs(120));
+            }
+            let (mut given, mut waiting) = (Vec::new(), Vec::new());
+            for turn in &mut turns {
+                let mut asks = scheduler.ask(ask(false, &[1, 2]));
+                if let Some(grant) = asks.try_take() {
+                    turn.lend();
+                    given.push(grant);
+                } else {
+                    turn.take_back();
+                    waiting.push(asks);
+                }
+            }
+            assert_eq!((given.len(), waiting.len()), if paused { (0, 16) } else { (16, 0) });
+            assert_eq!(turns_of(&gate), if paused { (12, 12, 4) } else { (0, 0, 0) });
+            assert!(gate.line().bound.is_empty(), "none is on its way to B any more");
+            let mut on_c = join(true, &[3]);
+            let on_c = on_c.rx.try_recv().expect("C has room, and a turn is free");
+            let mut another = join(false, &[1, 2]);
+            assert_eq!(another.rx.try_recv().is_ok(), !paused, "none more to wait beside those");
+            drop((on_c, another, turns));
+            assert_eq!(turns_of(&gate), (0, 0, 0), "every one let go");
+        }
+    }
+
+    /// The slots of a paused provider, free as they are, give no upload turn
+    /// past those held to wait: the rest stay for jobs others have room for.
+    /// Its time up, one job alone is on its way to ask it; back, every one
+    /// there is a turn for is.
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_provider_with_room_gives_no_upload_turn_past_the_wait_cap() {
+        let (scheduler, ask, id) = spool_world_of(&[("B", 64), ("A", 1), ("C", 8)]);
+        let _full = scheduler.ask(ask(true, &[2])).try_take().expect("A has room");
+        scheduler.note_paused(&id(1), tokio::time::Instant::now() + Duration::from_secs(120));
+        let gate = SpoolGate::placed(PRE_SLOT_SPOOL_PERMITS, PACKS_PER_NODE, scheduler.clone());
+        let join = |pinned: bool, on: &[u8]| gate.ask_at("g", Some(SpoolPlace { ask: ask(pinned, on), node: IdGen::new().id(8) })).0;
+        let _crowd: Vec<SpoolWait> = (0..20).map(|_| join(false, &[1, 2])).collect();
+        assert_eq!((gate.counts(), turns_of(&gate)), ((12, 8, 12), (12, 12, 0)));
+        let mut on_c = join(true, &[3]);
+        let _on_c = on_c.rx.try_recv().expect("C has room, and a turn is free");
+        assert_eq!(gate.counts(), (13, 8, 13));
+        tokio::time::advance(Duration::from_secs(120)).await;
+        gate.admit_if_new(None, None);
+        assert_eq!(gate.counts(), (14, 7, 14), "one to ask whether it is paused still");
+        assert_eq!(gate.line().bound.get(&id(1)), Some(&1));
+        scheduler.note_unpaused(id(1).as_str());
+        gate.admit_if_new(None, None);
+        assert_eq!(gate.counts(), (16, 5, 16));
+        assert_eq!(gate.line().bound.get(&id(1)), Some(&3));
+    }
+
+    /// A turn lent out and taken back counts once however often it is said
+    /// to be, and is never given back twice; past as many as may be held to
+    /// wait, its job is counted as waiting alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_lent_and_taken_back_is_counted_once() {
+        let (scheduler, ask, _id) = spool_world_of(&[("A", 1), ("B", 8)]);
+        let _full = scheduler.ask(ask(true, &[1])).try_take().expect("A has room");
+        let gate = SpoolGate::placed(4, 3, scheduler.clone());
+        assert_eq!(gate.wait_cap(), 3);
+        let join = |on: u8| gate.ask_at("g", Some(SpoolPlace { ask: for_thread(1, ask(false, &[on])), node: IdGen::new().id(8) })).0.rx.try_recv().expect("a turn");
+        let of_thread = || gate.line().by_thread.values().map(|turns| (turns.bound, turns.waited)).collect::<Vec<_>>();
+        let mut turn = join(2);
+        assert_eq!((turns_of(&gate), of_thread()), ((1, 0, 0), vec![(1, 0)]));
+        for _ in 0..2 {
+            for _ in 0..2 {
+                turn.lend();
+                assert_eq!((turns_of(&gate), of_thread()), ((0, 0, 0), vec![]), "at its provider");
+                let line = gate.line();
+                assert!(line.bound.is_empty() && line.held_by.is_empty() && line.fetching_by.is_empty());
+            }
+            for _ in 0..2 {
+                turn.take_back();
+                assert_eq!((turns_of(&gate), of_thread()), ((1, 1, 0), vec![(0, 1)]), "turned away");
+            }
+        }
+        turn.lend();
+        drop(turn);
+        assert_eq!(turns_of(&gate), (0, 0, 0));
+
+        // As many as may be held wait already.
+        let other = |on: u8, n: u8| gate.ask_at("g", Some(SpoolPlace { ask: for_thread(n, ask(false, &[on])), node: IdGen::new().id(8) })).0.rx.try_recv().expect("a turn");
+        let waits: Vec<SpoolPermit> = (2..5).map(|n| other(1, n)).collect();
+        let mut turn = join(2);
+        assert_eq!(turns_of(&gate), (4, 3, 0));
+        for _ in 0..2 {
+            turn.take_back();
+            turn.take_back();
+            assert_eq!(turns_of(&gate), (3, 3, 1));
+            turn.lend();
+            assert_eq!(turns_of(&gate), (3, 3, 0));
+        }
+        turn.take_back();
+        drop(turn);
+        assert_eq!(turns_of(&gate), (3, 3, 0));
+        drop(waits);
+        assert_eq!((turns_of(&gate), of_thread()), ((0, 0, 0), vec![]));
+        assert!(gate.line().held_by.is_empty());
     }
 
     /// A job for thread `n` ([`spool_world`]'s `a`).

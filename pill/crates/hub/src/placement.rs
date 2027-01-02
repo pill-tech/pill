@@ -86,6 +86,14 @@
 //!   job since this one was given it. A start never confirmed, a halt while
 //!   its looks were failing (or before any answered), or a command lost
 //!   once it ran, does neither.
+//! - **Operator pauses.** A provider whose operator paused it turns every
+//!   job away, however many of its slots are free. Once a `create` said so
+//!   ([`Scheduler::note_paused`]) the waiting jobs go past it as past one
+//!   that failed, and wait for another rather than take its free slots, for
+//!   as long as that sighting holds. Then one job alone asks it
+//!   ([`OperatorPause::probe`]), the others held until it is answered. Never
+//!   held back: a job that names it, a follow-up there, and, while the
+//!   sighting holds, one with no other provider to wait for.
 //!
 //! Counts, times and provider names alone are said (and to a follow-up, the
 //! sandbox it named); never whose a job is.
@@ -242,6 +250,10 @@ pub enum Out {
     /// until then (when that sighting is let go), and it may be tried
     /// again after, or sooner once every other could not take the job.
     Paused(Instant),
+    /// Passed over as paused before, and now asked all the same: every other
+    /// could not take the job. Its operator's pause, as the scheduler knows
+    /// it ([`Scheduler::note_paused`]), holds the job back no more.
+    Released,
 }
 
 impl Out {
@@ -256,18 +268,40 @@ impl Out {
 
 /// Whether a job passes a provider over now, by why it passed it over
 /// before: for good once it failed, while it cools down once it was full,
-/// while it is taken as paused once it was seen paused.
+/// while it is taken as paused once it was seen paused, and not at all once
+/// it is asked all the same.
 pub fn is_excluded(out: Option<&Out>, now: Instant) -> bool {
     match out {
         Some(Out::Failed) => true,
         Some(Out::Full(until) | Out::Paused(until)) => *until > now,
-        None => false,
+        Some(Out::Released) | None => false,
     }
 }
 
-/// A job picked from the line: its provider, why there and its permit's
-/// number; or why it never gets one.
-type Picked = Result<(SandboxProviderId, PlacementReason, u64), String>;
+/// A provider last seen paused by its operator ([`Scheduler::note_paused`]),
+/// until a `create` there says it no longer is ([`Scheduler::note_unpaused`]).
+#[derive(Clone, Copy, Debug)]
+struct OperatorPause {
+    /// When that sighting is let go: paused or not from then on, nobody
+    /// knows until a job asks.
+    until: Instant,
+    /// The one job asking since then ([`Held`]'s number), until it lets the
+    /// provider go or its `create` is answered: no other is given the
+    /// provider just to be turned away beside it.
+    probe: Option<u64>,
+}
+
+/// A job picked from the line, given a provider; or why it never gets one.
+type Picked = Result<Placed, String>;
+
+/// What a picked job was given ([`Grant`]).
+struct Placed {
+    provider: SandboxProviderId,
+    reason: PlacementReason,
+    /// Its permit's number.
+    number: u64,
+    lately_paused: bool,
+}
 
 /// What a job pinned to its provider (it named it, or a sandbox of it) is
 /// told while it waits: it never overflows elsewhere.
@@ -392,6 +426,11 @@ pub struct Grant {
     /// When it was given: a failure of the provider since then is newer
     /// than this job's own success there ([`Scheduler::succeeded_since`]).
     pub at: Instant,
+    /// Its provider was last seen paused by its operator, and no `create`
+    /// there was answered otherwise since: it may well turn this job away,
+    /// so the job is not said to be on it until it made its sandbox. Never
+    /// for a follow-up, which needs none made.
+    pub lately_paused: bool,
 }
 
 /// A job's room on a provider: let go, and its minutes counted, however the
@@ -559,14 +598,22 @@ pub struct ProviderQueue {
     /// For how long still, in seconds; None: until it is turned off.
     #[serde(default)]
     pub pinned_remaining_s: Option<u64>,
+    /// Its operator paused it, as last seen: it makes no sandbox, however
+    /// many of its slots are free.
+    #[serde(default)]
+    pub paused: bool,
+    /// For how long still that sighting holds, in seconds; None: one job
+    /// asks it again now.
+    #[serde(default)]
+    pub paused_s: Option<u64>,
 }
 
 impl ProviderQueue {
     /// Nothing a check-in acts on: nothing waits for it, and it is neither
-    /// cooling, skipped, over its budget nor set aside, however much runs
-    /// there.
+    /// cooling, skipped, over its budget, paused nor set aside, however much
+    /// runs there.
     pub fn quiet(&self) -> bool {
-        self.queued == 0 && self.pinned_queued == 0 && self.spool_waiting == 0 && self.cooling_s.is_none() && !self.skipped_after_failures && !self.over_budget && !self.pinned_only
+        self.queued == 0 && self.pinned_queued == 0 && self.spool_waiting == 0 && self.cooling_s.is_none() && !self.skipped_after_failures && !self.over_budget && !self.pinned_only && !self.paused
     }
 }
 
@@ -663,6 +710,9 @@ impl QueueDigest {
                 }
                 if p.over_budget {
                     said.push_str(" over its minute budget");
+                }
+                if p.paused {
+                    said.push_str(" paused by operator");
                 }
                 if p.pinned_only {
                     said.push_str(" pinned-only");
@@ -1118,6 +1168,8 @@ struct State {
     /// When each provider last failed a job.
     last_failed: HashMap<SandboxProviderId, Instant>,
     open_until: HashMap<SandboxProviderId, Instant>,
+    /// The providers last seen paused by their operator.
+    paused: HashMap<SandboxProviderId, OperatorPause>,
     /// When each group was last given a slot, by a count of those given
     /// (never by its follow-ups, which take none).
     served: HashMap<String, u64>,
@@ -1374,11 +1426,12 @@ impl Scheduler {
 
     /// The next time what [`Scheduler::probe`] says of `ask` may change on
     /// its own, with nothing told ([`Scheduler::changes`]): a cooldown of
-    /// one of its providers ending (or a breaker, unless it is pinned: a
-    /// pinned job looks past breakers; neither for a job run in a kept
-    /// sandbox), one it passed over as full cooling down, or when it may
-    /// ask again. A wait for overflow never is (a dry run takes it as not
-    /// yet over); or, unless it is pinned, one's pinned-only time being up.
+    /// one of its providers ending (or a breaker, or its operator's pause as
+    /// last seen, unless it is pinned: a pinned job looks past both; none of
+    /// them for a job run in a kept sandbox), one it passed over as full
+    /// cooling down, or when it may ask again. A wait for overflow never is
+    /// (a dry run takes it as not yet over); or, unless it is pinned, one's
+    /// pinned-only time being up.
     /// None when nothing is due.
     pub fn next_wake_for(&self, ask: &Ask) -> Option<Instant> {
         let now = Instant::now();
@@ -1392,7 +1445,8 @@ impl Scheduler {
         ask.not_before.into_iter().for_each(&mut sooner);
         for id in &ask.candidates {
             if ask.existing_sandbox.is_none() {
-                st.cooling.get(id).into_iter().chain(shape_cooling_until(&st, id, ask.capacity_key.as_deref())).chain(st.open_until.get(id).filter(|_| !ask.pinned)).for_each(|w| sooner(*w));
+                let (broken, paused) = (st.open_until.get(id), st.paused.get(id).map(|pause| &pause.until));
+                st.cooling.get(id).into_iter().chain(shape_cooling_until(&st, id, ask.capacity_key.as_deref())).chain(broken.into_iter().chain(paused).filter(|_| !ask.pinned)).for_each(|w| sooner(*w));
             }
             if let Some(Out::Full(until) | Out::Paused(until)) = ask.out.get(id) {
                 sooner(*until);
@@ -1911,6 +1965,8 @@ impl Scheduler {
             st.workspace_rev = rev;
             st.order = providers.iter().map(|(id, ..)| id.clone()).collect();
             st.providers = providers.iter().map(|(id, name, heavy)| (id.clone(), Known { name: name.clone(), limits: limits.of(id), heavy: *heavy })).collect();
+            let State { paused, providers, .. } = &mut *st;
+            paused.retain(|id, _| providers.contains_key(id));
             let told = std::mem::take(&mut st.routing_told);
             if rev < st.routing_rev {
                 for (id, (routing, until)) in told {
@@ -2049,7 +2105,7 @@ impl Scheduler {
             number
         };
         self.changed();
-        Grant { provider, reason: PlacementReason::Pinned, permit: Permit { scheduler: self.me.clone(), number }, at: now }
+        Grant { provider, reason: PlacementReason::Pinned, permit: Permit { scheduler: self.me.clone(), number }, at: now, lately_paused: false }
     }
 
     /// A job lets its provider go: one that ran with its minutes counted,
@@ -2059,6 +2115,8 @@ impl Scheduler {
         let now = Instant::now();
         let notices = {
             let mut st = self.state();
+            // However it ended, it asks its provider no more: another may.
+            st.paused.values_mut().filter(|pause| pause.probe == Some(number)).for_each(|pause| pause.probe = None);
             let unstarted = if how == LetGo::Ran { None } else { Self::forget_unstarted(&mut st, number) };
             let notices = self.count(&mut st, now, crate::now_ms());
             let gone = if how == LetGo::Ran { st.held.remove(&number) } else { unstarted };
@@ -2633,10 +2691,12 @@ impl Scheduler {
             };
             let cooling = || is_cooling(st, id, ask.capacity_key.as_deref(), now);
             let broken = || st.open_until.get(id).is_some_and(|until| *until > now);
-            let room = || Self::has_room(st, id, known, extra.get(id).copied().unwrap_or(0), ask.urgent());
+            let on_their_way = extra.get(id).copied().unwrap_or(0);
+            let paused = || Self::held_by_pause(st, ask, id, now, on_their_way);
+            let room = || Self::has_room(st, id, known, on_their_way, ask.urgent());
             // Only where it could start: else it is passed over as full, as
             // ever, never as busy or failing, which those after it weigh.
-            let try_again = || recovered.get(id).is_some_and(|tries| *tries > 0) && !cooling() && !broken() && room();
+            let try_again = || recovered.get(id).is_some_and(|tries| *tries > 0) && !cooling() && !broken() && !paused() && room();
             match ask.out.get(id) {
                 // Neither full nor failed, whatever it told this job before:
                 // the next one is its first.
@@ -2671,7 +2731,7 @@ impl Scheduler {
                 let pick = if room && !cooling { Pick::Now(id.clone(), PlacementReason::Pinned) } else { Pick::Wait };
                 return (pick, None);
             }
-            if broken() {
+            if broken() || paused() {
                 failed = true;
                 held = true;
                 continue;
@@ -2746,10 +2806,10 @@ impl Scheduler {
     /// overflow or failover may reach, as [`Self::choose_in`] passes
     /// providers over. Never one that failed it, nor one closed to it (its
     /// overflow policy or the job's own, spent minutes). One whose breaker
-    /// is open, or taken as paused, may take the job later: it is reached,
-    /// and so are those behind it, by failover. One that is pinned-only, and
-    /// not named, is not; those behind it are, unless their minutes are
-    /// spent.
+    /// is open, or taken as paused (by the job or for every one), may take
+    /// the job later: it is reached, and so are those behind it, by
+    /// failover. One that is pinned-only, and not named, is not; those
+    /// behind it are, unless their minutes are spent.
     fn reach(st: &State, ask: &Ask, now: Instant) -> Vec<SandboxProviderId> {
         let (mut busy, mut failed, mut gone_by) = (false, false, false);
         let mut reached = Vec::new();
@@ -2771,13 +2831,83 @@ impl Scheduler {
                 continue;
             }
             reached.push(id.clone());
-            if st.open_until.get(id).is_some_and(|until| *until > now) || out.is_some_and(|o| o.is_paused() && is_excluded(Some(o), now)) {
+            // Not asked through [`Self::held_by_pause`], which asks this.
+            let paused = st.paused.get(id).is_some_and(|pause| pause.until > now || pause.probe.is_some());
+            if paused || st.open_until.get(id).is_some_and(|until| *until > now) || out.is_some_and(|o| o.is_paused() && is_excluded(Some(o), now)) {
                 failed = true;
             } else {
                 busy = true;
             }
         }
         reached
+    }
+
+    /// Whether `ask` is kept from `id` by its operator's pause
+    /// ([`State::paused`]), `on_their_way` more jobs being on their way
+    /// there: while the sighting holds, where it has another provider to
+    /// wait for; and while one job asks whether the pause is over, or is on
+    /// its way to, whatever else it may take. Never one that names `id`, a
+    /// follow-up, nor one let ask it all the same ([`Out::Released`]).
+    fn held_by_pause(st: &State, ask: &Ask, id: &SandboxProviderId, now: Instant, on_their_way: usize) -> bool {
+        if ask.pinned || ask.existing_sandbox.is_some() || matches!(ask.out.get(id), Some(Out::Released)) {
+            return false;
+        }
+        st.paused.get(id).is_some_and(|pause| pause.probe.is_some() || on_their_way > 0 || (pause.until > now && Self::may_wait_past(st, ask, id, now)))
+    }
+
+    /// Whether `ask` may take another provider than `id`, now or once it has
+    /// room ([`Self::reach`]), that is not seen paused itself: one whose
+    /// sighting is over is waited for, a job asking it by now or the next
+    /// one to.
+    fn may_wait_past(st: &State, ask: &Ask, id: &SandboxProviderId, now: Instant) -> bool {
+        let paused = |other: &SandboxProviderId| st.paused.get(other).is_some_and(|pause| pause.until > now) || ask.out.get(other).is_some_and(|out| out.is_paused() && is_excluded(Some(out), now));
+        Self::reach(st, ask, now).iter().any(|other| other != id && !paused(other))
+    }
+
+    /// The providers `ask` may take ([`Self::reach`]) seen paused by their
+    /// operator and not said to be back since: it was held from them
+    /// ([`Self::held_by_pause`]) and passed none over itself, so they are
+    /// what it has left once no other could take it.
+    pub fn paused_for(&self, ask: &Ask) -> Vec<SandboxProviderId> {
+        let st = self.state();
+        let mut reached = Self::reach(&st, ask, Instant::now());
+        reached.retain(|id| st.paused.contains_key(id));
+        reached
+    }
+
+    /// A `create` on `id` said its operator paused it: waiting jobs go past
+    /// it until `until`, when one of them asks it again. Called under the
+    /// lock the sightings are kept under, so it takes this one's alone: the
+    /// run loop starts those that now go elsewhere.
+    pub fn note_paused(&self, id: &SandboxProviderId, until: Instant) {
+        self.state().paused.entry(id.clone()).and_modify(|pause| pause.until = until).or_insert(OperatorPause { until, probe: None });
+        self.wake.notify_one();
+        // Jobs still to pack their folders go elsewhere too, and look again
+        // once this is over.
+        self.changed();
+    }
+
+    /// A `create` on `id` was answered as by one that is not paused: every
+    /// job may take it again. Nothing of one that was not seen paused.
+    pub fn note_unpaused(&self, id: &str) {
+        let known = {
+            let mut st = self.state();
+            let before = st.paused.len();
+            st.paused.retain(|paused, _| paused.as_str() != id);
+            st.paused.len() != before
+        };
+        if known {
+            self.wake.notify_one();
+            self.changed();
+        }
+    }
+
+    /// Whether `id` is said to be paused by its operator now, and for how
+    /// long that sighting still holds, in seconds (none: a job asks it again).
+    fn paused_said(st: &State, id: &SandboxProviderId, now: Instant) -> (bool, Option<u64>) {
+        let Some(pause) = st.paused.get(id) else { return (false, None) };
+        let left = (pause.until > now).then(|| pause.until.duration_since(now).as_secs());
+        (left.is_some() || pause.probe.is_some(), left)
     }
 
     /// Whether a job turned away by a provider has another it may go to as
@@ -2789,7 +2919,8 @@ impl Scheduler {
     /// first at its cap, which it waits in line for. Skips any other it
     /// passed over (with none at its cap, one out of capacity too, though
     /// its cooldown is over: the job's own backoff asks that one again),
-    /// failing, cooling down, spent, or closed to its overflow; one that
+    /// failing, cooling down, paused by its operator
+    /// ([`Self::held_by_pause`]), spent, or closed to its overflow; one that
     /// takes overflow only after a wait is not named over one at its cap
     /// until the job waited that long. Err: none, room or not, and why each
     /// one it did not pass over before was skipped (it waits for those that
@@ -2832,6 +2963,11 @@ impl Scheduler {
                     continue;
                 }
                 _ => {}
+            }
+            if Self::held_by_pause(&st, ask, id, now, 0) {
+                failed = true;
+                skipped.push(format!("{} is paused by its operator", known.name));
+                continue;
             }
             if st.open_until.get(id).is_some_and(|until| *until > now) {
                 failed = true;
@@ -2989,10 +3125,17 @@ impl Scheduler {
                 } else {
                     Vec::new()
                 };
+                // Seen paused, and that sighting over: this job asks for all.
+                let lately_paused = existing_sandbox.is_none() && st.paused.contains_key(&provider);
+                if lately_paused && !st.queue[i].ask.pinned {
+                    if let Some(pause) = st.paused.get_mut(&provider).filter(|pause| pause.until <= now && pause.probe.is_none()) {
+                        pause.probe = Some(number);
+                    }
+                }
                 let recovered = existing_sandbox.is_none() && matches!(st.queue[i].ask.out.get(&provider), Some(Out::Full(_))) && use_try(&mut st.recovered_full, &provider);
                 st.held.insert(number, Held { recovered, full_elsewhere, ..Held::new(provider.clone(), group, thread, now, prev, stamp, existing_sandbox) });
                 done.insert(ticket);
-                picks.push((ticket, Ok((provider, reason, number))));
+                picks.push((ticket, Ok(Placed { provider, reason, number, lately_paused })));
             }
         }
         // Only the groups still waiting or running are remembered.
@@ -3005,7 +3148,7 @@ impl Scheduler {
             let at = st.queue.iter().position(|e| e.ticket == ticket).expect("picked from the queue");
             let entry = st.queue.remove(at);
             st.first.remove(&ticket);
-            let answer = pick.map(|(provider, reason, number)| Grant { provider, reason, permit: Permit { scheduler: self.me.clone(), number }, at: now });
+            let answer = pick.map(|Placed { provider, reason, number, lately_paused }| Grant { provider, reason, permit: Permit { scheduler: self.me.clone(), number }, at: now, lately_paused });
             out.push((entry.tx, answer));
         }
         if !out.is_empty() {
@@ -3035,8 +3178,10 @@ impl Scheduler {
     /// take it but for its cap; else the first it may still run on. Past one
     /// that is pinned-only, and not named: never one behind it whose minutes
     /// are spent, and where those left turned the job away or are taken as
-    /// paused for now, the first of them. The pinned-only one only where
-    /// there is no other: of several, the one whose time is up first.
+    /// paused for now, the first of them. One its operator's pause keeps the
+    /// job from ([`Self::held_by_pause`]) only where there is none but
+    /// those; the pinned-only one only where there is no other at all: of
+    /// several, the one whose time is up first.
     fn first_waiting(st: &State, ask: &Ask, now: Instant) -> Option<SandboxProviderId> {
         if !ask.pinned {
             let on = match Self::scan(st, ask, now, &HashMap::new(), &HashMap::new(), true, usize::MAX) {
@@ -3048,15 +3193,22 @@ impl Scheduler {
             }
         }
         let mut gone_by = false;
+        let mut paused: Option<&SandboxProviderId> = None;
         for id in &ask.candidates {
             if Self::set_aside(st, ask, id) {
                 gone_by = true;
                 continue;
             }
             let Some(known) = st.providers.get(id) else { continue };
-            if !is_excluded(ask.out.get(id), now) && !(gone_by && Self::spent(st, id, known)) {
-                return Some(id.clone());
+            if !is_excluded(ask.out.get(id), now) && !((gone_by || paused.is_some()) && Self::spent(st, id, known)) {
+                if !Self::held_by_pause(st, ask, id, now, 0) {
+                    return Some(id.clone());
+                }
+                paused.get_or_insert(id);
             }
+        }
+        if paused.is_some() {
+            return paused.cloned();
         }
         if !gone_by {
             return None;
@@ -3178,7 +3330,7 @@ impl Scheduler {
         let Some(entry) = entry else { return all() };
         let turned_away = first.as_ref().and_then(|id| entry.ask.out.get(id)).filter(|out| is_excluded(Some(*out), now));
         let said = match first.as_ref().and_then(|id| st.providers.get(id).map(|k| (id, k))) {
-            Some((_, known)) if turned_away.is_some_and(Out::is_paused) => format!("{} is paused by its operator", known.name),
+            Some((id, known)) if turned_away.is_some_and(Out::is_paused) || Self::held_by_pause(&st, &entry.ask, id, now, 0) => format!("{} is paused by its operator", known.name),
             Some((id, known)) if turned_away.is_some() || is_cooling(&st, id, entry.ask.capacity_key.as_deref(), now) => format!("{} is out of capacity", known.name),
             Some((id, known)) if Self::cap_running_on(&st, id) < slots_for(known, entry.ask.urgent()) && !Self::has_room(&st, id, known, 0, entry.ask.urgent()) => format!("{} runs {} sandboxes at once", known.name, known.limits.max_sandboxes().words()),
             Some((_, known)) => match known.limits.max_jobs() {
@@ -3211,7 +3363,7 @@ impl Scheduler {
     /// What keeps a job still waiting for its upload turn from a provider, in
     /// a few words with the counts as they are now: its thread's share, its
     /// kept sandbox, the workspace's cap, or the provider it waits on
-    /// ([`Self::first_waiting`]) full or out of capacity. None: nothing of
+    /// ([`Self::first_waiting`]) full, paused or out of capacity. None: nothing of
     /// those does, so it waits for the turn alone.
     pub fn held_up_by(&self, ask: &Ask) -> Option<String> {
         let now = Instant::now();
@@ -3224,6 +3376,9 @@ impl Scheduler {
         if let Some(sandbox) = ask.existing_sandbox.as_deref() {
             let (running, most) = (Self::followup_running_on(&st, &id, sandbox), self.pace.followup_at_once.max(1));
             return (running >= most).then(|| format!("sandbox `{sandbox}` full at {running}/{most} running"));
+        }
+        if Self::held_by_pause(&st, ask, &id, now, 0) {
+            return Some(format!("{} is paused by its operator", known.name));
         }
         if is_cooling(&st, &id, ask.capacity_key.as_deref(), now) {
             return Some(format!("{} is out of capacity", known.name));
@@ -3266,6 +3421,7 @@ impl Scheduler {
             .filter_map(|id| st.providers.get(id).map(|k| (id, k)))
             .map(|(id, known)| {
                 let minutes = |s: Option<&f64>| (s.copied().unwrap_or(0.0) / 60.0 * 10.0).round() / 10.0;
+                let (paused, paused_s) = Self::paused_said(&st, id, now);
                 json!({
                     "id": id,
                     "running": Self::running_on(&st, id),
@@ -3294,6 +3450,10 @@ impl Scheduler {
                     "over_budget": Self::spent(&st, id, known),
                     "cooling_s": st.cooling.get(id).map(|until| until.saturating_duration_since(now).as_secs()).filter(|s| *s > 0),
                     "skipped_after_failures": st.open_until.get(id).is_some_and(|until| *until > now),
+                    // By its operator, as last seen: it makes no sandbox,
+                    // whatever room its limits leave.
+                    "paused": paused,
+                    "paused_s": paused_s,
                     // As it is now, its time up or not told of yet.
                     "routing": known.limits.effective_routing(st.wall).as_str(),
                     "pinned_until": known.limits.pinned_until.filter(|_| known.limits.is_pinned_only(st.wall)),
@@ -3335,6 +3495,7 @@ impl Scheduler {
             .filter_map(|id| st.providers.get(id).map(|k| (id, k)))
             .map(|(id, known)| {
                 let waiting: Vec<&Entry> = st.queue.iter().zip(&waiting).filter(|(_, (on, _))| on.as_ref() == Some(id)).map(|(e, _)| e).collect();
+                let (paused, paused_s) = Self::paused_said(&st, id, now);
                 ProviderQueue {
                     id: id.clone(),
                     name: known.name.clone(),
@@ -3353,6 +3514,8 @@ impl Scheduler {
                     threads_sleeping: 0,
                     pinned_only: known.limits.is_pinned_only(st.wall),
                     pinned_remaining_s: known.limits.pinned_remaining_ms(st.wall).map(secs_left),
+                    paused,
+                    paused_s,
                 }
             })
             .collect();
@@ -3375,9 +3538,10 @@ impl Scheduler {
 
     /// When the run loop should look again: None while nothing waits or
     /// runs; else at the next tick, or sooner when something waiting may
-    /// start sooner (a job's wait for overflow ends, a cooldown or a breaker
-    /// ends, a job may ask again). A provider's pinned-only time is looked
-    /// at as it is up either way: the record is to be told.
+    /// start sooner (a job's wait for overflow ends, a cooldown, a breaker or
+    /// an operator's pause as last seen ends, a job may ask again). A
+    /// provider's pinned-only time is looked at as it is up either way: the
+    /// record is to be told.
     fn next_look(&self, now: Instant) -> Option<Instant> {
         let st = self.state();
         let routing = Self::routing_due(&st, now);
@@ -3391,7 +3555,7 @@ impl Scheduler {
             }
         };
         if !st.queue.is_empty() {
-            st.cooling.values().chain(st.shape_cooling.values().flat_map(HashMap::values)).chain(st.open_until.values()).for_each(|w| sooner(*w));
+            st.cooling.values().chain(st.shape_cooling.values().flat_map(HashMap::values)).chain(st.open_until.values()).chain(st.paused.values().map(|pause| &pause.until)).for_each(|w| sooner(*w));
         }
         for e in &st.queue {
             e.ask.not_before.into_iter().for_each(&mut sooner);
@@ -6849,7 +7013,7 @@ mod tests {
         assert_eq!(waiting.line(), "Sandbox queue: total 1/4 (2 queued, longest wait 7s) · spool 2 packing, 5 queued, longest 12s");
         // A provider's jobs pinned to it waiting for room are said in its
         // own segment, only while some are.
-        let provider = |spool_waiting: usize| ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting, thread_vms: 0, threads_sleeping: 0, pinned_only: false, pinned_remaining_s: None };
+        let provider = |spool_waiting: usize| ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting, thread_vms: 0, threads_sleeping: 0, pinned_only: false, pinned_remaining_s: None, paused: false, paused_s: None };
         let quiet_a = QueueDigest { providers: vec![provider(0)], ..quiet.clone() };
         assert_eq!(quiet_a.line(), "Sandbox queue: total 1/4 (2 queued, longest wait 7s) — A 1/1 (0 queued)");
         let held_a = QueueDigest { providers: vec![provider(3)], ..quiet.clone() };
@@ -6867,7 +7031,7 @@ mod tests {
     /// of each it names, is as the whole line says it.
     #[test]
     fn the_tight_line_names_only_providers_that_are_not_quiet() {
-        let provider = |n: u8, name: &str| ProviderQueue { id: id(n), name: name.into(), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9, pinned_only: false, pinned_remaining_s: None };
+        let provider = |n: u8, name: &str| ProviderQueue { id: id(n), name: name.into(), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9, pinned_only: false, pinned_remaining_s: None, paused: false, paused_s: None };
         let queue = |providers: Vec<ProviderQueue>| QueueDigest { running: 9, max: 50, thread_vms: 12, threads_sleeping: 27, providers, ..QueueDigest::default() };
         let quiet = queue(vec![provider(1, "A"), provider(2, "B"), provider(3, "C")]);
         assert_eq!(quiet.tight_line(), "Sandbox queue: total 9/50 (0 queued, longest wait 0s) · thread VMs 12 live, 27 asleep — 3 quiet");
@@ -6884,7 +7048,7 @@ mod tests {
     /// never what the cut takes.
     #[test]
     fn the_quiet_count_outlives_the_cut_of_a_long_line() {
-        let provider = |n: u8| ProviderQueue { id: id(n), name: format!("Home Sandbox Heavy {n}"), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9, pinned_only: false, pinned_remaining_s: None };
+        let provider = |n: u8| ProviderQueue { id: id(n), name: format!("Home Sandbox Heavy {n}"), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9, pinned_only: false, pinned_remaining_s: None, paused: false, paused_s: None };
         for busy in [8u8, 12] {
             let waiting = (1..=busy).map(|n| match n % 2 {
                 0 => ProviderQueue { cooling_s: Some(30), ..provider(n) },
@@ -6978,6 +7142,8 @@ mod tests {
             queued,
             longest_wait_s: 10 * u64::from(n),
             cooling_s: None,
+            paused: false,
+            paused_s: None,
             skipped_after_failures: false,
             over_budget: false,
             pinned_queued: 0,
@@ -7082,7 +7248,7 @@ mod tests {
         assert_eq!((status["pinned_queued"].as_u64(), status["providers"][0]["pinned_queued"].as_u64()), (Some(1), Some(1)), "{status}");
         // Said right after its queued, before its longest wait and spool.
         let quiet = QueueDigest { running: 1, max: 4, queued: 2, longest_wait_s: 7, ..Default::default() };
-        let a = ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 2, longest_wait_s: 9, cooling_s: Some(5), skipped_after_failures: false, over_budget: false, pinned_queued: 1, spool_waiting: 3, thread_vms: 0, threads_sleeping: 0, pinned_only: false, pinned_remaining_s: None };
+        let a = ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 2, longest_wait_s: 9, cooling_s: Some(5), skipped_after_failures: false, over_budget: false, pinned_queued: 1, spool_waiting: 3, thread_vms: 0, threads_sleeping: 0, pinned_only: false, pinned_remaining_s: None, paused: false, paused_s: None };
         let line = QueueDigest { providers: vec![a.clone()], ..quiet.clone() }.line();
         assert_eq!(line, "Sandbox queue: total 1/4 (2 queued, longest wait 7s) — A 1/1 (2 queued, 1 pinned, longest wait 9s, 3 spool-queued) out of capacity for 5s");
         let none = QueueDigest { providers: vec![ProviderQueue { pinned_queued: 0, ..a }], ..quiet }.line();
@@ -7178,6 +7344,8 @@ mod tests {
             queued: 0,
             longest_wait_s: 0,
             cooling_s: None,
+            paused: false,
+            paused_s: None,
             skipped_after_failures: false,
             over_budget: false,
             pinned_queued: 0,
@@ -7519,5 +7687,325 @@ mod tests {
         for (ms, said) in [(1, "1s"), (45_000, "45s"), (59_001, "1m"), (60_000, "1m"), (60_001, "2m"), (28 * 60_000, "28m"), (3_600_000, "1h"), (3_660_000, "1h 1m"), (86_400_000, "1d"), (7 * 86_400_000 - 1, "7d"), (27 * 3_600_000, "1d 3h"), (-5, "0s")] {
             assert_eq!(left_words(ms), said, "{ms}");
         }
+    }
+
+    // --------------------------------------------- an operator's pause
+
+    /// A (eight slots) and B (`b_max`), each open to overflow.
+    fn a_and_b(b_max: u32) -> Workspace {
+        workspace(None, &[limits(8, OverflowPolicy::WhenFull), limits(b_max, OverflowPolicy::WhenFull)])
+    }
+
+    fn in_secs(secs: u64) -> Instant {
+        Instant::now() + Duration::from_secs(secs)
+    }
+
+    /// Whether a job in line is neither given a provider nor told it never is.
+    fn waits(w: &mut Waiting) -> bool {
+        w.try_take().is_none() && w.refused().is_none()
+    }
+
+    /// The incident: a provider paused by its operator has every slot free
+    /// and makes no sandbox. A job that may wait for another goes past it,
+    /// waits for the other at its cap rather than take its free slots, and is
+    /// said to wait for that one; the paused one is said to be paused
+    /// wherever the queue is shown. It takes jobs again once it is not.
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_providers_free_slots_go_to_no_job_that_may_wait_for_another() {
+        let (s, _) = scheduler_paced(&a_and_b(1), steady());
+        s.note_paused(&id(1), in_secs(120));
+        let on_b = s.ask(ask("a", &[1, 2])).try_take().expect("B has room");
+        assert_eq!((on(&on_b), on_b.lately_paused), (('B', PlacementReason::Failover), false));
+        let mut waiting = s.ask(ask("b", &[1, 2]));
+        assert!(waits(&mut waiting), "never A's free slot");
+        s.pump(Instant::now());
+        assert!(waits(&mut waiting));
+        assert_eq!(s.waiting_on(waiting.ticket()), "B runs 1 jobs at once");
+        assert_eq!(s.held_up_by(&ask("c", &[1, 2])).as_deref(), Some("B full at 1/1 running"));
+
+        let digest = s.digest_summary();
+        let said = |p: &ProviderQueue| (p.paused, p.paused_s, p.queued, p.quiet());
+        assert_eq!(said(&digest.providers[0]), (true, Some(120), 0, false), "paused, and never quiet");
+        assert_eq!(said(&digest.providers[1]), (false, None, 1, false));
+        assert!(digest.line().contains("A 0/8 (0 queued) paused by operator, B 1/1 (1 queued"), "{}", digest.line());
+        let status = s.status();
+        assert_eq!((&status["providers"][0]["paused"], &status["providers"][0]["paused_s"]), (&json!(true), &json!(120)));
+        assert_eq!((&status["providers"][1]["paused"], &status["providers"][1]["paused_s"]), (&json!(false), &Value::Null));
+
+        s.note_unpaused(id(1).as_str());
+        s.pump(Instant::now());
+        let got = waiting.try_take().expect("A takes jobs again");
+        assert_eq!((on(&got), got.lately_paused), (('A', PlacementReason::Primary), false));
+        assert!(!s.digest_summary().line().contains("paused"));
+    }
+
+    /// Never held back by a pause: a job that names the provider, one run in
+    /// a sandbox kept there, and one let ask it once every other could not
+    /// take it. The first and last are told it was lately paused; a
+    /// follow-up needs no sandbox made.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_never_holds_a_pinned_job_a_followup_or_one_let_ask_it() {
+        let (s, _) = scheduler_paced(&a_and_b(1), steady());
+        let _busy = s.ask(pinned("x", 2)).try_take().unwrap();
+        s.note_paused(&id(1), in_secs(60));
+        let named = s.ask(pinned("p", 1)).try_take().expect("it names A");
+        let inside = s.ask(followup("p", 1, "sb-1")).try_take().expect("its sandbox is there");
+        let released = Ask { out: HashMap::from([(id(1), Out::Released)]), ..ask("r", &[1, 2]) };
+        let released = s.ask(released).try_take().expect("let ask A");
+        assert_eq!((named.lately_paused, inside.lately_paused, released.lately_paused), (true, false, true));
+        assert!(waits(&mut s.ask(ask("a", &[1, 2]))), "the premise: any other waits");
+        // One it names holds nobody back once the sighting is over: it asks
+        // for itself alone, and the first of the others asks for them.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(on(&s.ask(ask("a", &[1, 2])).try_take().expect("the one that asks")), ('A', PlacementReason::Primary));
+    }
+
+    /// Held for nothing, a job would wait out the pause where asking may
+    /// well show it is over: with no other provider to wait for (none, every
+    /// other paused too, one that failed it, or with its minutes spent), the
+    /// pause never holds it.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_never_holds_a_job_with_no_other_provider_to_wait_for() {
+        let spent = workspace(None, &[limits(8, OverflowPolicy::WhenFull), ProviderJobLimits { daily_minutes: Some(1), ..limits(8, OverflowPolicy::WhenFull) }]);
+        let failed = |n: u8, a: Ask| Ask { out: HashMap::from([(id(n), Out::Failed)]), ..a };
+        let paused = |n: u8, a: Ask| Ask { out: HashMap::from([(id(n), Out::Paused(in_secs(60)))]), ..a };
+        for (case, w, both, a) in [
+            ("its only one", a_and_b(8), false, ask("a", &[1])),
+            ("both paused", a_and_b(8), true, ask("a", &[1, 2])),
+            ("B seen paused by the job alone", a_and_b(8), false, paused(2, ask("a", &[1, 2]))),
+            ("B failed it", a_and_b(8), false, failed(2, ask("a", &[1, 2]))),
+            ("B spent", spent, false, ask("a", &[1, 2])),
+        ] {
+            let (s, _) = scheduler_paced(&w, steady());
+            s.count_minutes(&id(2), 5.0);
+            s.note_paused(&id(1), in_secs(60));
+            if both {
+                s.note_paused(&id(2), in_secs(60));
+            }
+            assert_eq!(s.probe(&a), Probe::Now(id(1)), "{case}");
+            let got = s.ask(a).try_take().unwrap_or_else(|| panic!("{case}: held"));
+            assert_eq!((on(&got).0, got.lately_paused), ('A', true), "{case}");
+        }
+    }
+
+    /// Once a pause's sighting is over, one job alone asks the provider
+    /// whether it is paused still: the others are held until it is answered,
+    /// and one of them asks in its turn should that job let it go unanswered,
+    /// however it did. Paused still: none asks for as long again.
+    #[tokio::test(start_paused = true)]
+    async fn one_job_alone_asks_a_provider_whose_pause_is_over() {
+        let (s, _) = scheduler_paced(&a_and_b(1), steady());
+        let _busy = s.ask(pinned("x", 2)).try_take().unwrap();
+        s.note_paused(&id(1), in_secs(60));
+        let mut line: Vec<Waiting> = (0..5).map(|_| s.ask(ask("a", &[1, 2]))).collect();
+        let given = |line: &mut Vec<Waiting>| {
+            let mut got = Vec::new();
+            line.retain_mut(|w| match w.try_take() {
+                Some(grant) => {
+                    got.push(grant);
+                    false
+                }
+                None => true,
+            });
+            got
+        };
+        s.pump(Instant::now());
+        assert!(given(&mut line).is_empty());
+        tokio::time::advance(Duration::from_secs(60)).await;
+        // Let go unanswered, whichever way: the next asks.
+        for how in ["ended", "nothing ran", "never taken"] {
+            s.pump(Instant::now());
+            let mut asks = given(&mut line);
+            assert_eq!(asks.len(), 1, "{how}: one alone");
+            let probe = asks.remove(0);
+            assert!(on(&probe).0 == 'A' && probe.lately_paused, "{how}");
+            s.pump(Instant::now());
+            assert!(given(&mut line).is_empty(), "{how}: the others wait for its answer");
+            let a = s.digest_summary().providers[0].clone();
+            assert_eq!((a.paused, a.paused_s), (true, None), "{how}: asked now");
+            match how {
+                "ended" => drop(probe),
+                "nothing ran" => probe.discard_unstarted(),
+                _ => probe.discard_untaken(),
+            }
+        }
+        // The fourth asks, and is told it is paused still.
+        s.pump(Instant::now());
+        let mut asks = given(&mut line);
+        assert_eq!((asks.len(), line.len()), (1, 1));
+        s.note_paused(&id(1), in_secs(60));
+        drop(asks.remove(0));
+        s.pump(Instant::now());
+        assert!(given(&mut line).is_empty(), "paused still: none asks yet");
+        tokio::time::advance(Duration::from_secs(60)).await;
+        line.extend((0..2).map(|_| s.ask(ask("a", &[1, 2]))));
+        s.pump(Instant::now());
+        let probe = given(&mut line);
+        assert_eq!((probe.len(), line.len()), (1, 2));
+        // It is not: every one takes it.
+        s.note_unpaused(id(1).as_str());
+        s.pump(Instant::now());
+        assert_eq!(given(&mut line).iter().filter(|g| on(g).0 == 'A' && !g.lately_paused).count(), 2);
+    }
+
+    /// Two providers seen paused a little apart: as the first's time is up
+    /// one job asks it, and no other takes it nor the one whose sighting
+    /// still holds; as the second's is, one more asks that one.
+    #[tokio::test(start_paused = true)]
+    async fn pauses_over_one_after_the_other_each_have_one_job_ask() {
+        let (s, _) = scheduler_paced(&a_and_b(8), steady());
+        s.note_paused(&id(1), in_secs(10));
+        s.note_paused(&id(2), in_secs(12));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        // On their way to A already, as the upload turns count them: one is
+        // as many as ask it.
+        assert_eq!(s.probe(&ask("a", &[1, 2])), Probe::Now(id(1)));
+        assert_eq!(s.probe_with_extra(&ask("a", &[1, 2]), &HashMap::from([(id(1), 1)])), Probe::Wait);
+        let on_a = s.ask(ask("a", &[1, 2])).try_take().expect("the first asks A");
+        assert_eq!((on(&on_a).0, on_a.lately_paused), ('A', true));
+        let mut line: Vec<Waiting> = (0..6).map(|_| s.ask(ask("a", &[1, 2]))).collect();
+        s.pump(Instant::now());
+        assert!(line.iter_mut().all(waits), "neither A nor B");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        s.pump(Instant::now());
+        let asks: Vec<Grant> = line.iter_mut().filter_map(Waiting::try_take).collect();
+        assert_eq!(asks.iter().map(|g| (on(g).0, g.lately_paused)).collect::<Vec<_>>(), [('B', true)], "one alone asks B");
+        // A is not paused: the rest run there.
+        s.note_unpaused(id(1).as_str());
+        s.pump(Instant::now());
+        assert_eq!(line.iter_mut().filter_map(Waiting::try_take).filter(|g| on(g).0 == 'A').count(), 5);
+    }
+
+    /// A job is never said to go elsewhere to a paused provider while some
+    /// other may take it yet, full or cooling down: it would be held there,
+    /// not run. Only where none is left is the paused one named, and then it
+    /// is given it. What is said and a dry run of the same ask agree.
+    #[tokio::test(start_paused = true)]
+    async fn elsewhere_names_a_paused_provider_only_where_no_other_is_left() {
+        let w = workspace(None, &[limits(8, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::WhenFull), limits(8, OverflowPolicy::WhenFull)]);
+        // C just failed the job.
+        let past = |more: &[(u8, Out)]| Ask { out: [(3, Out::Failed)].iter().chain(more).map(|(n, out)| (id(*n), *out)).collect(), ..ask("a", &[3, 1, 2]) };
+        let a_paused = "A is paused by its operator".to_owned();
+
+        // B cools down.
+        let (s, _) = scheduler_paced(&w, steady());
+        s.note_paused(&id(1), in_secs(600));
+        s.capacity_exhausted(&id(2));
+        assert_eq!(s.elsewhere(&past(&[])), Err(vec![a_paused.clone(), "B is out of capacity for now".into()]));
+        assert_eq!(s.probe(&past(&[])), Probe::Wait);
+        assert!(s.in_line(&past(&[])), "it waits for B");
+        // B turned the job itself away for capacity: it asks B again by its
+        // own backoff.
+        let full = past(&[(2, Out::Full(in_secs(60)))]);
+        assert_eq!((s.elsewhere(&full), s.probe(&full)), (Err(vec![a_paused.clone()]), Probe::Wait));
+        // B's breaker is open.
+        let (s, _) = scheduler_paced(&w, steady());
+        s.note_paused(&id(1), in_secs(600));
+        (0..3).for_each(|_| s.failed(&id(2)));
+        assert_eq!(s.elsewhere(&past(&[])), Err(vec![a_paused.clone(), "B is skipped for now after failing jobs in a row".into()]));
+        assert_eq!(s.probe(&past(&[])), Probe::Wait);
+
+        // B has room, then is at its cap: B, which it waits in line for.
+        let (s, _) = scheduler_paced(&w, steady());
+        s.note_paused(&id(1), in_secs(600));
+        assert_eq!((s.elsewhere(&past(&[])), s.probe(&past(&[]))), (Ok(id(2)), Probe::Now(id(2))));
+        let _busy = s.ask(pinned("x", 2)).try_take().unwrap();
+        assert_eq!((s.elsewhere(&past(&[])), s.probe(&past(&[]))), (Ok(id(2)), Probe::Wait));
+
+        // B failed it too: A is asked, paused or not.
+        let none_left = past(&[(2, Out::Failed)]);
+        assert_eq!((s.elsewhere(&none_left), s.probe(&none_left)), (Ok(id(1)), Probe::Now(id(1))));
+        // But not while another job asks it.
+        tokio::time::advance(Duration::from_secs(600)).await;
+        let asks = s.ask(none_left.clone()).try_take().expect("A is asked");
+        assert!(asks.lately_paused);
+        assert_eq!((s.elsewhere(&none_left), s.probe(&none_left)), (Err(vec![a_paused]), Probe::Wait));
+        assert!(s.in_line(&none_left), "it waits for the answer");
+        let waiting = s.ask(none_left);
+        assert_eq!(s.waiting_on(waiting.ticket()), "A is paused by its operator");
+    }
+
+    /// What a job has left once no other could take it: the paused ones it
+    /// was held from, over or not, until one is said to be back; never one
+    /// that failed it or that its overflow does not reach.
+    #[tokio::test(start_paused = true)]
+    async fn the_paused_providers_a_job_was_held_from_are_what_it_has_left() {
+        let (s, _) = scheduler_paced(&a_and_b(8), steady());
+        let full = Ask { out: HashMap::from([(id(2), Out::Full(in_secs(600)))]), ..ask("a", &[2, 1]) };
+        assert!(s.paused_for(&full).is_empty());
+        s.note_paused(&id(1), in_secs(60));
+        assert_eq!(s.paused_for(&full), [id(1)]);
+        assert!(s.paused_for(&Ask { overflow: false, ..full.clone() }).is_empty(), "closed to it");
+        assert!(s.paused_for(&Ask { out: HashMap::from([(id(1), Out::Failed)]), ..full.clone() }).is_empty());
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(s.paused_for(&full), [id(1)], "nobody asked it yet");
+        s.note_unpaused(id(1).as_str());
+        assert!(s.paused_for(&full).is_empty());
+    }
+
+    /// Who waits outside the line (for an upload turn) is told of a pause as
+    /// it is seen and as it is over, and knows when its sighting is: a pinned
+    /// job and a follow-up look past it.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_wakes_those_still_to_join_the_line() {
+        let (s, _) = scheduler_paced(&a_and_b(1), steady());
+        let mut changes = s.changes();
+        changes.borrow_and_update();
+        let until = in_secs(60);
+        s.note_paused(&id(1), until);
+        assert!(changes.has_changed().unwrap(), "seen");
+        assert_eq!(s.next_wake_for(&ask("a", &[1, 2])), Some(until));
+        assert_eq!((s.next_wake_for(&pinned("a", 1)), s.next_wake_for(&followup("a", 1, "sb-1"))), (None, None));
+        changes.borrow_and_update();
+        s.note_unpaused(id(2).as_str());
+        assert!(!changes.has_changed().unwrap(), "B was never seen paused");
+        s.note_unpaused(id(1).as_str());
+        assert!(changes.has_changed().unwrap(), "over");
+        assert_eq!(s.next_wake_for(&ask("a", &[1, 2])), None);
+    }
+
+    /// The run loop, idle till its next tick, gives a waiting job the
+    /// provider as its pause is over, whether its time was up or it was told.
+    #[tokio::test(start_paused = true)]
+    async fn the_run_loop_gives_a_provider_on_time_once_its_pause_is_over() {
+        for told in [false, true] {
+            let w = a_and_b(1);
+            let (s, _) = Scheduler::new(16, Pace { tick: Duration::from_secs(3600), ..steady() }, None);
+            tokio::spawn(s.clone().run(reading(&w)));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _busy = s.ask(pinned("x", 2)).try_take().unwrap();
+            s.note_paused(&id(1), in_secs(60));
+            let (asked, mut waiting) = (Instant::now(), s.ask(ask("a", &[1, 2])));
+            if told {
+                let s = s.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    s.note_unpaused(id(1).as_str());
+                });
+            }
+            let got = waiting.granted().await.expect("given A");
+            let took = asked.elapsed().as_secs();
+            assert_eq!((on(&got).0, got.lately_paused), ('A', !told));
+            let on_time = if told { 5..10 } else { 60..70 };
+            assert!(on_time.contains(&took), "{told}: {took} s");
+        }
+    }
+
+    /// A provider removed is forgotten with its pause: one added again with
+    /// that id starts anew.
+    #[tokio::test(start_paused = true)]
+    async fn a_removed_providers_pause_goes_with_it() {
+        let mut w = a_and_b(1);
+        let (s, _) = scheduler_paced(&w, steady());
+        s.note_paused(&id(1), in_secs(60));
+        s.note_paused(&id(2), in_secs(60));
+        w.rev = pill_proto::Revision(2);
+        let gone = w.sandbox_providers.remove(0);
+        s.configure(Some(&w));
+        assert_eq!(s.state().paused.keys().cloned().collect::<Vec<_>>(), [id(2)]);
+        w.rev = pill_proto::Revision(3);
+        w.sandbox_providers.insert(0, gone);
+        s.configure(Some(&w));
+        assert!(!s.ask(ask("a", &[1, 2])).try_take().expect("A has room").lately_paused);
     }
 }
