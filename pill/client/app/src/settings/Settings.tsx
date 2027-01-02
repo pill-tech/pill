@@ -1795,7 +1795,13 @@ export function SettingsPlace(): JSX.Element {
     stop();
     keep();
   });
-  onCleanup(stop);
+  // Settings left altogether: no page of it is where Back starts from, and what was pressed on each is let go. Said here, not
+  // found in the document (`SettingsAt`): a phone slides the page out as a picture of it, and from the list no page goes.
+  onCleanup(() => {
+    stop();
+    shownPath = null;
+    openers.clear();
+  });
   return (
     <div ref={(el) => (pane = el)} class={{ main: true, "us-main": true, mm: phone() }} onScroll={keep}>
       <Show when={path()[0] === "projects"} fallback={<SettingsAt path={path()} go={goTo} areas={settingsAreaSlots()} settings={list() ?? []} routed />}>

@@ -658,6 +658,54 @@ test("a row pressed before Settings was left is not gone back to once Settings i
   }
 });
 
+test("on a phone with its slides on, Back out of Settings lets go of the row pressed there too", opts, async () => {
+  // The page slides out as a picture of itself that is still in the document as Settings goes: never taken for a page on show.
+  const SETTLED = `!document.querySelector('.u-tx-scrim, .u-tx-ghost, .u-tx-dock, .u-tx-plate, .u-tx-still, [data-tx-in], [data-tx-left]') && !document.getAnimations().some((a) => a.id === 'n9b' && a.playState === 'running')`;
+  const leave = async (how, hash) => {
+    await app.run(`(${how}, true)`);
+    await app.until(`location.hash === ${J(hash)}`, 10_000);
+    await wait(600);
+    await app.until(SETTLED, 10_000);
+  };
+  const exits = {
+    "to the list, then Files": async () => {
+      await leave("history.back()", "#/settings");
+      await leave("location.hash = '#/files'", "#/files");
+    },
+    "to Files, the screen before": () => leave("history.back()", "#/files"),
+  };
+  const got = {};
+  try {
+    await frameAs("phone");
+    await app.run(`(window.__slid = { n: 0, seen: new MutationObserver((rs) => { for (const r of rs) for (const n of r.addedNodes) if (n.nodeType === 1 && n.matches('.u-tx-ghost') && n.querySelector('.us-page:not(.us-root)')) __slid.n++; }) }, __slid.seen.observe(document.documentElement, { childList: true, subtree: true }), true)`);
+    for (const [exit, out] of Object.entries(exits)) {
+      await app.run(`(location.hash = ${J(exit.startsWith("to the list") ? "#/settings" : "#/files")}, true)`);
+      await wait(600);
+      await open("general", "General");
+      await scrollBy();
+      const was = await pressAsIs(LICENSES, true, exit);
+      await goBack("General");
+      await stands(LICENSES, was, `${exit}: while Settings is up, Back is on the row`);
+      await app.run(`(__slid.n = 0, globalThis.__PILL_MOTION__ = true)`);
+      await out();
+      await app.run(`(globalThis.__PILL_MOTION__ = false, true)`);
+      const slid = await app.run(`__slid.n`);
+      await app.until(`!document.querySelector('.us-page')`, 10_000);
+      await wait(500);
+      await open("general/snooze", "Snooze intervals");
+      await open("general", "General");
+      await wait(1_300);
+      const [top, onRow] = await app.run(`[${TOP}, document.activeElement === ${LICENSES}]`);
+      got[exit] = { slid, top, onRow };
+    }
+    for (const [exit, { slid }] of Object.entries(got)) assert.ok(slid > 0, `${exit}: the page was seen sliding out: ${J(got)}`);
+    for (const [exit, { top, onRow }] of Object.entries(got)) assert.deepEqual([top, onRow], [0, false], `${exit}: General is at its top, the row pressed before without the keyboard: ${J(got)}`);
+  } finally {
+    await app.run(`(window.__slid?.seen.disconnect(), globalThis.__PILL_MOTION__ = false, true)`);
+    await frameAs("desktop");
+  }
+});
+
 test("a page being put back where it was left gives way to the wheel, and to a row the search brings into view", opts, async () => {
   const last = `${PROJECTS}.at(-1)`;
   await open("notifications", "Notifications");
