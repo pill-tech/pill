@@ -1788,7 +1788,8 @@ export function SettingsPlace(): JSX.Element {
     if (back) putBack(top);
     else pane?.scrollTo(0, top);
   });
-  // A find pressed with no hand heard (a screen reader's press is a click alone) while the page it is on is held.
+  // A find pressed with no hand heard (a screen reader's press is a click alone) while the page it is on is held: let go
+  // before it is scrolled to, or the hold would undo that scroll when a row is drawn in the same frame.
   createEffect(revealing, (words) => {
     if (!words || !letGo) return;
     stop();

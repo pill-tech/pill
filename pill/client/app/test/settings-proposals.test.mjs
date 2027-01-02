@@ -682,8 +682,9 @@ test("a page being put back where it was left gives way to the wheel, and to a r
   const zoneNow = () => app.run(`(() => { const r = ${rowOf("Time zone")}.getBoundingClientRect(); return { top: ${TOP}, seen: r.top >= 0 && r.bottom <= innerHeight }; })()`);
   const zone = await zoneNow();
   assert.ok(zone.seen && zone.top < far, `Time zone is in view: ${J(zone)}, General was left at ${far}`);
-  // Gone back up to and still held there, its foot still growing (a frame at a time, as rows come in), a find pressed with
-  // no hand heard, as a screen reader presses: a click alone. The hold lets go of it, or would put General back over it.
+  // Gone back up to and still held there, a find pressed with no hand heard, as a screen reader presses: a click alone. A
+  // row is drawn in the very frame the find is scrolled to (the pane grows before the hold hears that scroll), which the
+  // hold would take for the row's doing and put General back over the find: it has let go by then.
   await open("skills", "Skills");
   await open("general", "General");
   await scrollBy();
@@ -694,10 +695,10 @@ test("a page being put back where it was left gives way to the wheel, and to a r
   await app.run(`(history.back(), true)`);
   await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'General' && ${TOP} === ${held}`, 10_000);
   const pressed = await app.run(`(() => {
-    const pane = document.querySelector('.us-main'), foot = pane.appendChild(document.createElement('div')), end = performance.now() + 1500;
-    let h = 0;
-    const grow = () => { foot.style.height = ++h + 'px'; if (performance.now() < end) requestAnimationFrame(grow); else foot.remove(); };
-    grow();
+    const pane = document.querySelector('.us-main'), foot = pane.appendChild(document.createElement('div'));
+    foot.style.flex = 'none';
+    window.rowsIn = { n: 0, grow: (e) => { if (e.target === pane) foot.style.height = ++rowsIn.n * 10 + 'px'; }, end: () => { removeEventListener('scroll', rowsIn.grow, true); foot.remove(); } };
+    addEventListener('scroll', rowsIn.grow, true);
     const holding = pane.style.getPropertyValue('overflow-anchor') === 'none';
     ${FIND}.click();
     return holding;
@@ -709,6 +710,7 @@ test("a page being put back where it was left gives way to the wheel, and to a r
     const at = await zoneNow();
     assert.ok(at.seen && at.top < held, `Time zone is in view: ${J(at)}, General was left at ${held}`);
   }
+  assert.ok((await app.run(`(rowsIn.end(), rowsIn.n)`)) > 0, "a row was drawn as the find was scrolled to");
   await search("");
 });
 
