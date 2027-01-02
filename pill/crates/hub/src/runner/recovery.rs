@@ -1069,19 +1069,17 @@ pub(crate) fn sandbox_words(why: &str) -> String {
 /// One of several providers' reasons (lowercase) without the name of its
 /// provider, which comes before it and a `": "`. The `first` always has one.
 /// A later one may be the rest of a reason with a `"; "` in it, so what
-/// begins it is no name where it is a plugin's code as a plugin writes it (a
-/// provider may be named `Busy`; `why`, as it was said, tells `busy`), holds
-/// several words of a failure (`connection timed out`), or opens a `(` it
-/// does not close.
+/// begins it is no name where it is a plugin's code, holds several words of a
+/// failure (`connection timed out`), or opens a `(` it does not close. The
+/// first two only as they are said of a failure, in lowercase: a provider may
+/// be named `Busy` or `Rate limit` (`why`, as it was said, tells them apart).
 fn without_provider_before<'a>(said: &'a str, first: bool, why: &str) -> &'a str {
     let Some((name, rest)) = said.split_once(": ") else { return said };
-    let code = || {
-        [crate::sandboxes::NO_FAILOVER_CODES, crate::sandboxes::VM_CAPACITY_CODES, crate::sandboxes::BUSY_CODES, crate::sandboxes::UNRESPONSIVE_CODES, crate::sandboxes::PERMANENT_CODES].concat().contains(&name)
-            && why.contains(&format!("; {name}: "))
-    };
-    let words = || SANDBOX_START_PERMANENT.iter().chain(SANDBOX_START_TRANSIENT).any(|word| word.contains(' ') && name.contains(word));
+    let codes = [crate::sandboxes::NO_FAILOVER_CODES, crate::sandboxes::VM_CAPACITY_CODES, crate::sandboxes::BUSY_CODES, crate::sandboxes::UNRESPONSIVE_CODES, crate::sandboxes::PERMANENT_CODES];
+    let of_a_failure = |said: &str| codes.iter().any(|codes| codes.contains(&said)) || SANDBOX_START_PERMANENT.iter().chain(SANDBOX_START_TRANSIENT).any(|word| word.contains(' ') && said.contains(word));
+    let as_said = || why.match_indices("; ").filter_map(|(at, mark)| why[at + mark.len()..].split_once(": ")).map(|(as_said, _)| as_said.trim_start()).filter(|as_said| as_said.to_lowercase() == name);
     let cut = || name.matches('(').count() > name.matches(')').count();
-    if !first && (code() || words() || cut()) { said } else { rest }
+    if !first && (as_said().any(of_a_failure) || cut()) { said } else { rest }
 }
 
 /// Where the `)` closing a `(` just before `rest` is, if it is closed.
@@ -4479,6 +4477,8 @@ mod tests {
         says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; busy: try later"));
         says_neither(&format!("{NO_PROVIDER_COULD}Home: create: no; Busy: create: no"));
         says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; connection timed out: retry"));
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; POST /v1 connection timed out: retry"));
+        says_neither(&format!("{NO_PROVIDER_COULD}Home: create: no; Payment Required: create: no; Service Unavailable 2: create: no"));
     }
 
     /// A forge profile's name, a Git account's and a forge's host are no
