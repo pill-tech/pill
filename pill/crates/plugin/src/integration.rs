@@ -11070,6 +11070,9 @@ fn check_place_capabilities(capabilities: &PlaceCapabilities, wrong: &mut Vec<St
         wrong.push(format!("capabilities.create {item:?} is not one of {}", SANDBOX_CREATE.join(", ")));
     }
     unique("capabilities.create", &capabilities.create, wrong);
+    if !capabilities.endpoint && capabilities.create.iter().any(|item| item == "endpoint_port") {
+        wrong.push("capabilities.create endpoint_port needs capabilities.endpoint".into());
+    }
     if let Some(closed) = &capabilities.closed_inbound {
         if !closed_inbound().is_match(closed) {
             wrong.push(format!("capabilities.closed_inbound {closed:?} is not a short name"));

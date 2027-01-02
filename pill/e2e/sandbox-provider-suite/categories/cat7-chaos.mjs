@@ -10,10 +10,11 @@
 //     test hub stops; the hub started again on the same data reattaches to it
 //     (it keeps running in the sandbox it had, #41574), its looks go on from
 //     where its output was read to (a tick it prints after the restart comes
-//     back; nothing shown twice, nothing lost), and it destroys that sandbox
-//     once the job is stopped; and (mock alone) a sandbox a job that already
-//     ended left behind (its destroy fault-injected to fail until the hub is
-//     down) is reaped by the restarted hub (live: skipped, live_not_forceable);
+//     back; nothing shown twice, nothing lost), and once the job is stopped
+//     it says it reattached, past all the job printed, and destroys that
+//     sandbox; and (mock alone) a sandbox a job that already ended left behind
+//     (its destroy fault-injected to fail until the hub is down) is reaped by
+//     the restarted hub (live: skipped, live_not_forceable);
 //   sandbox:auto failover: a fault-injected failing provider #1 (the bundled
 //     mock, failing create with capacity_exhausted) ahead of the target #2:
 //     a heavy job lands on #2. Plugin-direct, the spec's order rule is shown
@@ -260,19 +261,22 @@ export async function run(ctx, cat) {
         const t0 = Date.now();
         ctx.hub = await ctx.hub.restart({ whileDown: restore });
         restore();
+        // The last tick the restarted hub shows at first: the hub before it may have taken in more than `tickBefore`
+        // while it stopped, and that output is read back from its disk. Only a tick past this one is the restarted
+        // hub's own look at the sandbox.
+        const tickRestarted = Math.max(tickBefore, ticks(await ctx.hub.jobOutput(j.id)).at(-1)?.n ?? 0);
         // After the restart, two things are watched at once, within 240 s of it: the reattach to the job still
-        // running (#41574; this row) and, with an orphan left, the hub destroying it (its own row). Neither waits on
-        // the other: a slow reap, or a provider list that fails while looking for the orphan, never holds back or
-        // fails the reattach; each one's time is from the restart to the moment it was first seen.
+        // running (#41574; this row), seen as its ticks go on, and, with an orphan left, the hub destroying it (its own
+        // row). Neither waits on the other: a slow reap, or a provider list that fails while looking for the orphan,
+        // never holds back or fails the reattach; each one's time is from the restart to the moment it was first seen.
         if (orphanError) reap = { error: `the orphan was never left behind: ${orphanError}` };
-        const said = `reattached to ${sb.id}`;
         let reattachMs = null;
         let reapMs = null;
         let reapPending = Boolean(orphan);
         let reapLookedAt = 0;
         try {
           while ((reattachMs === null || reapPending) && Date.now() - t0 < 240_000) {
-            if (reattachMs === null && (await ctx.hub.jobOutput(j.id)).includes(said)) reattachMs = Date.now() - t0;
+            if (reattachMs === null && ticks(await ctx.hub.jobOutput(j.id)).some((t) => t.n > tickRestarted)) reattachMs = Date.now() - t0;
             if (reapPending && Date.now() - reapLookedAt >= 2000) {
               reapLookedAt = Date.now();
               try {
@@ -302,34 +306,36 @@ export async function run(ctx, cat) {
         }
         const reattached = reattachMs !== null;
         const row = await ctx.hub.job(j.id);
-        if (!reattached) throw new Error(`the restarted hub never reattached to job ${j.id} in ${sb.id} (job ${row?.state})`);
+        if (!reattached) throw new Error(`the restarted hub never reattached to job ${j.id} in ${sb.id}: no tick past ${tickRestarted} came back (job ${row?.state}; last tick before the stop: ${tickBefore})`);
         if (row?.state !== "running") throw new Error(`the reattached job is ${row?.state} (${row?.reason ?? ""}), not running`);
         if (!(await at(sb.id))) throw new Error(`the restarted hub destroyed sandbox ${sb.id}, which its reattached job still runs in`);
-        // From the restart to the reattach line first seen, however long the orphan's reap took.
+        // From the restart to the first tick of the restarted hub's own, however long the orphan's reap took.
         cat.metric("reattachMs", reattachMs);
-        // Its looks go on: a tick shown after the reattach line, past the last one shown before the stop.
-        let after = [];
-        const tEnd = Date.now() + 60_000;
-        for (;;) {
-          text = await ctx.hub.jobOutput(j.id);
-          const from = text.indexOf(said);
-          after = ticks(text).filter((t) => t.at > from && t.n > tickBefore);
-          if (after.length || Date.now() > tEnd) break;
-          await sleep(1000);
-        }
-        if (!after.length) throw new Error(`no output of job ${j.id} came back after the reattach (last tick before the stop: ${tickBefore})`);
-        const all = ticks(text).map((t) => t.n);
-        const broken = all.findIndex((n, i) => n !== i + 1);
-        if (broken !== -1) throw new Error(`the job's ticks do not run 1..N once each across the restart: tick ${all[broken]} where ${broken + 1} was due (around: ${all.slice(Math.max(0, broken - 3), broken + 4).join(", ")})`);
-        const startedTimes = text.split("\n").filter((l) => l.trim() === STARTED).length;
-        if (startedTimes !== 1) throw new Error(`${STARTED} shown ${startedTimes} times: output from before the restart was shown again`);
-        cat.metric("ticksAcrossRestart", all.length);
+        // Nothing shown twice, nothing lost: read while the job runs, and again once it was stopped.
+        const onceEach = (out) => {
+          const all = ticks(out).map((t) => t.n);
+          const broken = all.findIndex((n, i) => n !== i + 1);
+          if (broken !== -1) throw new Error(`the job's ticks do not run 1..N once each across the restart: tick ${all[broken]} where ${broken + 1} was due (around: ${all.slice(Math.max(0, broken - 3), broken + 4).join(", ")})`);
+          const startedTimes = out.split("\n").filter((l) => l.trim() === STARTED).length;
+          if (startedTimes !== 1) throw new Error(`${STARTED} shown ${startedTimes} times: output from before the restart was shown again`);
+          return all.length;
+        };
+        cat.metric("ticksAcrossRestart", onceEach(await ctx.hub.jobOutput(j.id)));
         // Stopped on the restarted hub, the reattached job's sandbox (made for it alone) goes with it.
         const t1 = Date.now();
         const stop = await ctx.hub.cmd("job.stop", { job: j.id });
         if (!stop.ok) throw new Error(`job.stop: ${JSON.stringify(stop).slice(0, 300)}`);
         stopped = true;
         const ended = await ctx.hub.jobEnd(j.id, 120_000);
+        // The hub says it reattached only once it no longer looks at the job (said sooner, the line would move the
+        // offsets of what the job printed): in its output now, past every tick.
+        text = await ctx.hub.jobOutput(j.id);
+        const shown = onceEach(text);
+        const said = `hub restarted; reattached to ${sb.id}`;
+        const saidAt = text.indexOf(said);
+        if (saidAt === -1) throw new Error(`the stopped job (${ended.state}) never said "${said}"`);
+        const late = ticks(text).find((t) => t.at > saidAt);
+        if (late) throw new Error(`tick ${late.n} is shown after "${said}", which is said past all the job printed`);
         let gone = false;
         while (!gone && Date.now() - t1 < 240_000) {
           gone = !(await at(sb.id));
@@ -338,7 +344,7 @@ export async function run(ctx, cat) {
         ctx.reaped.add(sb.id);
         if (!gone) throw new Error(`the reattached job was stopped (${ended.state}) but its sandbox ${sb.id} was left at the provider`);
         cat.metric("stopReapMs", Date.now() - t1);
-        return `hub stopped mid-job (tick ${tickBefore} shown); started again on the same data, it reattached to job ${j.id} in ${sb.id}, still running; its looks went on: ticks 1..${all.length} once each, ${after.length} shown after the reattach; stopped, its sandbox was destroyed in ${Date.now() - t1} ms (job ${ended.state})`;
+        return `hub stopped mid-job (tick ${tickBefore} shown); started again on the same data, it reattached to job ${j.id} in ${sb.id}, still running; its looks went on: ticks 1..${shown} once each, ${shown - tickRestarted} of them first shown after the restart; stopped, it said it reattached, and its sandbox was destroyed in ${Date.now() - t1} ms (job ${ended.state})`;
       } finally {
         restore();
         if (j?.id && !stopped) await ctx.hub.cmd("job.stop", { job: j.id }).catch(() => {});

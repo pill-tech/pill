@@ -11542,6 +11542,19 @@ esac
             std::fs::read_to_string(path).unwrap_or_default().lines().map(str::to_owned).collect()
         }
 
+        /// A port where every dial is refused, as where no server runs: bound
+        /// and never listened on. Its socket is kept until the test's process
+        /// ends, past any dial still under way as the test does: let go, the
+        /// port may be given to a parallel test's server, and a dial meant to
+        /// fail is then welcomed there.
+        fn refusing_port() -> u16 {
+            let held = tokio::net::TcpSocket::new_v4().unwrap();
+            held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let port = held.local_addr().unwrap().port();
+            std::mem::forget(held);
+            port
+        }
+
         /// The stand-in sandbox server, where the plugin's `endpoint`
         /// points: each connection says hello as a node does, is welcomed,
         /// and is kept, answering what asks to be, until the hub closes it.
@@ -13137,7 +13150,7 @@ esac
             let (thread, link) = made_with_shells(&mut w, "open").await;
             assert_eq!(w.reaped().await, 0, "a shell is open");
             let execs = lines(&w.here.join("execs")).len();
-            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let closed = refusing_port();
             std::fs::write(w.here.join("port"), closed.to_string()).unwrap();
             w.hub.nodes.outbox().drop_node(&link, "dropped");
             // Taken in, not only disconnected: its time counts from then, by
@@ -14758,7 +14771,7 @@ esac
             assert!(matches!(&prepared.found[..], [ToRecover::Away(b)] if b.thread == thread));
 
             // Woken at its provider, its server never answering.
-            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let closed = refusing_port();
             std::fs::write(w.here.join("port"), closed.to_string()).unwrap();
             assert!(links.ensure_connected_for_thread(&thread, Some(&link)).await.is_err());
             assert_eq!(state(), BindingState::Running, "woken, never connected");

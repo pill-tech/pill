@@ -1156,6 +1156,21 @@ fn the_new_kinds_are_closed() {
         m["capabilities"]["closed_inbound"] = json!("private-only");
         m["capabilities"]["create"] = json!(["inbound"]);
     });
+    cases.refused("an endpoint port with no endpoint", place(), |m| m["capabilities"]["create"] = json!(["endpoint_port"]), "/capabilities", "required");
+    cases.refused(
+        "an endpoint port where endpoint is false",
+        place(),
+        |m| {
+            m["capabilities"]["create"] = json!(["endpoint_port"]);
+            m["capabilities"]["endpoint"] = json!(false);
+        },
+        "/capabilities/endpoint",
+        "const",
+    );
+    cases.valid("an endpoint port", place(), |m| {
+        m["capabilities"]["create"] = json!(["endpoint_port"]);
+        m["capabilities"]["endpoint"] = json!(true);
+    });
     // The capabilities since v1.2; a misspelt one is still refused.
     for key in ["bind_all_interfaces", "endpoint_revoke", "renew", "screen", "screen_stream", "screen_vnc", "daemon", "upload_tar"] {
         cases.valid(&format!("a place that says {key}"), place(), |m| m["capabilities"][key] = json!(true));
@@ -1205,7 +1220,10 @@ fn a_places_create_options_are_the_hubs_own() {
     assert_eq!(documented.len(), SANDBOX_CREATE.len(), "place.md names a create option twice: {documented:?}");
 
     let cases = Cases { validator: Validator::new(&schema) };
-    cases.valid("a place whose create takes every option", place(), |m| m["capabilities"]["create"] = json!(SANDBOX_CREATE));
+    cases.valid("a place whose create takes every option", place(), |m| {
+        m["capabilities"]["create"] = json!(SANDBOX_CREATE);
+        m["capabilities"]["endpoint"] = json!(true);
+    });
     cases.refused("a create option the hub does not know", place(), |m| m["capabilities"]["create"] = json!(["project", "disk_gb"]), "/capabilities/create/1", "enum");
 }
 

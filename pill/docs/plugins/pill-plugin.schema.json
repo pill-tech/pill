@@ -9936,6 +9936,33 @@
               }
             ]
           }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "create": {
+                "type": "array",
+                "contains": {
+                  "const": "endpoint_port"
+                }
+              }
+            },
+            "required": [
+              "create"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "endpoint": {
+                "const": true
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          }
         }
       ]
     },

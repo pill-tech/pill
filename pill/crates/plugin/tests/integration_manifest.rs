@@ -2096,6 +2096,8 @@ fn places_and_sandboxes_are_checked() {
         (&["capabilities", "fields", "gpus"], json!(true), "not a sandbox provider field"),
         (&["capabilities", "create"], json!(["project", "disk_gb"]), "not one of"),
         (&["capabilities", "create"], json!(["project"]), "needs inbound"),
+        (&["capabilities"], json!({ "fields": { "live_sandboxes": true }, "create": ["project", "endpoint_port"] }), "endpoint_port needs capabilities.endpoint"),
+        (&["capabilities"], json!({ "fields": { "live_sandboxes": true }, "create": ["endpoint_port"], "endpoint": false }), "endpoint_port needs capabilities.endpoint"),
         (&["secrets"], json!(["lower_case"]), "not an environment variable name"),
         (&["spec"], json!(2), "spec 2"),
         (&["built_in"], json!(true), "only a package Pill ships"),

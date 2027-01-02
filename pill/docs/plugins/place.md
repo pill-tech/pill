@@ -134,7 +134,8 @@ The shared form, with what it declares before it runs:
   `resources`, `stop_action`, `warm_bases`). `create` lists the options
   `create` takes (`project`, `ttl`, `from`, `inbound`, `isolated`, `size`,
   `vcpu`, `ram_gb`, `gpu`, `os`, `job`, `ephemeral`, `endpoint_port`).
-  `endpoint` and `resume` are the v1.1 thread-sandbox commands.
+  `endpoint` and `resume` are the v1.1 thread-sandbox commands;
+  `endpoint_port` in `create` needs `endpoint`.
   `closed_inbound` is its most closed inbound mode; naming one means
   `create` takes `inbound`. `bind_all_interfaces` (v1.2) says its edge
   reaches only a server that listens on every interface, and
