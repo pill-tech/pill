@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 struct World {
     scratch: Scratch,
+    clock: std::sync::Arc<ManualClock>,
     hub: Hub,
     member: Client,
     node: StandIn,
@@ -42,7 +43,7 @@ async fn start_with(name: &str, tune: impl FnOnce(&mut Config)) -> World {
     config.tool_surface = ToolSurfaces::default();
     tune(&mut config);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
-    let hub = Hub::start(config, clock).await.unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     member.harness("a-harness");
     let node_id = NodeId::parse("nod_01JD0000000000000000000061").unwrap();
@@ -50,7 +51,7 @@ async fn start_with(name: &str, tune: impl FnOnce(&mut Config)) -> World {
     member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(key) }));
     let (project, _) = member.project_with("Work", json!({ "harness": "a-harness" }));
     let node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), node_id.as_str(), key, &["a-harness"]).await;
-    World { scratch, hub, member, node, project }
+    World { scratch, clock, hub, member, node, project }
 }
 
 /// A thread in the project's workhorse role, its turn under way.
@@ -1555,23 +1556,46 @@ async fn a_steer_or_an_attached_message_that_keeps_a_file_is_let_finish_with_it(
 
 const LINE: &str = "Line";
 
+/// A hub that runs [`a_line`], the assistant's turns in the node's harness.
+async fn start_for_a_line(name: &str) -> World {
+    start_with(name, |config| {
+        config.hooks = Some("127.0.0.1:0".into());
+        config.hooks_url = Some("https://hub.example".into());
+        config.harness = Some("a-harness".into());
+    })
+    .await
+}
+
 /// The member's assistant line on the hub, running: the webhook fixture
-/// (`crates/plugin/tests/fixtures/webhook-channel`), copied, each send it is
-/// asked for written down in `sent.jsonl` in its data folder. It needs
-/// `node`, as the plugin crate's tests do.
+/// (`crates/plugin/tests/fixtures/webhook-channel`), copied, its manifest
+/// declaring reactions, edits, deletes and location requests 1:1 too, each
+/// thing it is asked to do written down in `sent.jsonl` in its data folder
+/// (what is no send as a part of its own kind: [`asked_of_the_line`]). It
+/// needs `node`, as the plugin crate's tests do.
 fn a_line(w: &mut World) {
-    use std::io::{Read, Write};
     let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/tests/fixtures/webhook-channel");
     let dir = w.scratch.dir.join("example-channel");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(from.join("icon.svg"), dir.join("icon.svg")).unwrap();
-    let main = std::fs::read_to_string(from.join("main.mjs")).unwrap();
+    let mut main = std::fs::read_to_string(from.join("main.mjs")).unwrap();
+    let handlers = concat!(
+        "const wrote = (to, parts) => appendFileSync(`${config.data_dir}/sent.jsonl`, JSON.stringify({ to, parts }) + \"\\n\");\n",
+        "const handlers = {\n",
+        "  async edit({ to, id, text }) { wrote(to, [{ kind: \"edit\", id, text }]); return {}; },\n",
+        "  async delete({ to, id }) { wrote(to, [{ kind: \"delete\", id }]); return {}; },\n",
+        "  async request_location({ to }) { wrote(to, [{ kind: \"location_request\" }]); return { requested: true, id: \"loc-1\" }; },\n",
+    );
     let target = "    const target = conversation?.kind === \"group\" ? conversation.key : to.address;";
-    let import = "import { createWriteStream,";
-    assert!(main.contains(target) && main.contains(import), "the fixture's send was found");
-    let main = main
-        .replacen(import, "import { appendFileSync, createWriteStream,", 1)
-        .replacen(target, &format!("    appendFileSync(`${{config.data_dir}}/sent.jsonl`, JSON.stringify({{ to, parts }}) + \"\\n\");\n{target}"), 1);
+    let unknown = "      } else {\n        throw new Failure(-32601, `this channel does not send ${part.kind}`);";
+    for (found, patched) in [
+        ("import { createWriteStream,", "import { appendFileSync, createWriteStream,".to_owned()),
+        ("const handlers = {\n", handlers.to_owned()),
+        (target, format!("    wrote(to, parts);\n{target}")),
+        (unknown, format!("      }} else if (part.kind === \"reaction\") {{\n        // Written down above.\n{unknown}")),
+    ] {
+        assert!(main.contains(found), "the fixture has: {found}");
+        main = main.replacen(found, &patched, 1);
+    }
     std::fs::write(dir.join("main.mjs"), main).unwrap();
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(from.join("pill-plugin.json")).unwrap()).unwrap();
     for field in manifest["auth"].as_array_mut().unwrap() {
@@ -1579,11 +1603,14 @@ fn a_line(w: &mut World) {
             field["verify"] = json!({ "header": "x-secret", "scheme": "equals" });
         }
     }
+    let does = &mut manifest["capabilities"];
+    does["send"].as_array_mut().unwrap().push(json!("reaction"));
+    does["features"]["direct"].as_array_mut().unwrap().extend(["reaction", "edit", "delete", "location_request"].map(|feature| json!(feature)));
     std::fs::write(dir.join("pill-plugin.json"), manifest.to_string()).unwrap();
     let package = pill_plugin::manifest::Package::open(&dir).unwrap();
     let install = pill_hub::channels::install_of(&package, pill_proto::PluginSource::File { path: dir.display().to_string() }).unwrap();
     w.member.get("secret", json!({ "name": "example/token", "value": "a-token" }));
-    w.member.get("secret", json!({ "name": "example/webhook", "value": "a-webhook-secret" }));
+    w.member.get("secret", json!({ "name": "example/webhook", "value": WEBHOOK_SECRET }));
     w.member.done("plugin.install", serde_json::to_value(&install).unwrap());
     w.member.done(
         "channel.add",
@@ -1595,29 +1622,69 @@ fn a_line(w: &mut World) {
             "secrets": [{ "name": "token", "secret_ref": "example/token" }, { "name": "webhook", "secret_ref": "example/webhook" }]
         }),
     );
-    let hooks = wait("the webhook listener", SOON, || std::fs::read_to_string(w.hub.config.data.join(pill_hub::HOOKS_ADDRESS_FILE)).ok());
-    wait("the line, running", SOON, || {
-        let mut stream = std::net::TcpStream::connect(&hooks).ok()?;
-        let request = format!("POST /hooks/{LINE} HTTP/1.1\r\nHost: {hooks}\r\nx-secret: not-it\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
-        stream.write_all(request.as_bytes()).ok()?;
-        let mut answer = String::new();
-        let _ = stream.read_to_string(&mut answer);
-        answer.contains(" 401 ").then_some(())
-    });
+    wait("the line, running", SOON, || posted(w, "not-it", &json!({})).filter(|code| *code == 401).map(|_| ()));
 }
 
-/// The words that went out on [`a_line`], in order, and to whom.
-fn went_out(w: &World) -> Vec<(String, String)> {
+const WEBHOOK_SECRET: &str = "a-webhook-secret";
+
+/// What the hub's webhook address answers `body`, posted to [`a_line`] with
+/// `secret`: none while nothing listens there.
+fn posted(w: &World, secret: &str, body: &Value) -> Option<u16> {
+    use std::io::{Read, Write};
+    let hooks = std::fs::read_to_string(w.hub.config.data.join(pill_hub::HOOKS_ADDRESS_FILE)).ok()?;
+    let mut stream = std::net::TcpStream::connect(&hooks).ok()?;
+    let body = body.to_string();
+    let request = format!("POST /hooks/{LINE} HTTP/1.1\r\nHost: {hooks}\r\nx-secret: {secret}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    answer.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// What [`a_line`] was asked to do, in order: each part but a typing
+/// signal, and to whom.
+fn asked_of_the_line(w: &World) -> Vec<(String, Value)> {
     let folders = std::fs::read_dir(w.hub.config.data.join("channels")).into_iter().flatten().flatten();
     let mut out = Vec::new();
     for lines in folders.filter_map(|folder| std::fs::read_to_string(folder.path().join("sent.jsonl")).ok()) {
         for sent in lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()) {
-            for part in sent["parts"].as_array().unwrap().iter().filter(|part| part["kind"] == "text") {
-                out.push((sent["to"]["address"].as_str().unwrap().to_owned(), part["text"].as_str().unwrap().to_owned()));
+            for part in sent["parts"].as_array().unwrap().iter().filter(|part| part["kind"] != "typing") {
+                out.push((sent["to"]["address"].as_str().unwrap().to_owned(), part.clone()));
             }
         }
     }
     out
+}
+
+/// The words that went out on [`a_line`], in order, and to whom.
+fn went_out(w: &World) -> Vec<(String, String)> {
+    asked_of_the_line(w).into_iter().filter(|(_, part)| part["kind"] == "text").map(|(to, part)| (to, part["text"].as_str().unwrap().to_owned())).collect()
+}
+
+/// The owner's assistant thread, its turn on their message (`m1`) on
+/// [`a_line`] under way, and a stranger's message there held as a request.
+async fn the_assistant_and_a_waiting_sender(w: &mut World) -> (ThreadId, String) {
+    // Held without a word, so nothing goes out but what the test sends.
+    w.member.done("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent" } }));
+    for (from, text, id) in [("@owner", "On for 6?", "m1"), ("@stranger", "Are you open?", "s1")] {
+        let message = json!({ "type": "message", "from": from, "text": text, "id": id, "at": 1_900_000_000_000_i64 });
+        assert_eq!(posted(w, WEBHOOK_SECRET, &message), Some(200), "{from}");
+    }
+    // The line holds what comes in a moment, by the hub's clock.
+    let request = wait("the stranger, held", SOON, || {
+        w.clock.advance(1_000);
+        let rows = w.member.get("rows", json!({ "kind": "assistant_request" }));
+        rows.as_array().into_iter().flatten().find(|row| row["row"]["from"]["address"] == "@stranger").and_then(|row| row["row"]["id"].as_str()).map(str::to_owned)
+    });
+    let (thread, turn) = w
+        .node
+        .until("the owner's message as a turn", |frame| match frame {
+            HubFrame::StartTurn(turn) => Some((turn.thread.clone(), turn.id.clone())),
+            _ => None,
+        })
+        .await;
+    w.node.applied(&turn).await;
+    (thread, request)
 }
 
 /// A message on a channel given up in the writer's queue never goes out,
@@ -1626,11 +1693,7 @@ fn went_out(w: &World) -> Vec<(String, String)> {
 /// after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_channel_message_given_up_in_the_writers_queue_never_goes_out() {
-    let mut w = start_with("busy-cancel-channel", |config| {
-        config.hooks = Some("127.0.0.1:0".into());
-        config.hooks_url = Some("https://hub.example".into());
-    })
-    .await;
+    let mut w = start_for_a_line("busy-cancel-channel").await;
     a_line(&mut w);
     let thread = at_home(&mut w, "Messages", "/work/brand").await;
     let before = kept_ids(&w);
@@ -1655,6 +1718,75 @@ async fn a_channel_message_given_up_in_the_writers_queue_never_goes_out() {
     let again = call_ok(&mut w, "c3", &thread, "channel_send", words).await;
     assert_eq!(again, sent);
     assert_eq!(went_out(&w), [("@owner".to_owned(), "The banners are up".to_owned())], "it went out once");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// The events a change on a line leaves, and what became of each there.
+const LEFT_BY_A_CHANGE: &[&str] = &["channel.edited", "channel.unsent", "channel.reacted", "channel.location_requested", "assistant.replied_once", "channel.delivered", "channel.send_failed"];
+
+/// How many events of each kind a change on a line leaves the record has.
+fn left_by_a_change(w: &mut World) -> Vec<(&'static str, usize)> {
+    let events = w.member.events();
+    LEFT_BY_A_CHANGE.iter().map(|kind| (*kind, events.iter().filter(|event| event["kind"] == *kind).count())).collect()
+}
+
+/// A reaction, an edit, a message taken back, a request for a location and
+/// the assistant's one reply to a waiting sender, each given up in the
+/// writer's queue: none is begun there, none reaches the record, and the
+/// line is asked for none, as each goes out only once the record took it.
+/// Asked for again, each is done once, the same call told again too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_on_a_line_given_up_in_the_writers_queue_is_never_made() {
+    let mut w = start_for_a_line("busy-cancel-line").await;
+    a_line(&mut w);
+    let (thread, request) = the_assistant_and_a_waiting_sender(&mut w).await;
+    let sent = call_ok(&mut w, "s1", &thread, "channel_send", json!({ "to": "member", "messages": ["See you at six"] })).await;
+    let message = sent["output"]["message_ids"][0].as_str().unwrap_or_else(|| panic!("its id, given back: {sent}")).to_owned();
+    // Each with its answer's kind, and what the line is asked and of whom.
+    let changes = [
+        ("channel_react", json!({ "emoji": "like" }), "channel_reacted", "@owner", json!({ "kind": "reaction", "to": "m1", "emoji": "like" })),
+        ("channel_location_request", json!({ "to": "member" }), "channel_location_requested", "@owner", json!({ "kind": "location_request" })),
+        ("assistant_request_reply_once", json!({ "request": request, "text": "We open at nine" }), "channel_sent", "@stranger", json!({ "kind": "text", "text": "We open at nine" })),
+        ("channel_edit", json!({ "message_id": message, "text": "See you at seven" }), "channel_edited", "@owner", json!({ "kind": "edit", "id": message, "text": "See you at seven" })),
+        ("channel_unsend", json!({ "message_id": message }), "channel_unsent", "@owner", json!({ "kind": "delete", "id": message })),
+    ];
+    let replied = |w: &mut World| {
+        let rows = w.member.get("rows", json!({ "kind": "assistant_request" }));
+        let row = rows.as_array().unwrap().iter().find(|row| row["row"]["id"] == request.as_str()).expect("the request")["row"].clone();
+        assert_eq!(row["state"], "waiting", "{row}");
+        row["replied_once"].as_array().map_or(0, Vec::len)
+    };
+    let (asked_before, left_before, kept_before) = (asked_of_the_line(&w), left_by_a_change(&mut w), kept_ids(&w));
+    assert_eq!(asked_before.len(), 1, "the message alone: {asked_before:?}");
+
+    let held = hold_writer(&w).await;
+    let ids: Vec<String> = changes.iter().map(|(tool, ..)| format!("given-up-{tool}")).collect();
+    let calls: Vec<(&str, &str)> = ids.iter().zip(&changes).map(|(id, (tool, ..))| (id.as_str(), *tool)).collect();
+    for ((id, tool), (_, arguments, ..)) in calls.iter().zip(&changes) {
+        w.node.send(&frame(id, &thread, tool, arguments.clone())).await;
+        assert!(!begun_in_the_writers_queue(&w, &thread, id), "{tool}: waiting for the writer, it has not begun");
+    }
+    given_up(&mut w, &thread, &calls).await;
+    held.release().await;
+    never_done(&mut w, &thread, &calls).await;
+    assert_eq!(asked_of_the_line(&w), asked_before, "given up, and the line was asked for it");
+    assert_eq!(left_by_a_change(&mut w), left_before, "given up, and the record has it");
+    assert_eq!((replied(&mut w), kept_ids(&w)), (0, kept_before.clone()), "nothing left of any given up");
+
+    // Asked for again: the line is asked for each once, in turn.
+    let mut asked = asked_before;
+    for (tool, arguments, kind, to, part) in &changes {
+        let id = format!("again-{tool}");
+        let done = call_ok(&mut w, &id, &thread, tool, arguments.clone()).await;
+        assert_eq!(done["output"]["kind"], *kind, "{tool}: {done}");
+        assert_eq!(call_ok(&mut w, &id, &thread, tool, arguments.clone()).await, done, "{tool}: told again");
+        asked.push(((*to).to_owned(), part.clone()));
+        assert_eq!(asked_of_the_line(&w), asked, "{tool}: once");
+    }
+    let left: Vec<(&str, usize)> = left_before.iter().map(|(kind, before)| (*kind, before + match *kind { "channel.delivered" => changes.len(), "channel.send_failed" => 0, _ => 1 })).collect();
+    assert_eq!(left_by_a_change(&mut w), left, "each in the record once, and that it went out");
+    assert_eq!((replied(&mut w), kept_ids(&w)), (1, kept_before));
     w.node.close().await;
     w.hub.stop().await;
 }

@@ -3100,12 +3100,14 @@ impl Hub {
     /// gateway's process is left as it is: it serves the threads it knows
     /// until a hub is back, so an answer on its way is not cut. Every
     /// command the hub's tasks handed the record is committed before this
-    /// returns, and none is handed it after; what a task had already set
-    /// going off the record (a usage setting written on a blocking thread)
-    /// may still end after. So do the databases: the record, the transcripts
-    /// and the rest close just after this returns, as the last task and
-    /// thread that holds each lets go. Files copied raw before then may lack
-    /// what a write-ahead log still holds: wait for them to close first.
+    /// returns, but for one its node gave up before the writer took it,
+    /// which is skipped, never applied (`Record::barrier`), and none is
+    /// handed it after; what a task had already set going off the record (a
+    /// usage setting written on a blocking thread) may still end after. So
+    /// do the databases: the record, the transcripts and the rest close just
+    /// after this returns, as the last task and thread that holds each lets
+    /// go. Files copied raw before then may lack what a write-ahead log
+    /// still holds: wait for them to close first.
     pub async fn stop(mut self) {
         // No cloud sandbox is dialled from here on: a wake or recovery
         // waiting to dial one returns at once, failing no turn for it; a

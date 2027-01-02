@@ -626,6 +626,14 @@ pub(crate) const CANCELLABLE_QUEUED: &[&str] = &[
     // Its files are read, and it goes out, only once the record took it
     // (`send_beside`).
     "channel.send",
+    // Each told to its line only once the record took it (`change_beside`,
+    // `react_beside`, `locate_beside`).
+    "channel.edit",
+    "channel.unsend",
+    "channel.react",
+    "channel.location_request",
+    // Words alone, sent as a message on a channel is (`send_beside`).
+    "assistant.request.reply_once",
 ];
 
 /// `Places::before`, on the heap: a large future, awaited only for a
