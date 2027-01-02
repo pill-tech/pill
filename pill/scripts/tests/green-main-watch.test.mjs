@@ -1679,12 +1679,12 @@ test("R1(a) a killed step that passes on its retry: the steps skipped behind it 
  * real node see: with no `node` built there, it passes. `kill` as depVerifier's;
  * `flake`, asked the same, true turns a step red on that run.
  */
-function nodeVerifier(t, fx, { kill = () => false, flake = () => false } = {}) {
+function nodeVerifier(t, fx, { kill = () => false, flake = () => false, more = [] } = {}) {
   const git = makeGit(fx.runner);
   const logDir = mkdtempSync(join(fx.root, "nlogs-"));
   const worktree = makeWorktree(git, logDir);
   t.after(() => worktree.dispose());
-  const steps = [{ name: "build" }, { name: "node" }, { name: "unit", needs: ["build"] }, { name: "browser", needs: ["build"], uses: ["node"] }].map((s) => ({ cwd: ".", cmd: "", ...s }));
+  const steps = [{ name: "build" }, { name: "node" }, { name: "unit", needs: ["build"] }, { name: "browser", needs: ["build"], uses: ["node"] }, ...more].map((s) => ({ cwd: ".", cmd: "", ...s }));
   const calls = [];
   let call;
   const runStep = ({ name }, { cwd }) => {
@@ -1969,6 +1969,22 @@ test("M2 a pill-node killed once on each commit below head: run again on every o
   assert.deepEqual([s.culprit, s.bisect.candidates, s.bisect.skipped], [bad.sha, undefined, undefined], "each checked in full");
 });
 
+test("M2 a build killed twice for another step: a pill-node killed once is still run again for the browser step, and its culprit pinned", (t) => {
+  const { fx, tick } = setup(t);
+  tick(nodeVerifier(t, fx));
+  for (let i = 0; i < 3; i++) fx.merge(`feat/a${i}`, { [`a${i}.txt`]: "x\n" });
+  const bad = fx.merge("feat/bad-both", { "BROKEN_UNIT.txt": "x\n", "BROKEN_REALNODE.txt": "x\n" });
+  fx.merge("feat/b0", { "b0.txt": "x\n" });
+  const seen = new Set();
+  const nodeOnce = ({ step, tip, onlyStep }) => step === "node" && onlyStep === "browser" && !seen.has(tip) && !!seen.add(tip);
+  const v = nodeVerifier(t, fx, { kill: (c) => (c.step === "build" && c.onlyStep === "unit") || nodeOnce(c) });
+  const s = tick(v);
+  assert.deepEqual(outcomesOf(s), [["unit", "infra-error"], ["browser", "red"]]);
+  assert.deepEqual(v.calls.filter((c) => c.onlyStep === "unit").map((c) => c.ran), [["build"], ["build"]], "the build, killed twice on one commit");
+  const browser = s.results[1];
+  assert.deepEqual([browser.culprit, browser.bisect.candidates, browser.bisect.skipped], [bad.sha, undefined, undefined], "each checked in full");
+});
+
 test("M2 the browser step itself, or the build it needs, killed twice below head: infra-error still, nothing filed", (t) => {
   for (const what of ["browser", "build"]) {
     const { fx, board, tick } = setup(t);
@@ -2081,6 +2097,64 @@ test("M2 a culprit reverted for another step it broke: its browser incident may 
   const st = board.labels(board.state);
   assert.ok(!st["inc.unit"].includes("maybe-mended"));
   assert.ok(st["inc.browser"].endsWith("|maybe-mended"));
+});
+
+test("M2 a merge told its step may be mended already is told once more of one it broke for sure; never the other way round", (t) => {
+  const { fx, board, tick } = setup(t);
+  const more = [{ name: "visual", needs: ["build"], uses: ["node"] }, { name: "swipe", needs: ["build"] }, { name: "last", needs: ["build"] }];
+  tick(nodeVerifier(t, fx, { more }));
+  fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  const late = fx.merge("feat/bad-late", { "BROKEN_BROWSER.txt": "x\n", "BROKEN_VISUAL.txt": "x\n", "BROKEN_SWIPE.txt": "x\n", "BROKEN_LAST.txt": "x\n" });
+  fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  board.addRoot(late.seq, { status: "merged" });
+  const s = tick(nodeVerifier(t, fx, { more }));
+  assert.deepEqual(s.results.map((r) => [r.step, r.culprit]), ["browser", "visual", "swipe", "last"].map((step) => [step, late.sha]));
+  const { replies } = board.msgs.get(late.seq);
+  assert.equal(replies.length, 2, "nothing new to say of a second that may be mended, nor of a second sure one");
+  assert.match(replies[0], /turned main red\*\* \(`browser`.*this may be mended already/);
+  assert.match(replies[1], new RegExp(`turned main red\\*\\* \\(\`swipe\`.* #${s.results[2].incident}\\. Fix it, then enqueue again\\.$`));
+
+  const two = setup(t);
+  two.tick(nodeVerifier(t, two.fx));
+  two.fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  const both = two.fx.merge("feat/bad-both", { "BROKEN_UNIT.txt": "x\n", "BROKEN_BROWSER.txt": "x\n" });
+  two.fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  two.board.addRoot(both.seq, { status: "merged" });
+  assert.deepEqual(outcomesOf(two.tick(nodeVerifier(t, two.fx))), [["unit", "red"], ["browser", "red"]]);
+  const told = two.board.msgs.get(both.seq).replies;
+  assert.equal(told.length, 1, "the sure one came first");
+  assert.match(told[0], /\(`unit`.*Fix it, then enqueue again\.$/);
+});
+
+test("FileState keeps that an incident may be mended already: read back, through later writes, and in the next tick's reply", (t) => {
+  const fx = fixture(t);
+  const board = new MockBoard();
+  const git = makeGit(fx.runner);
+  const unit = new FileState(join(fx.root, "unit.json"), "thr_W");
+  assert.ok(unit.acquire("run_1").ok);
+  const incidents = {
+    browser: { seq: 4, kind: "regression", culprit: "a".repeat(40), revert: null, maybeMended: true },
+    unit: { seq: 5, kind: "regression", culprit: "b".repeat(40), revert: null },
+  };
+  assert.ok(unit.write({ incidents }).ok);
+  assert.deepEqual(unit.read().incidents, incidents);
+  assert.ok(unit.write({ last_green: "c".repeat(40) }).ok);
+  assert.deepEqual(unit.read().incidents, incidents, "a write of another key keeps it");
+
+  const state = new FileState(join(fx.root, "state.json"), "thr_W");
+  const tick = () => runTick(opts(fx), { git, board, state, verify: nodeVerifier(t, fx), log: () => {}, sleep: () => {} });
+  assert.equal(tick().status, "seeded");
+  fx.merge("feat/bad-node", { "BROKEN_NODE.txt": "x\n" });
+  fx.merge("feat/bad-browser", { "BROKEN_BROWSER.txt": "x\n" });
+  fx.merge("fix/node", { "BROKEN_NODE.txt": null });
+  assert.equal(tick().status, "red");
+  const [inc] = incidentsOf(board);
+  for (const n of [1, 2]) {
+    fx.merge(`feat/more-${n}`, { [`more-${n}.txt`]: "x\n" });
+    assert.equal(tick().status, "still-red");
+    assert.equal(inc.replies.length, n);
+    assert.match(inc.replies.at(-1), /still red.*it may be mended already/, `later tick ${n}`);
+  }
 });
 
 test("M2 the head's own browser regression landed after the culprit: a candidate too, and no commit skipped before a pass in full is", (t) => {

@@ -1085,7 +1085,7 @@ export class FileState {
       data = JSON.parse(readFileSync(this.file, "utf8"));
     } catch {}
     const incidents = {};
-    for (const [slug, i] of Object.entries(data.incidents || {})) if (i && Number(i.seq) > 0) incidents[slug] = { seq: Number(i.seq), kind: i.kind, culprit: i.culprit || null, revert: i.revert || null };
+    for (const [slug, i] of Object.entries(data.incidents || {})) if (i && Number(i.seq) > 0) incidents[slug] = { seq: Number(i.seq), kind: i.kind, culprit: i.culprit || null, revert: i.revert || null, ...(i.maybeMended ? { maybeMended: true } : {}) };
     return stateOf((k) => data[k], incidents);
   }
   write(fields) {
@@ -1430,7 +1430,7 @@ export function runTick(opts, deps) {
     persist(base);
 
     const reverts = new Map(); // culprit -> revert outcome, one per culprit
-    const repliedRoots = new Set();
+    const repliedRoots = new Map(); // a merge's root to whether all it was told may be mended already
     const culprits = []; // found this tick, in order: probed first for a later red step
     const incidentOf = new Map(); // culprit -> the incident that named it first
     for (const f of failures) {
@@ -1742,8 +1742,9 @@ function judgeStep(opts, { git, board, lastGreen, head, f, without = [], check, 
   }
   // What is red on head may be another commit's (`headHad`), unless this step passed in full with the culprit reverted.
   const maybeMended = headHad.length > 0 && !(revert?.pushed && revert.step === step);
-  if (info.seq && seq && !repliedRoots.has(info.seq)) {
-    repliedRoots.add(info.seq);
+  // One reply a merge, and one more for a step it broke for sure after one that may be mended already.
+  if (info.seq && seq && (!repliedRoots.has(info.seq) || (repliedRoots.get(info.seq) && !maybeMended))) {
+    repliedRoots.set(info.seq, maybeMended);
     writeOrNote(
       summary,
       board.reply(info.seq, `**green-main-watch: this merge turned main red** (\`${step}\`, after the full post-merge suite). P0 incident: \`${opts.incidentChannel}\` #${seq}.${revert?.pushed === "main" ? ` Reverted in \`${short(revert.commit)}\`.` : revert?.pushed === "queue" ? ` Revert queued as #${revert.seq ?? "?"}.` : ""} ${maybeMended ? `But \`${step}\` was red on head with ${names(headHad)} passing, and here without: this may be mended already, and what is red on head another commit's (see the incident). If it is not mended, fix it` : "Fix it"}, then enqueue again.`),
