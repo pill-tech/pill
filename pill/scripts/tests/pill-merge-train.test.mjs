@@ -725,6 +725,8 @@ test("planVerification: what a Windows signing runs, and either pin of the Tauri
   for (const file of [
     "pill/scripts/check-nsis-removes.py",
     "pill/scripts/build-release.sh",
+    "pill/scripts/build-windows-desktop.sh",
+    "pill/desktop/Cargo.toml",
     ".github/workflows/release.yml",
     "pill/desktop/windows/installer-hooks.nsh",
     "pill/desktop/tauri.windows.conf.json",
@@ -749,7 +751,8 @@ test("planVerification: what a Windows signing runs, and either pin of the Tauri
   assert.ok(copied.includes("check-nsis-removes.py"));
   for (const name of copied) assert.deepEqual(planned([`pill/scripts/${name}`]), [want], name);
   assert.deepEqual(planned([".github/workflows/release.yml", "pill/scripts/build-release.sh", "pill/scripts/sign-windows-release.py"]), [want], "once");
-  for (const file of [".github/workflows/ci.yml", "pill/desktop/tauri.conf.json", "pill/scripts/macos-sign.sh", "pill/desktop/src/main.rs"]) assert.deepEqual(planned([file]), [], file);
+  // The other manifests the test copies say nothing it reads.
+  for (const file of [".github/workflows/ci.yml", "pill/desktop/tauri.conf.json", "pill/scripts/macos-sign.sh", "pill/desktop/src/main.rs", "pill/Cargo.toml", "pill/crates/release/Cargo.toml", "pill/crates/platform/Cargo.toml"]) assert.deepEqual(planned([file]), [], file);
   assert.deepEqual(planned(["pill/scripts/check-nsis-removes.py"], fakeFs({})), [], "a tree without the test");
 });
 

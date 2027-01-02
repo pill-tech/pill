@@ -16,8 +16,10 @@ sign-windows-release.py, which has the installer made again.
 
 One is found wherever it is in its line: after a /* comment */, in an
 ${IfThen} ... ${|}, in what a !define holds, or put together from what some do.
-One in a comment is none. Not followed: what a !macro makes of its arguments,
-and the files of NSIS's own that the script includes.
+One in a comment is none. Not followed: what a !macro makes of its arguments;
+a name that is itself put together from a !define (${D_${N}}); a word put
+together from a !define given more than one value (${D}Dir, with D as RM and
+then as X); and the files of NSIS's own that the script includes.
 """
 
 import codecs

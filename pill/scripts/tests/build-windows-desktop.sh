@@ -23,10 +23,11 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-desktop-test.XXXXXX")" || exit 1
 roaming="" local_="" # an app's data, once hooks_tests has made some
 sockets="" # and its sockets' folder, which has another beside it
 secrets=() # and its secrets
+server="" # another computer's folder, as Wine has it, once hooks_tests has made one
 tidy() {
   local secret
   for secret in ${secrets[@]+"${secrets[@]}"}; do cred delete "$secret"; done
-  rm -rf ${roaming:+"$roaming"} ${local_:+"$local_"} ${sockets:+"$sockets" "$sockets-2"} "$tmp"
+  rm -rf ${roaming:+"$roaming"} ${local_:+"$local_"} ${sockets:+"$sockets" "$sockets-2"} ${server:+"$server"} "$tmp"
   # Not there before this test, or not empty.
   [ -z "$sockets" ] || rmdir "${sockets%/*}" "${sockets%/*/*}" 2>/dev/null
 }
@@ -43,7 +44,7 @@ pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
 skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
 hooks_tests() {
-  local hooks n old links f id kept deep share shared server="" at data key token connected others held had
+  local hooks n old links f id kept deep share shared at data key token connected others held had
   # A hidden shell started by an installer is what Microsoft Defender looks for.
   hooks="$pill/desktop/windows/installer-hooks.nsh"
   holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"

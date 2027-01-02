@@ -361,7 +361,10 @@ export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
 /**
  * The Windows signing script's test (offline, with a stand-in signer and Tauri), and what it runs or reads that is no
  * script of its own name: the scripts a signing runs, the installer's hooks and configurations, the offer of source,
- * and the two files that each pin the Tauri CLI, which it holds to one version (build-release.sh, release.yml).
+ * the two files that each pin the Tauri CLI, which it holds to one version (build-release.sh, release.yml), the
+ * script whose plugins the signing's are held to (build-windows-desktop.sh), and the desktop app's Cargo.toml, which
+ * names the crates a signing copies. Left out: the other Cargo.toml files the test copies (pill's, crates/release's
+ * and crates/platform's), as nothing in it reads what they say.
  */
 export const SIGN_WINDOWS_TEST = "pill/scripts/tests/sign-windows-release.sh";
 export const SIGN_WINDOWS_SURFACE = Object.freeze([
@@ -370,6 +373,8 @@ export const SIGN_WINDOWS_SURFACE = Object.freeze([
   "pill/scripts/sign-windows-file.ps1",
   "pill/scripts/package.sh",
   "pill/scripts/build-release.sh",
+  "pill/scripts/build-windows-desktop.sh",
+  "pill/desktop/Cargo.toml",
   ".github/workflows/release.yml",
 ]);
 /** The test of CI's sharded offline tests, and what it reads that is no script of its own name: the splitter and ci.yml's jobs around it. */
