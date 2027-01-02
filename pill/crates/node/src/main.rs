@@ -360,7 +360,7 @@ fn main() -> anyhow::Result<()> {
             lifeline::take().map_err(|err| anyhow::anyhow!("{}: standard input is not a lifeline: {err}", lifeline::FLAG))?
         }
         Some("run") | None => {}
-        Some(other) => anyhow::bail!("unknown argument {other}: pill-node takes `run` (the default), `join --join-stdin`, `sandbox-server`, `install-harness <harness>`, `gc [--dry-run] [--json] [--dir <path>]`, `sign-in muse`, `mcp`, `tools`, `mcp-http` (address in `PILL_MCP_HTTP_URL`), `vm image install`, `vm check`, `uninstall` or `--version`"),
+        Some(other) => anyhow::bail!("unknown argument {other}: pill-node takes `run` (the default), `join --join-stdin`, `sandbox-server`, `install-harness <harness>`, `gc [--dry-run] [--json] [--dir <path>]`, `sign-in muse`, `mcp`, `tools`, `mcp-http` (address in `PILL_MCP_HTTP_URL`), `mcp-escaped <command> [args...]`, `vm image install`, `vm check`, `uninstall` or `--version`"),
     }
 
     // Read before anything else: the key, and a join token from the

@@ -108,7 +108,7 @@ const REDIRECTS: usize = 5;
 const OUT_QUEUE: usize = 1024;
 
 /// JSON-RPC's code for an error of the server's (the bridge's, here).
-const SERVER_ERROR: i64 = -32000;
+pub(crate) const SERVER_ERROR: i64 = -32000;
 /// JSON-RPC's code for a line that is not JSON.
 const PARSE_ERROR: i64 = -32700;
 
@@ -460,7 +460,7 @@ fn is_request(message: &Value) -> bool {
 }
 
 /// The ids of the requests in a message (one, or a batch's).
-fn request_ids(message: &Value) -> Vec<Value> {
+pub(crate) fn request_ids(message: &Value) -> Vec<Value> {
     match message {
         Value::Array(items) => items.iter().filter(|item| is_request(item)).map(|item| item["id"].clone()).collect(),
         message if is_request(message) => vec![message["id"].clone()],
@@ -469,7 +469,7 @@ fn request_ids(message: &Value) -> Vec<Value> {
 }
 
 /// The bridge's own JSON-RPC error, as a line.
-fn error_line(id: Value, code: i64, message: &str) -> String {
+pub(crate) fn error_line(id: Value, code: i64, message: &str) -> String {
     error_line_with(id, code, message, None)
 }
 
