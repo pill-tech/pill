@@ -55,7 +55,7 @@ import { ANSWER_EARLIER, REWRITTEN, THIS_STOPPED, canAlways, faultKindOf, isRewr
 import { answering, partsHeard, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
-import { leavesBehind, planBefore, waitsOn } from "./planOwn";
+import { inKeptOrder, leavesBehind, planBefore, waitsOn } from "./planOwn";
 import type { PlanPage } from "./planOwn";
 import { outsideOrDeleting } from "./quick";
 import { isElsewherePart, isOwnPart, lateOwnPart, ownGoesAtOnce } from "./ownParts";
@@ -1510,6 +1510,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       const { value, note, ...carried } = joinNotes(props.id, pid, q.value as Record<string, unknown>);
       return { ask: props.id, part: pid, value, ...(note ? { note } : {}), ...carried, ...expectRev(props.id, pid) };
     });
+    // As the ask stands before the copy draws these on it.
+    const oneByOne = inKeptOrder(untrack(parts), rest.map((q) => ({ part: str(q.part.id), value: q.value as Record<string, unknown> })));
     let why = "";
     let stopped: string | null = null;
     let left = false;
@@ -1560,16 +1562,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       return;
     }
     if (left) {
-      for (const q of rest) {
-        const pid = str(q.part.id);
-        const refusedWhy = await answered(props.id, pid, q.value as Record<string, unknown>, undefined, QUIET);
+      // In an order that clears none of them (`inKeptOrder`).
+      for (const a of oneByOne) {
+        const refusedWhy = await answered(props.id, a.part, a.value, undefined, QUIET);
         if (refusedWhy) {
           hapticNotify("warning");
           setBusy(false);
           setRefused(refusedWhy);
           return;
         }
-        taken.push({ ask: props.id, part: pid });
+        taken.push({ ask: props.id, part: a.part });
       }
     } else {
       for (const a of answers) {

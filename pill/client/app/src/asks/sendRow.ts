@@ -23,6 +23,7 @@ import { stopAt, stopSeen } from "./stopped";
 import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
 import type { Planned } from "./rowAnswer";
+import { inKeptOrder } from "./planOwn";
 import { hapticNotify } from "../platform/haptics";
 import { leave, stay } from "./leaving";
 import { sentByHand } from "./byHand";
@@ -54,6 +55,15 @@ export function unseenRewriteOf(ask: string, list: Planned[]): Row | null {
     if (heldNow(ask, part).changed || unseenSince(ask, part, Number(now?.updated_rev ?? 0)) !== undefined) return row;
   }
   return null;
+}
+
+/** The ask's parts as this copy has them now, read untracked; none when it does not hold the ask. */
+function partsOf(ask: string): Row[] {
+  try {
+    return (the().row("ask", ask)?.parts as Row[] | undefined) ?? [];
+  } catch {
+    return [];
+  }
 }
 
 // ---- At once -----------------------------------------------------------------------------------------------------
@@ -215,6 +225,8 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], op
     return { ask, part: p.part, value, ...(note ? { note } : {}), ...carried, ...expectRev(ask, p.part) };
   });
   const taken = sent.map((a) => ({ ask, part: a.part }));
+  // As the ask stands before the copy draws these on it.
+  const oneByOne = inKeptOrder(partsOf(ask), answers);
   const by = opts?.by ?? begin(ask);
   /** One of its own ends here; the screen's, where the screen says so (`endAtOnce`). */
   const over = <T,>(settle: Promise<T>): Promise<T> => (opts?.by ? settle : settle.finally(() => end(ask, by)));
@@ -252,10 +264,11 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], op
         }
         return { ok: true, taken, why: "" };
       }
-      // Answered only part by part: each as its own button sends it, stopping at the first not taken, and before any
-      // part at all once Undo was pressed meanwhile (`markUndone`).
+      // Answered only part by part: each as its own button sends it, in an order that clears none of them
+      // (`inKeptOrder`), stopping at the first not taken, and before any part at all once Undo was pressed meanwhile
+      // (`markUndone`).
       const got: Taken[] = [];
-      for (const p of answers) {
+      for (const p of oneByOne) {
         if (by.undone) return { ok: false, taken: got, why: "", undone: true };
         const why = await answered(ask, p.part, p.value, undefined, QUIET);
         if (why) return { ok: false, taken: got, why };
@@ -367,6 +380,11 @@ async function sendRowPlan(ask: string, list: Planned[], yes: () => void): Promi
     let rewritten = false;
     let stopped: string | null = null;
     let left = false;
+    // As the ask stands before the copy draws these on it.
+    const oneByOne = inKeptOrder(
+      partsOf(ask),
+      answers.map((p) => ({ part: str(p.part.id), value: (p.step as { value: Row }).value as Record<string, unknown> })),
+    );
     stopSeen(ask);
     // A proposal the member edited on the open ask goes as they left it: its edit first, then the batch.
     const edited = await flushEdits(ask, sent.filter((a) => confirms(a.value as { kind?: unknown })).map((a) => a.part));
@@ -399,12 +417,12 @@ async function sendRowPlan(ask: string, list: Planned[], yes: () => void): Promi
       return { ok: false, taken };
     }
     if (left) {
-      // Answered only part by part: each as its own button sends it, stopping at the first not taken.
-      for (const p of answers) {
-        const part = str(p.part.id);
-        const refused = await answered(ask, part, (p.step as { value: Row }).value as Record<string, unknown>, undefined, QUIET);
+      // Answered only part by part: each as its own button sends it, in an order that clears none of them
+      // (`inKeptOrder`), stopping at the first not taken.
+      for (const p of oneByOne) {
+        const refused = await answered(ask, p.part, p.value, undefined, QUIET);
         if (refused) return { ok: false, taken };
-        taken.push({ ask, part });
+        taken.push({ ask, part: p.part });
       }
     } else {
       for (const a of sent) {

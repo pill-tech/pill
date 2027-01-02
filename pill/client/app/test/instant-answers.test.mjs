@@ -84,6 +84,24 @@ test("Undo pressed while a batch is on its way stops it before its next part; th
   }
 });
 
+test("sent part by part, an answer goes after the one its question waits on, whichever way the batch goes", async () => {
+  const follow = { ...approve("follow", "Tell the team"), when: { answered: { part: "first" } } };
+  const row = askRow("seq", [follow, approve("first", "Ship it"), approve("last", "Tag it")]);
+  globalThis.__copy = { seq: row };
+  globalThis.__answered = [];
+  try {
+    const now = S.answerManyNow("seq", ["follow", "first", "last"].map((part) => ({ part, value: { kind: "yes" } })));
+    // The copy draws the batch as it goes: the order is the one read before that.
+    globalThis.__copy = {};
+    globalThis.__sent.at(-1).res({ ok: true, rev: 5, output: { left_asks: ["seq"] } });
+    assert.equal((await now.settle).ok, true);
+    assert.deepEqual(globalThis.__answered.map(([, part]) => part), ["first", "follow", "last"]);
+  } finally {
+    delete globalThis.__copy;
+    delete globalThis.__answered;
+  }
+});
+
 test("Undo reads the very answer behind its toast entry, never another to the same ask (M1)", async () => {
   globalThis.__copy = { one: askRow("one", [approve("a", "Ship it")]) };
   try {

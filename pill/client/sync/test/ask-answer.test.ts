@@ -91,6 +91,22 @@ test("several answers at once draw as one each would: a trigger and its follow-u
   assert.ok(half[0]!.row, "the follow-up still to answer keeps it in the copy");
 });
 
+test("several answers at once: one that brings in a required follow-up keeps the ask, in whatever order they come", () => {
+  const ask: Row = { id: ASK, state: "open", parts: [choice("budget", ["low"]), choice("more", ["yes", "no"], { required: false }), followUp("what", "more", "yes")] };
+  const given = [
+    { ask: ASK, part: "budget", value: { kind: "chosen", options: ["low"] } },
+    { ask: ASK, part: "more", value: { kind: "chosen", options: ["yes"] } },
+  ];
+  const draw = (answers: Json[]) => PREDICT["ask.answer_many"]!({ answers, through: "web" }, { id: "cmd_6", member: "mem_me", now: 1, all: () => [], get: (kind, key) => (kind === "ask" && key === ASK ? ask : undefined) });
+  for (const answers of [given, [...given].reverse()]) {
+    const out = draw(answers);
+    assert.equal(out.length, 1);
+    assert.ok(out[0]!.row, "the follow-up is still to answer");
+    assert.deepEqual((out[0]!.row!.parts as Row[]).map((p) => !!p.answer), [true, true, false]);
+    assert.deepEqual(draw([...answers, { ask: ASK, part: "what", value: { kind: "text", text: "Flowers" } }]).map((e) => e.row), [null], "answered too: gone");
+  }
+});
+
 // Asks v2, slice 5b: a `file` part answered with uploaded files (`AnswerValue::Files`), as `when.rs` reads it.
 const filePart = (id: string, extra: Row = {}): Row => ({ id, required: true, spec: { kind: "file", question: `${id}?`, accept: [".pdf"], several: true }, ...extra });
 

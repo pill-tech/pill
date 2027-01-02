@@ -319,20 +319,17 @@ function answeredParts(ask: Row, a: Row, ctx: { member: string; now: number }): 
   );
 }
 
+/** An ask with one part's answer drawn on it. A secret's value is never drawn ahead of the hub: the ask stays as it is. */
+const withAnswer = (ask: Row, a: Row, ctx: { member: string; now: number }): Row => (keepsSecret(ask, a) ? ask : { ...ask, parts: answeredParts(ask, a, ctx) });
+
 /**
- * One part's answer drawn over an ask: the part answered, and the ask gone from the copy (null) once every part asked
- * now (`when.ts`: a part a condition leaves out is not) and required has its answer, as the record decides it
- * (`Ask::active_parts`).
+ * Whether the answers drawn on an open ask close it, so it leaves the copy: every part asked now (`when.ts`: a part a
+ * condition leaves out is not) and required has its answer, as the record decides it (`Ask::active_parts`).
  */
-function answerOne(ask: Row, a: Row, ctx: { member: string; now: number }): Row | null {
-  // A secret's value is never drawn ahead of the hub: the ask stays as it is until the hub has kept it.
-  if (keepsSecret(ask, a)) return ask;
-  const parts = answeredParts(ask, a, ctx);
+function closes(ask: Row): boolean {
+  const parts = ask.parts as Row[];
   const asked = activePartIds(parts);
-  const answered = parts.filter((p) => p.required !== false && asked.has(String(p.id))).every((p) => p.answer);
-  // An ask that is answered is no longer open, and leaves the copy.
-  if (answered && ask.state === "open") return null;
-  return { ...ask, parts };
+  return ask.state === "open" && parts.filter((p) => p.required !== false && asked.has(String(p.id))).every((p) => p.answer);
 }
 
 // ------------------------------------------------------------------------------------------------ wakes drawn ahead
@@ -2119,10 +2116,10 @@ export const PREDICT: Record<string, Predict> = {
     const ask = id ? ctx.get("ask", id) : undefined;
     if (!id || !ask || !Array.isArray(ask.parts)) return [];
     if (keepsSecret(ask, a) || leasesSecret(ask, a, vaultLocked(ctx))) return [];
-    const row = answerOne(ask, a, ctx);
+    const drawn = withAnswer(ask, a, ctx);
+    if (!closes(drawn)) return [{ kind: "ask", key: id, row: drawn }];
     // Closed by this answer: the thread that asked is told, and woken (`reduce/ask.rs::told_asker`).
-    const woken = row === null ? answeredWakes(ctx, new Map([[id, { ...ask, parts: answeredParts(ask, a, ctx) }]])) : [];
-    return [{ kind: "ask", key: id, row }, ...woken];
+    return [{ kind: "ask", key: id, row: null }, ...answeredWakes(ctx, new Map([[id, drawn]]))];
   },
 
   // A member dismisses an open ask (`ask.withdraw`): it leaves the copy at once, as an answered one does, and comes
@@ -2148,31 +2145,24 @@ export const PREDICT: Record<string, Predict> = {
     return [gone, ...askThreads(ask).flatMap((thread) => wakeEdits(ctx, thread, [{ part: "", things: [why] }], new Set([id])))];
   },
 
-  // Several parts at once, of one ask or of many (`ask.answer_many`): each drawn as `ask.answer` draws it, in order,
-  // an ask answered whole leaving the copy.
+  // Several parts at once, of one ask or of many (`ask.answer_many`): each drawn as `ask.answer` draws it, then each ask
+  // decided once, by all its answers together, as the record does whatever order they came in (`reduce/ask.rs`'s
+  // `in_reading_order`): one that opens a required follow-up keeps its ask, though another before it answered the rest.
   "ask.answer_many"(args, ctx) {
     const a = obj(args);
     const answers = Array.isArray(a.answers) ? (a.answers as Json[]).map(obj) : [];
-    const drawn = new Map<string, Row | null>();
-    // Each ask that was open, with every answer given it here (one after it closed too): those they close wake their
-    // threads.
-    const opened = new Map<string, Row>();
+    const drawn = new Map<string, Row>();
     for (const one of answers) {
       const id = str(one.ask);
-      if (!id) continue;
-      const ask = drawn.has(id) ? drawn.get(id) : ctx.get("ask", id);
-      const given = { ...one, through: a.through ?? "" };
-      const closing = opened.get(id);
-      if (!ask && closing) opened.set(id, { ...closing, parts: answeredParts(closing, given, ctx) });
-      if (!ask || !Array.isArray(ask.parts)) continue;
+      const ask = id ? (drawn.get(id) ?? ctx.get("ask", id)) : undefined;
+      if (!id || !ask || !Array.isArray(ask.parts)) continue;
       // A secret lease's answer waits for the hub, here as alone (`leasesSecret`): the rest of the batch is drawn.
       if (leasesSecret(ask, one, vaultLocked(ctx))) continue;
-      if (ask.state === "open") opened.set(id, keepsSecret(ask, given) ? ask : { ...ask, parts: answeredParts(ask, given, ctx) });
-      drawn.set(id, answerOne(ask, given, ctx));
+      drawn.set(id, withAnswer(ask, { ...one, through: a.through ?? "" }, ctx));
     }
     // Each ask the answers close tells its thread, one wake for each thread (`reduce/ask.rs::tell_each`).
-    const closed = new Map([...opened].filter(([id]) => drawn.get(id) === null));
-    return [...[...drawn].map(([key, row]) => ({ kind: "ask", key, row })), ...answeredWakes(ctx, closed)];
+    const closed = new Map([...drawn].filter(([, ask]) => closes(ask)));
+    return [...[...drawn].map(([key, ask]) => ({ kind: "ask", key, row: closed.has(key) ? null : ask })), ...answeredWakes(ctx, closed)];
   },
 
   // An access request answered (`integration.resolve_access_request`): answered, it is no longer open, and leaves the copy

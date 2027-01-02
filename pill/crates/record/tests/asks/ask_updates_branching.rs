@@ -184,6 +184,106 @@ fn answers_given_together_are_all_kept_whatever_their_order() {
     }
 }
 
+/// Which parts a command answered, in the order it took them.
+fn taken_in_order(done: &Applied) -> Vec<String> {
+    events_of(&done.events, EventKind::AskPartAnswered).iter().map(|e| e.detail["part"].as_str().unwrap().to_owned()).collect()
+}
+
+/// Only what a condition reads goes ahead of it: the rest are taken in the
+/// order given.
+#[test]
+fn answers_that_read_nothing_of_each_other_keep_the_order_given() {
+    let mut w = World::new();
+    let parts = json!([budget(), optional("x", Some(picked("b", "b"))), optional("a", None), optional("b", None), optional("c", None)]);
+    for (order, taken) in [(["x", "a", "b", "c"], ["a", "b", "x", "c"]), (["c", "b", "x", "a"], ["c", "b", "x", "a"]), (["c", "x", "b", "a"], ["c", "b", "x", "a"])] {
+        let (_, ask) = raised(&mut w, json!({ "parts": parts }));
+        let done = w.ok(w.member(), many(&order.map(|part| (&ask, part, chosen("b")))));
+        assert_eq!(taken_in_order(&done), taken, "given as {order:?}");
+    }
+}
+
+/// `always` is a yes to one use of a machine's files, and so is one still to
+/// be taken: an answer given before that waits on that yes is not cleared
+/// midway.
+#[test]
+fn always_to_come_on_a_machines_files_counts_as_the_yes_it_is_taken_as() {
+    let mut w = World::new();
+    let asker = w.thread(None, "Plan the launch");
+    let host = pill_proto::ask::HOST_FILE_PART;
+    let kept = optional("kept", Some(json!({ "any": [{ "not": { "answered": { "part": "q" } } }, { "equals": { "part": host, "value": "yes" } }] })));
+    let file = json!({ "id": host, "kind": "approve", "action": "Read /srv/notes.txt on the office machine", "does": "It reads all of it.", "where": "The office machine", "undo": "This once" });
+    let ask: AskId = match w.hub(raise_json(&asker, json!({ "parts": [kept, optional("q", None), file] }))).unwrap().output {
+        Output::Raised { ask } => ask.id,
+        other => panic!("no ask was raised: {other:?}"),
+    };
+    w.ok(w.member(), answer(&ask, "kept", chosen("a")));
+    let done = w.ok(w.member(), many(&[(&ask, "q", chosen("a")), (&ask, host, AnswerValue::Always { limits: Default::default() })]));
+    assert_eq!(taken_in_order(&done), ["q", host]);
+    let a = ask_of(&w, &ask);
+    assert_eq!(a.part("kept").unwrap().answer.as_ref().map(|g| &g.value), Some(&chosen("a")), "never cleared between the two");
+    assert_eq!(a.part(host).unwrap().answer.as_ref().map(|g| &g.value), Some(&AnswerValue::Yes));
+    assert_eq!(a.state, AskState::Answered);
+}
+
+/// A response in the thread is taken as a batch is: each answer after those
+/// its part's condition reads, and none given before cleared midway.
+#[test]
+fn a_response_in_the_thread_is_taken_in_the_order_its_parts_are_asked() {
+    let mut w = World::new();
+    let respond = |asker: &ThreadId, ask: &AskId, response: Value| Command::ThreadRespond(ThreadRespond { kept_files: Vec::new(), thread: asker.clone(), request: ask.to_string(), response });
+    let mut follow = where_then();
+    follow["id"] = json!("a_where");
+    let (asker, ask) = raised(&mut w, json!({ "parts": [venue(), follow] }));
+    let done = w.ok(w.member(), respond(&asker, &ask, json!({ "a_where": "The roof", "venue": { "kind": "chosen", "options": ["other"] } })));
+    assert_eq!(taken_in_order(&done), ["venue", "a_where"]);
+    let a = ask_of(&w, &ask);
+    assert_eq!(a.state, AskState::Answered);
+    assert_eq!(a.part("a_where").unwrap().answer.as_ref().map(|g| &g.value), Some(&words("The roof")));
+
+    // `kept` is closed by q alone, and asked again with r.
+    let kept = optional("kept", Some(json!({ "any": [{ "not": { "answered": { "part": "q" } } }, { "answered": { "part": "r" } }] })));
+    let (asker, ask) = raised(&mut w, json!({ "parts": [budget(), kept, optional("q", None), optional("r", None)] }));
+    w.ok(w.member(), answer(&ask, "kept", chosen("a")));
+    w.ok(w.member(), respond(&asker, &ask, json!({ "q": { "kind": "chosen", "options": ["a"] }, "r": { "kind": "chosen", "options": ["a"] } })));
+    assert!(ask_of(&w, &ask).part("kept").unwrap().answer.is_some(), "asked still, once both are taken");
+}
+
+/// A refusal says which part is not asked, and keeps the words the apps
+/// know it by.
+#[test]
+fn a_part_not_asked_is_named_in_the_refusal() {
+    let mut w = World::new();
+    let (_, ask) = raised(&mut w, json!({ "parts": [venue(), where_then(), budget()] }));
+    let alone = conflict(&w.refused(w.member(), answer(&ask, "where", words("The roof"))));
+    let batch = conflict(&w.refused(w.member(), many(&[(&ask, "venue", chosen("hall")), (&ask, "where", words("The roof"))])));
+    for why in [alone, batch] {
+        assert_eq!(why, "that part (`where`) is not active under the current answers");
+    }
+}
+
+/// An open ask that a batch answers and then asks more of was never
+/// answered: it is not shown as new for it. One that was answered is, once.
+#[test]
+fn a_batch_never_shows_an_ask_as_new_for_what_happens_between_two_answers() {
+    let mut w = World::new();
+    let (_, ask) = raised(&mut w, json!({ "parts": opens_later() }));
+    let before = ask_of(&w, &ask);
+    w.pass(MINUTE);
+    w.ok(w.member(), many(&[(&ask, "p1", AnswerValue::Yes), (&ask, "p2", chosen("b"))]));
+    let a = ask_of(&w, &ask);
+    assert_eq!(a.state, AskState::Open);
+    assert_eq!((a.surfaced_at, a.surfaced_rev), (before.surfaced_at, before.surfaced_rev));
+
+    let (_, ask) = raised(&mut w, json!({ "parts": opens_later() }));
+    w.ok(w.member(), answer(&ask, "p1", AnswerValue::Yes));
+    let before = ask_of(&w, &ask);
+    w.pass(MINUTE);
+    w.ok(w.member(), many(&[(&ask, "p2", chosen("b"))]));
+    let a = ask_of(&w, &ask);
+    assert_eq!(a.state, AskState::Open);
+    assert!(a.surfaced_rev > before.surfaced_rev && a.surfaced_at > before.surfaced_at, "opened again: new in Inbox");
+}
+
 /// An answer another one in the batch leaves unasked can never be kept: all
 /// of them are refused, whatever their order, and none is dropped unsaid.
 #[test]

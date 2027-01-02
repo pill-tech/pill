@@ -7165,8 +7165,9 @@ fn permissions_text(permissions: &PluginPermissions) -> String {
 /// A setting a thread asked to change is answered: once its change is a yes
 /// and every other part it needs is answered (a key, given through the
 /// secret form), it is applied as the member who gave the last answer, in
-/// the same step.
-pub(crate) fn answered(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerValue) -> R<()> {
+/// the same step. Not `made_now`: another answer given with it is still to be
+/// taken, and the last makes the changes that go together.
+pub(crate) fn answered(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerValue, made_now: bool) -> R<()> {
     let Some(given) = ask.parts.iter().position(|p| p.id == part) else {
         return Ok(());
     };
@@ -7184,7 +7185,7 @@ pub(crate) fn answered(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerV
     // required part, then are all made at once, in order; else only the
     // part just answered is.
     let targets: Vec<usize> = if ask.together {
-        if !together_ready(ask) {
+        if !made_now || !together_ready(ask) {
             return Ok(());
         }
         settings.into_iter().filter(|at| said_yes(&ask.parts[*at])).collect()
@@ -10673,7 +10674,7 @@ mod tests {
                 .in_test_ctx(member.clone(), |ctx| {
                     let mut ask = bundle.clone();
                     ctx.put(&mut ask)?;
-                    super::answered(ctx, &mut ask, "c2", &AnswerValue::Yes)?;
+                    super::answered(ctx, &mut ask, "c2", &AnswerValue::Yes, true)?;
                     let changed = ctx.events.iter().filter(|e| e.kind == EventKind::SettingChanged).count();
                     let now = ctx.get::<Dictation>(DICTATION_KEY)?.unwrap_or_default().transcription;
                     let told: Vec<String> = ctx.get::<Thread>(asker.as_str())?.map(|t| t.queued.into_iter().map(|m| m.text).collect()).unwrap_or_default();
@@ -10746,7 +10747,7 @@ mod tests {
                 .in_test_ctx(member.clone(), |ctx| {
                     let mut ask = bundle.clone();
                     ctx.put(&mut ask)?;
-                    super::answered(ctx, &mut ask, "c2", &AnswerValue::Yes)?;
+                    super::answered(ctx, &mut ask, "c2", &AnswerValue::Yes, true)?;
                     let changed = ctx.events.iter().filter(|e| e.kind == EventKind::SettingChanged).count();
                     let now = ctx.get::<Tts>(TTS_KEY)?.unwrap_or_default().config;
                     let told: Vec<String> = ctx.get::<Thread>(asker.as_str())?.map(|t| t.queued.into_iter().map(|m| m.text).collect()).unwrap_or_default();

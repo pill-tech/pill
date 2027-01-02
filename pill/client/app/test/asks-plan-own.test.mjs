@@ -39,6 +39,7 @@ function hubOf(parts, answers = {}) {
   return {
     asked,
     has: (id) => got.has(id),
+    valueOf: (id) => got.get(id),
     closed: () => parts.every((p) => p.required === false || got.has(p.id) || !asked(p.id)),
     /** What it cleared, or null when refused. */
     answer(id, value) {
@@ -194,6 +195,62 @@ test("lostIn: the first answer refused or cleared, and none when every one is ke
   const had = [parts[0], { ...parts[1], answer: { value: words("b") } }, parts[2]];
   assert.equal(P.lostIn(had, [A], "c", all), "b", "one answered before");
   assert.equal(P.lostIn(had, [A], "c", new Set(["a", "c"])), null, "not one the page itself no longer asks");
+});
+
+const sends = (...list) => list.map(([part, value]) => ({ part, value }));
+const inOrder = (parts, list, answers = {}) => P.inKeptOrder(parts.map((p) => ({ ...p, answer: answers[p.id] ? { value: answers[p.id] } : null })), list).map((a) => a.part);
+
+test("sent one at a time: each after what it waits on, the rest as given", () => {
+  const a = chosen("a");
+  const parts = [optional("x", { when: is("b", "a") }), optional("a"), optional("b"), optional("c")];
+  assert.deepEqual(inOrder(parts, sends(["x", a], ["a", a], ["b", a], ["c", a])), ["a", "b", "x", "c"]);
+  assert.deepEqual(inOrder(parts, sends(["c", a], ["b", a], ["x", a], ["a", a])), ["c", "b", "x", "a"], "an order that works stays");
+  // `why`, answered before, is asked until `how` is a, or while `who` is: `how` alone would clear it.
+  const why = optional("why", { when: { any: [not(is("how", "a")), is("who", "a")] } });
+  assert.deepEqual(inOrder([why, optional("how"), optional("who")], sends(["how", a], ["who", a]), { why: words("before") }), ["who", "how"]);
+  // No order has the hub take both: as given, and the hub says which.
+  assert.deepEqual(inOrder([optional("how"), optional("no", { when: is("how", "b") })], sends(["no", a], ["how", a])), ["no", "how"]);
+  // The very answer given goes, whatever rides with it.
+  const ride = { part: "b", value: a, note: "mine" };
+  assert.equal(P.inKeptOrder(parts, [ride])[0], ride);
+});
+
+test("sent one at a time, no answer is refused or cleared wherever some order has none (every order tried)", () => {
+  let seed = 62985;
+  const rnd = (n) => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0), (seed >>> 8) % n);
+  const ordersOf = (xs) => (xs.length ? xs.flatMap((x, i) => ordersOf(xs.toSpliced(i, 1)).map((r) => [x, ...r])) : [[]]);
+  const leaf = (on) => [is(on, "a"), given(on), not(is(on, "a")), not(given(on))][rnd(4)];
+  const tally = { kept: 0, moved: 0, none: 0 };
+  for (let n = 0; n < 6_000; n++) {
+    const ids = ["p0", "p1", "p2", "p3", "p4"];
+    const parts = ids.map((id, i) => {
+      const on = () => ids[rnd(i)];
+      const when = i && rnd(3) ? [() => leaf(on()), () => ({ any: [leaf(on()), leaf(on())] }), () => ({ all: [leaf(on()), leaf(on())] })][rnd(3)]() : null;
+      return optional(id, when ? { when } : {});
+    });
+    for (let i = parts.length - 1; i > 0; i--) { const j = rnd(i + 1); [parts[i], parts[j]] = [parts[j], parts[i]]; }
+    const before = hubOf(parts);
+    for (const id of ids) if (!rnd(3)) before.answer(id, chosen("ab"[rnd(2)]));
+    const answers = Object.fromEntries(ids.filter((id) => before.has(id)).map((id) => [id, before.valueOf(id)]));
+    const list = parts.filter((p) => !answers[p.id] && rnd(4)).map((p) => ({ part: p.id, value: chosen("ab"[rnd(2)]) }));
+    // Asked once all are in: what was answered before and still is then must not be lost on the way.
+    const then = hubOf(parts, { ...answers, ...Object.fromEntries(list.map((a) => [a.part, a.value])) });
+    /** 0: one refused or cleared; 1: all taken and kept; 2: and everything answered before, still asked after them. */
+    const worth = (order) => {
+      const hub = hubOf(parts, answers);
+      for (const a of order) if (!hub.answer(a.part, a.value)) return 0;
+      if (!order.every((a) => hub.has(a.part))) return 0;
+      return Object.keys(answers).every((id) => hub.has(id) || !then.asked(id)) ? 2 : 1;
+    };
+    const got = P.inKeptOrder(parts.map((p) => ({ ...p, answer: answers[p.id] ? { value: answers[p.id] } : null })), list);
+    const best = Math.max(...ordersOf(list).map(worth));
+    const shape = JSON.stringify({ parts, answers, list, got });
+    assert.deepEqual([...got].sort((a, b) => (a.part < b.part ? -1 : 1)), [...list].sort((a, b) => (a.part < b.part ? -1 : 1)), `each once: ${shape}`);
+    assert.equal(worth(got), best, shape);
+    if (!best) assert.deepEqual(got, list, `as given when none works: ${shape}`);
+    tally[!best ? "none" : worth(list) === best ? "kept" : "moved"]++;
+  }
+  assert.ok(Math.min(...Object.values(tally)) > 200, `enough of each: ${JSON.stringify(tally)}`);
 });
 
 test("no plan ever has an answer refused or cleared, nor closes the ask on something typed", () => {

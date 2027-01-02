@@ -1610,6 +1610,23 @@ fn clear_unasked_before(ask: &mut Ask, coming: &[&OneAnswer]) -> R<Vec<String>> 
     }
 }
 
+/// What an answer to `part` is taken as. One use of a machine's files is all
+/// such an ask gives, and one confirmation all a hosted MCP server's:
+/// `always` is a yes to it, and makes no standing approval.
+fn as_taken<'v>(ask: &Ask, part: &str, value: &'v AnswerValue) -> &'v AnswerValue {
+    static ONCE: AnswerValue = AnswerValue::Yes;
+    match value {
+        AnswerValue::Always { .. } if ask.part(part).is_some_and(host_file_part) || (part == pill_proto::ask::REMOTE_MCP_ELICIT_PART && remote_mcp_elicit_ask(ask)) => &ONCE,
+        value => value,
+    }
+}
+
+/// Refused: an answer to a part the answers so far do not ask. It names the
+/// part; the apps know it by the words after that (`refusalWords.ts`).
+fn not_asked<T>(part: &str) -> R<T> {
+    conflict(format!("that part (`{part}`) is not active under the current answers"))
+}
+
 /// Which parts are asked once `coming` are taken too, in order.
 fn active_after(ask: &Ask, coming: &[&OneAnswer]) -> Vec<bool> {
     let parts: Vec<_> = ask
@@ -1617,7 +1634,7 @@ fn active_after(ask: &Ask, coming: &[&OneAnswer]) -> Vec<bool> {
         .iter()
         .map(|p| {
             let given = p.answer.as_ref().map(|a| &a.value);
-            (p.id.as_str(), p.when.as_ref(), given.or_else(|| coming.iter().find(|one| one.part == p.id).map(|one| &one.value)))
+            (p.id.as_str(), p.when.as_ref(), given.or_else(|| coming.iter().find(|one| one.part == p.id).map(|one| as_taken(ask, &one.part, &one.value))))
         })
         .collect();
     active_parts(&parts)
@@ -1625,25 +1642,32 @@ fn active_after(ask: &Ask, coming: &[&OneAnswer]) -> Vec<bool> {
 
 /// The answers one ask is given together, in the order they are taken: each
 /// after those its part's `when` reads, itself or through the parts it
-/// names, else as given. So a follow-up comes after what opens it, and no
-/// answer taken later closes the branch of one taken before it.
+/// names, and never before one given ahead of it but for that. So a
+/// follow-up comes after what opens it, and no answer taken later closes the
+/// branch of one taken before it.
 fn in_reading_order<'a>(parts: &[Part], given: &[&'a OneAnswer]) -> Vec<&'a OneAnswer> {
-    fn take<'p>(id: &'p str, parts: &'p [Part], seen: &mut BTreeSet<&'p str>, order: &mut Vec<&'p str>) {
-        if !seen.insert(id) {
-            return;
+    fn read<'p>(id: &str, parts: &'p [Part], seen: &mut BTreeSet<&'p str>) {
+        for on in parts.iter().find(|p| p.id == id).and_then(|p| p.when.as_ref()).map(When::parts).unwrap_or_default() {
+            if seen.insert(on) {
+                read(on, parts, seen);
+            }
         }
-        for read in parts.iter().find(|p| p.id == id).and_then(|p| p.when.as_ref()).map(When::parts).unwrap_or_default() {
-            take(read, parts, seen, order);
-        }
-        order.push(id);
     }
-    let (mut seen, mut order) = (BTreeSet::new(), Vec::new());
-    for one in given {
-        take(&one.part, parts, &mut seen, &mut order);
+    let mut left: Vec<(&OneAnswer, BTreeSet<&str>)> = given
+        .iter()
+        .map(|one| {
+            let mut reads = BTreeSet::new();
+            read(&one.part, parts, &mut reads);
+            (*one, reads)
+        })
+        .collect();
+    let mut ordered = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        // The first that reads none still to be taken. There always is one:
+        // conditions that read each other are refused as an ask is raised.
+        let next = left.iter().position(|(_, reads)| !left.iter().any(|(other, _)| reads.contains(other.part.as_str()))).unwrap_or(0);
+        ordered.push(left.remove(next).0);
     }
-    let place: BTreeMap<&str, usize> = order.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
-    let mut ordered = given.to_vec();
-    ordered.sort_by_key(|one| place.get(one.part.as_str()));
     ordered
 }
 
@@ -2373,7 +2397,7 @@ fn edit_outward_draft(ctx: &mut Ctx, a: &AskEdit, edit: OutwardEdit<'_>) -> R<Ou
         return invalid(format!("the ask has no part `{}`", a.part));
     };
     if !ask.part_is_active(&a.part) {
-        return conflict("that part is not active under the current answers");
+        return not_asked(&a.part);
     }
     if ask.parts[index].answer.is_some() {
         return conflict("that draft is answered already: take the answer back first");
@@ -2530,7 +2554,7 @@ fn edit_proposal(ctx: &mut Ctx, a: &AskEdit, after: Option<&str>, proposal: Opti
         return invalid(format!("the ask has no part `{}`", a.part));
     };
     if !ask.part_is_active(&a.part) {
-        return conflict("that part is not active under the current answers");
+        return not_asked(&a.part);
     }
     if ask.parts[index].answer.is_some() {
         return conflict("that part is answered already: take the answer back first");
@@ -3411,7 +3435,8 @@ pub(crate) enum Answerer {
 }
 
 /// Records one answer on an ask that is already loaded; `coming` are those
-/// the same step gives it next. Returns whether the ask became answered.
+/// the same step gives it next. Returns whether the ask became answered,
+/// which the last of them decides.
 #[allow(clippy::too_many_arguments)]
 fn answer_part(
     ctx: &mut Ctx,
@@ -3469,17 +3494,10 @@ fn answer_part(
     if is_push_through(through) && ask_has_pinned_deliverables(ctx, &ask.id)? {
         return no(Rejected::pinned_push(PINNED_PUSH_REFUSED));
     }
-    // One use of a machine's files is all such an ask gives, and one
-    // confirmation all a hosted MCP server's: `always` is taken as a yes to
-    // it, and makes no standing approval.
-    let once = AnswerValue::Yes;
-    let value = match value {
-        AnswerValue::Always { .. } if ask.part(part).is_some_and(host_file_part) || (part == pill_proto::ask::REMOTE_MCP_ELICIT_PART && remote_mcp_elicit_ask(ask)) => &once,
-        value => value,
-    };
+    let value = as_taken(ask, part, value);
     let ask_ref = ctx::row_ref(&*ask);
     if ask.parts.iter().any(|p| p.id == part) && !ask.part_is_active(part) {
-        return conflict("that part is not active under the current answers");
+        return not_asked(part);
     }
     // `always` on a remote command asked under its machine's key
     // (`remote::always_part`): the member's own, never Hive's nor his
@@ -3746,9 +3764,14 @@ fn answer_part(
             None => answer_routine,
         };
     }
-    let applied = apply_part_effects(ctx, ask, part, value, always, member.as_ref()).and_then(|()| acted_on_yes(ctx, ask, part, value));
+    let applied = apply_part_effects(ctx, ask, part, value, always, member.as_ref(), coming.is_empty()).and_then(|()| acted_on_yes(ctx, ask, part, value));
     ctx.acting_for = previous;
     applied?;
+    // Answers given together leave the ask where the last of them does: it is
+    // never answered, or opened again and shown as new, between two of them.
+    if !coming.is_empty() {
+        return Ok(false);
+    }
     if ask.state == AskState::Open && ask.all_required_answered() {
         ask.state = AskState::Answered;
         return Ok(true);
@@ -3850,7 +3873,12 @@ fn acted_on_yes(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerValue) -
 /// routine turned off, an item past its limit given one more run, a
 /// project's memory switched, a setting applied, and a thread's
 /// integration of a kind chosen.
-fn apply_part_effects(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerValue, always: Option<(String, Limits)>, member: Option<&MemberId>) -> R<()> {
+///
+/// `last`: no other answer to the ask comes in the same step. Parts that go
+/// together are made only then, as an answer still to come may open another
+/// required part; the last makes every yes not made yet.
+fn apply_part_effects(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerValue, always: Option<(String, Limits)>, member: Option<&MemberId>, last: bool) -> R<()> {
+    let made_now = last || !ask.together;
     // Answered `always`: the action goes ahead as on a yes, and the hub
     // adds the standing approval in the same step. A remote command's is
     // weighed again as the thread that asked first (`setting::answered`):
@@ -3861,7 +3889,7 @@ fn apply_part_effects(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerVa
     let remote = ask.parts.iter().find(|p| p.id == part).is_some_and(|p| super::remote::always_part(ask, &p.spec));
     if let (Some((action, limits)), Some(member)) = (&always, member) {
         if remote {
-            super::setting::answered(ctx, ask, part, value)?;
+            super::setting::answered(ctx, ask, part, value, made_now)?;
             let standing = ask.state != AskState::Withdrawn
                 && ask.parts.iter().find(|p| p.id == part).and_then(|p| p.answer.as_ref()).is_some_and(|given| given.used.is_none() && given.lapsed.is_none());
             if standing {
@@ -3876,19 +3904,17 @@ fn apply_part_effects(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerVa
     // Words are never a yes: what a part proposes is made only on a yes,
     // and words go to the asker to read instead.
     let in_words = value.words().is_some();
-    // A proposed outcome, accepted, is made in the same step.
-    if !in_words {
-        super::project::proposal_answered(ctx, ask, part, value)?;
-        // So is a whole project's setup, all at once.
-        super::project::setup_proposal_answered(ctx, ask, part, value)?;
+    // Parts that go together are made once the last is answered, which may be
+    // in words: each acts only on its own parts' yeses.
+    if !in_words || ask.together {
+        if made_now {
+            // A proposed outcome, accepted, is made in the same step.
+            super::project::proposal_answered(ctx, ask, part, value)?;
+            // So is a whole project's setup, all at once.
+            super::project::setup_proposal_answered(ctx, ask, part, value)?;
+        }
         // So is a proposed routine, made on.
-        super::routine::proposal_answered(ctx, ask, part, value)?;
-    } else if ask.together {
-        // Parts that go together are made once the last is answered, which
-        // may be in words: each acts only on its own parts' yeses.
-        super::project::proposal_answered(ctx, ask, part, value)?;
-        super::project::setup_proposal_answered(ctx, ask, part, value)?;
-        super::routine::proposal_answered(ctx, ask, part, value)?;
+        super::routine::proposal_answered(ctx, ask, part, value, made_now)?;
     }
     // And a held routine, turned off or kept held.
     if ask.thread.is_none() && matches!(value, AnswerValue::Chosen { .. }) {
@@ -3899,10 +3925,12 @@ fn apply_part_effects(ctx: &mut Ctx, ask: &mut Ask, part: &str, value: &AnswerVa
         super::item::limit_answered(ctx, ask, value)?;
     }
     // And a project's memory, switched.
-    super::memory::answered(ctx, ask, part, value)?;
+    if made_now {
+        super::memory::answered(ctx, ask, part, value)?;
+    }
     // And a setting a thread asked to change.
     if !setting_done {
-        super::setting::answered(ctx, ask, part, value)?;
+        super::setting::answered(ctx, ask, part, value, made_now)?;
     }
     // And which integration of a kind a thread uses.
     super::scope::choice_answered(ctx, ask, part, value)?;
@@ -6535,19 +6563,26 @@ pub(crate) fn respond(ctx: &mut Ctx, a: &ThreadRespond) -> R<Output> {
     }
     let before = ask.clone();
     let was = before.state == AskState::Answered;
-    for (part, value) in &answers {
+    // Taken in the order their parts are asked, as `ask.answer_many` takes
+    // them: the response names them in none.
+    let answers: Vec<OneAnswer> = answers
+        .into_iter()
+        .map(|(part, value)| OneAnswer { ask: ask.id.clone(), part, value, note: String::new(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), expect_rev: None })
+        .collect();
+    let ordered = in_reading_order(&ask.parts, &answers.iter().collect::<Vec<_>>());
+    for (n, one) in ordered.iter().enumerate() {
         answer_part(
             ctx,
             &mut ask,
-            part,
-            value,
+            &one.part,
+            &one.value,
             "",
             Noted::NONE,
             "thread",
             &Answerer::Member(member.clone()),
             None,
             None,
-            &[],
+            &ordered[n + 1..],
         )?;
     }
     kept_together(&before, &ask)?;

@@ -357,6 +357,29 @@ fn an_outcome_and_a_routine_ride_in_a_bundle() {
     assert!(cited(&w));
 }
 
+/// A no given last still makes what was said yes to before it, answered one
+/// at a time or all in one step.
+#[test]
+fn a_no_to_the_last_routine_of_a_bundle_makes_the_others() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let hive = w.hive(&launch);
+    let routine = |name: &str| json!({ "change": { "name": "routine.propose", "args": { "scope": { "kind": "project", "project": launch }, "name": name, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sum up the week's reading" } } }, "why": "" });
+    let made = |w: &World, name: &str| w.store.all::<Routine>().unwrap().iter().filter(|r| r.name == name).count();
+
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![routine("Weekly digest"), routine("Daily digest")], true)));
+    w.ok(w.member(), answer(&ask, "c1", AnswerValue::Yes));
+    assert_eq!(made(&w, "Weekly digest"), 0, "waits for the other");
+    w.ok(w.member(), answer(&ask, "c2", AnswerValue::No));
+    assert_eq!((made(&w, "Weekly digest"), made(&w, "Daily digest")), (1, 0));
+
+    let ask = raised(&w.ok(World::agent(&hive), propose(vec![routine("Monthly digest"), routine("Hourly digest")], true)));
+    let answers = json!([{ "ask": ask.id, "part": "c1", "value": { "kind": "yes" } }, { "ask": ask.id, "part": "c2", "value": { "kind": "no" } }]);
+    let done = w.ok(w.member(), command("ask.answer_many", json!({ "answers": answers, "through": "web" })));
+    assert_eq!((made(&w, "Monthly digest"), made(&w, "Hourly digest")), (1, 0));
+    assert_eq!(events_of(&done.events, EventKind::RoutineDeclined).len(), 1);
+}
+
 /// Two yeses of different kinds in one bundle are one bundle: a role
 /// changed since stops the outcome that rode with it too, and nothing is
 /// made.

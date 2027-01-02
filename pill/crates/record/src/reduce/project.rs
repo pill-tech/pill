@@ -2355,4 +2355,57 @@ mod tests {
             })
             .unwrap();
     }
+
+    /// Answers given together that answer every required part, then open
+    /// another, make nothing on the way: it is made once that one is answered.
+    #[test]
+    fn a_setup_that_goes_together_waits_for_a_part_the_same_batch_opens() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let member = Actor::Member { member: owner };
+        let mut n = 0;
+        let mut apply = |store: &mut SqliteStore, actor: Actor, command: serde_json::Value| {
+            n += 1;
+            store.apply(&Envelope::new(format!("c{n}"), actor, serde_json::from_value(command).unwrap()), 1).unwrap_or_else(|why| panic!("{why:?}")).output
+        };
+        let Output::Created { row } = apply(&mut store, member.clone(), json!({ "name": "thread.create", "args": { "title": "Plan the week" } })) else {
+            panic!("no thread")
+        };
+        let thread = Actor::Thread { thread: row.id.parse().unwrap() };
+        let context = "The member keeps the books for a small studio and asked for help closing each month on time.";
+        let Output::Raised { ask } = apply(&mut store, thread, json!({ "name": "project.propose", "args": { "name": "Books", "context": context } })) else {
+            panic!("not asked")
+        };
+        let setup = ask.parts[0].id.clone();
+        let mut bundle = (*ask).clone();
+        bundle.together = true;
+        let mut part = |fields: serde_json::Value, required: bool, when: Option<serde_json::Value>| {
+            let mut new = bundle.parts[0].clone();
+            new.id = fields["id"].as_str().unwrap().into();
+            new.spec = serde_json::from_value(fields).unwrap();
+            new.required = required;
+            new.when = when.map(|when| serde_json::from_value(when).unwrap());
+            bundle.parts.push(new);
+        };
+        part(json!({ "id": "more", "kind": "text", "question": "Anything else?" }), false, None);
+        part(json!({ "id": "words", "kind": "text", "question": "What should it start with?" }), true, Some(json!({ "answered": { "part": "more" } })));
+
+        store
+            .in_test_ctx(member, |ctx| {
+                let books = |ctx: &Ctx| ctx.count(RowKind::Project, "json_extract(body, '$.name') = 'Books'", &[]);
+                ctx.put(&mut bundle)?;
+                let id = bundle.id.clone();
+                let answers = json!([{ "ask": id, "part": setup, "value": { "kind": "yes" } }, { "ask": id, "part": "more", "value": { "kind": "text", "text": "Yes" } }]);
+                super::super::run(ctx, &serde_json::from_value(json!({ "name": "ask.answer_many", "args": { "answers": answers, "through": "the app" } })).unwrap())?;
+                let half: Ask = ctx.need(id.as_str())?;
+                assert_eq!(half.state, AskState::Open);
+                assert!(half.parts[0].answer.as_ref().is_some_and(|given| given.used.is_none()), "its yes waits for the part just opened");
+                assert_eq!(books(ctx)?, 0);
+                let done = answered_with(ctx, &id, "words", AnswerValue::Text { text: "Close December".into() })?;
+                assert_eq!(done.state, AskState::Answered);
+                assert_eq!(books(ctx)?, 1, "made once, by the words");
+                Ok(())
+            })
+            .unwrap();
+    }
 }

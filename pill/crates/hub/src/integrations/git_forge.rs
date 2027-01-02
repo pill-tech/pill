@@ -1561,7 +1561,7 @@ pub fn open_part<'a>(ask: &'a Ask, part: &str, expect_rev: Option<Revision>, mem
         return Err(Rejected::invalid(format!("the ask has no part `{part}`")));
     };
     if !ask.part_is_active(part) {
-        return Err(Rejected::conflict("that part is not active under the current answers"));
+        return Err(Rejected::conflict(format!("that part (`{part}`) is not active under the current answers")));
     }
     if found.answer.is_some() {
         return Err(Rejected::conflict("that part is answered already"));

@@ -2117,12 +2117,15 @@ pub(crate) fn proposal_part(ctx: &mut Ctx, a: &RoutineCreate, except: Option<&As
 /// ask, against the thread and the name. In an ask whose parts go together
 /// (a bundle from `settings.propose`), nothing is made until every required
 /// part is answered, then each routine said yes to is; and none when the
-/// bundle's settings will be stopped whole (`setting::together_lapses`).
+/// bundle's settings will be stopped whole (`setting::together_lapses`). Not
+/// `made_now`: another answer given with it is still to be taken, and the
+/// last makes them.
 pub(crate) fn proposal_answered(
     ctx: &mut Ctx,
     ask: &mut Ask,
     part: &str,
     value: &AnswerValue,
+    made_now: bool,
 ) -> R<()> {
     let ask_ref = ctx::row_ref(&*ask);
     let Some(at) = ask.parts.iter().position(|p| p.id == part) else {
@@ -2134,10 +2137,13 @@ pub(crate) fn proposal_answered(
             ask_ref,
             json!({ "thread": ask.thread, "name": proposed.name }),
         );
-        return Ok(());
+        // A no given last still makes the routines said yes to before it.
+        if !ask.together {
+            return Ok(());
+        }
     }
     if ask.together {
-        if !super::setting::together_ready(ask) || super::setting::together_lapses(ctx, ask)? {
+        if !made_now || !super::setting::together_ready(ask) || super::setting::together_lapses(ctx, ask)? {
             return Ok(());
         }
         let yeses: Vec<usize> = ask

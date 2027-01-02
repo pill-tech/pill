@@ -94,13 +94,13 @@ export function lostIn(parts: Part[], go: readonly Sent[], pid: string, asked: R
 /** The most states tried for an order: every one of nine answers', and an end to it on an ask with more. */
 const TRIES = 512;
 
-/** `go` in an order that loses none of it, the nearest to the one given; null when there is none. */
-function keepingOrder(parts: Part[], go: readonly Sent[], press: Sent, asked: ReadonlySet<string>, stays: ReadonlySet<string>): Sent[] | null {
+/** `go`, then `press` if any, in an order that loses none of it, the nearest to the one given; null when there is none. */
+function keepingOrder<S extends Sent>(parts: Part[], go: readonly S[], press: Sent | null, asked: ReadonlySet<string>, stays: ReadonlySet<string>): S[] | null {
   const kept = keptOf(parts, go, asked);
   // Where the same answers stand, what is left goes the same way, whatever order they came in: tried once.
   const tried = new Set<string>();
-  const walk = (rows: Part[], left: readonly Sent[]): Sent[] | null => {
-    if (!left.length) return lossOf(rows, [], press, asked, stays) ? null : [];
+  const walk = (rows: Part[], left: readonly S[]): S[] | null => {
+    if (!left.length) return press && lossOf(rows, [], press, asked, stays) ? null : [];
     const at = JSON.stringify([left.map((a) => a.id), rows.filter((p) => p.answer).map(idOf)]);
     if (tried.has(at) || tried.size >= TRIES) return null;
     tried.add(at);
@@ -112,6 +112,19 @@ function keepingOrder(parts: Part[], go: readonly Sent[], press: Sent, asked: Re
     return null;
   };
   return walk(parts, go);
+}
+
+/**
+ * `answers` to one ask in the order to send them one at a time, for an ask the hub takes only part by part: the nearest to
+ * the one given in which it takes every one and clears none of them, nor one given before that is still asked after them
+ * all. As given when no order does: the hub then says which it does not take.
+ */
+export function inKeptOrder<A extends { part: string; value: unknown }>(parts: Part[], answers: readonly A[]): A[] {
+  const go = answers.map((a) => ({ id: a.part, value: a.value as Value, a }));
+  const sent = new Map(go.map((s) => [s.id, s.value]));
+  const after = activePartIds(parts, (id) => sent.get(id) ?? null);
+  const order = keepingOrder(parts, go, null, after, after) ?? keepingOrder(parts, go, null, new Set(), after) ?? go;
+  return order.map((s) => s.a);
 }
 
 /**
