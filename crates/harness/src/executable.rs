@@ -209,12 +209,29 @@ pub fn newest_candidate(candidates: Vec<PathBuf>) -> Option<PathBuf> {
 /// The version of one of several candidates: read off a managed wrapper,
 /// whichever harness it is of, while all it names is still there
 /// ([`ManagedWrapper::intact`]: one that cannot start never wins over one
-/// that can); any other is asked ([`binary_version`]).
+/// that can); any other is asked ([`binary_version`]). A Muse wrapper's
+/// release is taken without its build, as `muse --version` is read.
 fn candidate_version(path: &Path) -> Option<semver::Version> {
     small_text(path)
         .filter(|text| managed_wrapper_in(text).is_some_and(|wrapper| wrapper.intact()))
-        .and_then(|text| managed_version_in(&text, None))
+        .and_then(|text| {
+            managed_version_in(&text, Some("muse"))
+                .map(without_muse_build)
+                .or_else(|| managed_version_in(&text, None))
+        })
         .or_else(|| binary_version(path))
+}
+
+/// `version` without the build Muse numbers a release by (`-R<n>[.<m>]`).
+/// It is no pre-release, though SemVer ranks it as one: `muse --version`
+/// says `Muse Code 1.5.5 (1.5.5-R11585.1)`, read as 1.5.5, which the same
+/// build's whole version would lose to.
+fn without_muse_build(mut version: semver::Version) -> semver::Version {
+    let build = version.pre.strip_prefix('R');
+    if build.is_some_and(|build| build.starts_with(|c: char| c.is_ascii_digit())) {
+        version.pre = semver::Prerelease::EMPTY;
+    }
+    version
 }
 
 type VersionKey = (PathBuf, Option<std::time::SystemTime>, u64);
@@ -1359,6 +1376,46 @@ mod tests {
         std::fs::remove_file(&node).unwrap();
         assert_eq!(newest_candidate(vec![new, own.clone()]), Some(own));
         assert_eq!(ran("new"), 1);
+    }
+
+    /// Muse's pin names its build (`1.5.5-R11585.1`), its `--version` is read
+    /// as the release alone: the managed one is no older than the person's
+    /// own of the same release, and no build of a release beats another.
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_muse_ties_with_the_persons_own_of_its_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = |name: &str, head: &str, said: &str| {
+            let cli = dir.path().join(name).join("muse");
+            std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+            exec_ready_source(&cli, format!("#!/bin/sh\n{head}echo x >> '{}.calls'\necho '{said}'\n", dir.path().join(name).display()));
+            cli
+        };
+        let ran = |name: &str| dir.path().join(format!("{name}.calls")).exists();
+        let target = dir.path().join("muse-program");
+        std::fs::write(&target, "").unwrap();
+        let managed = |name: &str, harness: &str, version: &str| {
+            let head = format!("{MANAGED_WRAPPER_OF}{harness} {version} sha512-x\n{MANAGED_WRAPPER_TARGET}{}\n", target.display());
+            command(name, &head, &format!("Muse Code 1.5.5 ({version})"))
+        };
+        let ours = managed("ours", "muse", "1.5.5-R11585.1");
+        let same = command("same", "", "Muse Code 1.5.5 (1.5.5-R11585.1)");
+        let newer = command("newer", "", "Muse Code 1.5.6 (1.5.6-R11600.1)");
+        assert_eq!(newest_candidate(vec![ours.clone(), same.clone()]), Some(ours.clone()), "the first of equals");
+        assert_eq!(newest_candidate(vec![same.clone(), ours.clone()]), Some(same), "the first of equals");
+        assert_eq!(newest_candidate(vec![ours.clone(), newer.clone()]), Some(newer), "a newer release still wins");
+
+        let other = managed("other", "muse", "1.5.5-R9999.1");
+        assert_eq!(newest_candidate(vec![ours.clone(), other.clone()]), Some(ours.clone()));
+        assert_eq!(newest_candidate(vec![other.clone(), ours]), Some(other));
+        assert!(!ran("ours") && !ran("other"), "read, not run");
+
+        // A real pre-release, and another harness's, still rank below.
+        for (name, harness, version) in [("beta", "muse", "1.5.5-beta.1"), ("codex", "codex", "1.5.5-R1.1")] {
+            let early = managed(name, harness, version);
+            let release = command(&format!("{name}-own"), "", "1.5.5");
+            assert_eq!(newest_candidate(vec![early, release.clone()]), Some(release), "{name}");
+        }
     }
 
     #[cfg(unix)]
