@@ -1220,7 +1220,7 @@ fn release_live_on_exit(node: &Node, thread: &ThreadId, chat: &str) {
     if !releases_live_on_exit(closing, node.engine.turn_running(chat), node.engine.holds_work(chat), node.engine.holds_model_work(chat)) {
         return;
     }
-    match node.store().release_live(thread) {
+    match aside(|| node.store().release_live(thread)) {
         Ok(true) => tracing::info!(%thread, "the thread's follower ended with no turn open: no longer followed at the next start"),
         Ok(false) => {}
         Err(err) => tracing::warn!(%thread, error = %err, "the thread's follower ended, and could not mark it no longer followed"),
@@ -1466,7 +1466,7 @@ impl Moving<'_> {
     /// own ahead of the handoff's, which has yet to tell the agent what came
     /// before.
     pub(crate) fn to(self, from: &str, chat: &str, at: u64, drains: bool) -> anyhow::Result<()> {
-        self.node.store().set_thread_chat_at(self.thread, chat, at)?;
+        aside(|| self.node.store().set_thread_chat_at(self.thread, chat, at))?;
         Threads::flag(&self.node.threads.for_next_turn, self.thread, true);
         // Left ([`leaving`]): from here the store says where it runs.
         self.node.threads.left(self.thread);
@@ -1797,7 +1797,7 @@ fn watch_steer(node: &Arc<Node>, thread: &ThreadId, chat: &str, message: &Messag
             if !node.threads.watching_steer(&thread, &message.id, &command) {
                 return;
             }
-            let verdict = match node.store().thread(&thread) {
+            let verdict = match aside(|| node.store().thread(&thread)) {
                 Ok(None) => Some(Verdict::ThreadGone),
                 Err(err) => match unread.look(tokio::time::Instant::now(), by) {
                     UnreadLook::GiveUp => {
@@ -3101,7 +3101,7 @@ pub async fn drop_held_for_fork(node: &Arc<Node>, row: &ThreadRow) {
         // Nor is a steer given the replaced version held again, here or
         // after a restart.
         take_unconfirmed(node, &row.thread);
-        if let Err(err) = node.store().forget_all_untaken(&row.thread) {
+        if let Err(err) = aside(|| node.store().forget_all_untaken(&row.thread)) {
             tracing::warn!(thread = %row.thread, error = %err, "the messages given the replaced version past an action could not be noted dropped: a restart holds them again");
         }
         Threads::flag(&node.threads.for_next_turn, &row.thread, false);
@@ -3110,7 +3110,7 @@ pub async fn drop_held_for_fork(node: &Arc<Node>, row: &ThreadRow) {
             if turn_only(&row.thread, message) {
                 missed(node, row, message, "the version of the thread it was sent into was replaced by an edit")
             } else {
-                node.store().message_arrived(&row.thread, &message.id)
+                aside(|| node.store().message_arrived(&row.thread, &message.id))
             }
         };
         // A steer of the replaced version whose engine's word is still
@@ -8369,6 +8369,107 @@ mod held_across_a_move {
         note(&node, thread, Note::Held);
         until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
     }
+
+    /// Moving a thread to another chat, and the turn that takes a slot left
+    /// draining up again, ask the store on their way. With it held by another
+    /// at any of it, the rest of the runtime goes on, here on its one worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_move_asks_of_a_held_store_stalls_nothing_else() {
+        use crate::held_store::{stalled, steps, ticking};
+        let place = Place::new("move-held");
+        let node = place.node().await;
+        let ticks = ticking();
+        let asked = |looks: &[(String, bool)], expected: &[&str]| {
+            for at in expected {
+                assert!(looks.iter().any(|(from, _)| from.starts_with(at)), "{at}: {looks:?}");
+            }
+            assert!(stalled(looks).is_empty(), "{looks:?}");
+        };
+
+        let (old, new) = two_chats(&place, &node, "moves").await;
+        let (on, of, to) = (node.clone(), old.clone(), new.chat.clone());
+        let (moved, looks) = steps(&node, &ticks, async move { moving(&on, &of.thread).await.to(&of.chat, &to, 0, false) }).await;
+        moved.unwrap();
+        asked(&looks, &["store::Store::set_thread_chat_at < threads::Moving::to"]);
+        assert_eq!(node.store().thread(&old.thread).unwrap().unwrap().chat, new.chat);
+
+        let (old, new, order) = switches_back(&place, &node, "back").await;
+        made(&node, &old).await;
+        let on = node.clone();
+        let (gave, looks) = steps(&node, &ticks, async move { crate::drive::start_for_test(&on, order).await }).await;
+        gave.unwrap();
+        asked(&looks, &["store::Store::promote_slot < drive::start_noting", "store::Store::set_thread_chat_at < threads::Moving::to"]);
+        assert_eq!(node.store().thread(&old.thread).unwrap().unwrap().chat, new.chat);
+        let _ = node.engine.end_processes(&new.chat).await;
+        node.engine.shutdown().await;
+    }
+
+    /// As [`what_a_move_asks_of_a_held_store_stalls_nothing_else`], for the
+    /// turn that leaves its thread's harness draining: told apart up to the
+    /// move, which is refused, so the other harness is never started.
+    ///
+    /// In a process of its own, as
+    /// [`a_chat_is_left_draining_only_once_the_release_under_way_is_over`].
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_leaving_a_harness_draining_asks_of_a_held_store_stalls_nothing_else() {
+        use crate::held_store::{stalled, steps, ticking};
+        const OWN: &str = "PILL_TEST_DRAINS_UNDER_A_HELD_STORE";
+        if std::env::var_os(OWN).is_none() {
+            let never = std::env::temp_dir().join(format!("pill-agent-never-done-{}", uuid::Uuid::new_v4()));
+            let ran = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "threads::held_across_a_move::what_leaving_a_harness_draining_asks_of_a_held_store_stalls_nothing_else", "--nocapture"])
+                .env(OWN, "1")
+                .env("ZERON_MOCK_BACKGROUND_AGENT", never)
+                .env("ZERON_MOCK_DELAY_MS", "600000")
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&ran.stderr));
+            return;
+        }
+        let place = Place::new("drains-held");
+        let node = place.node().await;
+        let old = place.thread(node.store(), "drains", None);
+        made(&node, &old).await;
+        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": old.folder, "sandbox": "workspace-write", "autoApprove": true, "access": "full-access", "resume": null });
+        node.engine.call(engine::CALL_COMMAND, json!({ "chatId": old.chat, "command": { "kind": "run", "messageId": uuid::Uuid::new_v4().to_string(), "request": request } })).await.unwrap();
+        until("a turn runs, with work in the background", async || node.engine.turn_running(&old.chat) && node.engine.holds_work(&old.chat)).await;
+        let _told = claim_follower(&node.threads, &old.thread, || Ok(true)).unwrap();
+        node.store().hold_db_for_test().execute_batch("CREATE TRIGGER kept_chat BEFORE UPDATE OF chat ON threads BEGIN SELECT RAISE(ABORT, 'its chat is kept'); END;").unwrap();
+        let slot = pill_proto::wire::foreground_slot("devin");
+        let order: pill_proto::wire::StartTurn = serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "thread": old.thread,
+            "message": { "id": "m1", "from": { "kind": "system" }, "text": "go on" },
+            "token": "a-token",
+            "ask_before": pill_proto::wire::AskBefore::Nothing,
+            "harness": "devin",
+            "slot_id": slot,
+            "generation": 7,
+            "handoff": { "generation": 7, "from_harness": "mock", "to_harness": "devin", "from_slot": pill_proto::wire::foreground_slot("mock"), "to_slot": slot, "earlier": "Member: hi", "carried_tokens": 1, "thread_version": 1, "through_seq": 3, "drains": true },
+        }))
+        .unwrap();
+        let ticks = ticking();
+        let on = node.clone();
+        let (gave, looks) = steps(&node, &ticks, async move { crate::drive::start_for_test(&on, order).await }).await;
+        let refused = gave.expect_err("its chat is kept");
+        for at in [
+            "store::Store::harness_generation < drive::start_noting",
+            "store::Store::draining_slots < drive::start_noting",
+            "store::Store::harness_session < drive::start_noting",
+            "store::Store::set_harness_session < drive::start_noting",
+            "store::Store::retire_tools_key < drive::start_noting",
+            "store::Store::set_slot_drain < drive::start_noting",
+            "store::Store::set_thread_chat_at < threads::Moving::to",
+        ] {
+            assert!(looks.iter().any(|(from, _)| from.starts_with(at)), "{at}: {refused:#}: {looks:?}");
+        }
+        assert!(stalled(&looks).is_empty(), "{looks:?}");
+        let _ = node.engine.end_processes(&old.chat).await;
+        node.engine.shutdown().await;
+    }
 }
 
 #[cfg(test)]
@@ -8913,6 +9014,48 @@ mod kept_off_the_workers {
         )
         .await;
         assert_eq!(claimed, Beside { over: false, stalled: false });
+        node.engine.shutdown().await;
+    }
+
+    /// What a thread's follower, the watch of a steer and an edited message's
+    /// fork ask of the store on their way. With it held by another at any of
+    /// them, the rest of the runtime goes on, here on its one worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_steers_watch_and_a_fork_ask_of_a_held_store_stalls_nothing_else() {
+        let place = Place::new("watch-held");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "watched", None);
+        chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let ticks = ticking();
+
+        let (on, of) = (node.clone(), row.clone());
+        let ((), looks) = steps(&node, &ticks, async move { release_live_on_exit(&on, &of.thread, &of.chat) }).await;
+        assert!(looks.iter().any(|(from, _)| from.starts_with("store::Store::release_live < threads::release_live_on_exit")), "{looks:?}");
+        assert!(stalled(&looks).is_empty(), "{looks:?}");
+
+        // Held for the version the edit replaces.
+        let dropped = message("d1", true);
+        node.store().add_message(&row.thread, &dropped).unwrap();
+        node.threads.held.lock(&row.thread).await.push_back(dropped);
+        let (on, of) = (node.clone(), row.clone());
+        let ((), looks) = steps(&node, &ticks, async move { drop_held_for_fork(&on, &of).await }).await;
+        for at in ["store::Store::forget_all_untaken < threads::drop_held_for_fork", "store::Store::message_arrived < threads::drop_held_for_fork"] {
+            assert!(looks.iter().any(|(from, _)| from.starts_with(at)), "{at}: {looks:?}");
+        }
+        assert!(stalled(&looks).is_empty(), "{looks:?}");
+        assert!(node.threads.held.lock(&row.thread).await.is_empty(), "dropped");
+
+        // A task of its own, until the engine says what came of the steer.
+        let watched = message("s1", true);
+        node.store().add_message(&row.thread, &watched).unwrap();
+        node.threads.begin_steer_watch(&row.thread, &watched, "c1");
+        let next = next_at(&node, "store::Store::thread < threads::watch_steer");
+        watch_steer(&node, &row.thread, &row.chat, &watched, "c1", SteerWatch { hold_again: false, listed: false, past_action: false });
+        let look = next.held(&node);
+        let stood_still = stalls(&ticks);
+        assert!(look.waits(), "the watch waits for the store still");
+        drop(look);
+        assert!(!stood_still, "a steer's watch");
         node.engine.shutdown().await;
     }
 }

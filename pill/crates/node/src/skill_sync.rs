@@ -1353,11 +1353,11 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
     // a home of its own the node made, should that go: read only when the
     // thread has such a folder.
     let sessions = if crate::harness_tools::thread_own(&paths, row.thread.as_str()).join(crate::harness_tools::HUB_OVERLAYS).symlink_metadata().is_ok() {
-        antigravity_sessions(node, &row.thread)
+        crate::vm::driver::aside(|| antigravity_sessions(node, &row.thread))
     } else {
         Some(Vec::new())
     };
-    let made = node.shared.made_worktree(&row.thread);
+    let made = crate::vm::driver::aside(|| node.shared.made_worktree(&row.thread));
     let (row, cache) = (row.clone(), node.clone());
     let laid = tokio::task::spawn_blocking(move || lay_out_on_disk(&fetched, fetched_any, &row, &settings, &paths, sandbox_server, hub_skills, &cache.skill_cache, sessions.as_deref(), made.as_ref())).await;
     match laid {

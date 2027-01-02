@@ -130,7 +130,7 @@ pub async fn vm_held_by_drains(node: &Arc<Node>, thread: &ThreadId, chat: &str, 
 async fn vm_held_by_drains_by(node: &Arc<Node>, thread: &ThreadId, chat: &str, taken_up: Option<&str>, to_harness: &str, works: impl Fn(&str) -> bool) -> anyhow::Result<Option<String>> {
     let until = tokio::time::Instant::now() + DRAIN_SETTLES_WITHIN;
     loop {
-        let mut others = node.store().draining_slots(thread)?;
+        let mut others = crate::vm::driver::aside(|| node.store().draining_slots(thread))?;
         others.retain(|slot| slot.chat_id != chat && Some(slot.slot_id.as_str()) != taken_up && node.engine.has_process(&slot.chat_id));
         let working: Vec<&str> = others.iter().filter(|slot| works(&slot.chat_id)).map(|slot| slot.harness.as_str()).collect();
         if !working.is_empty() {
@@ -145,7 +145,7 @@ async fn vm_held_by_drains_by(node: &Arc<Node>, thread: &ThreadId, chat: &str, t
         }
         if tokio::time::Instant::now() >= until {
             for slot in others {
-                let tasks = node.store().slot_drain(thread, &slot.slot_id)?.map(|drain| drain.tasks).unwrap_or_default();
+                let tasks = crate::vm::driver::aside(|| node.store().slot_drain(thread, &slot.slot_id))?.map(|drain| drain.tasks).unwrap_or_default();
                 end_drain(node, thread, &slot.slot_id, &slot.chat_id, &slot.harness, &tasks, &[], DrainEnd::Finished).await;
             }
             return Ok(None);
@@ -512,7 +512,7 @@ pub fn watch_drain(node: &Arc<Node>, thread: ThreadId, slot_id: String, chat: St
             // Taken up again as the foreground (a switch back): watched no
             // longer, its process the thread's again. Its thread forgotten
             // here: its process goes with it.
-            match node.store().harness_session(&thread, &slot_id) {
+            match crate::vm::driver::aside(|| node.store().harness_session(&thread, &slot_id)) {
                 Ok(Some(slot)) if slot.state == HarnessSlotState::Draining => {}
                 Ok(Some(_)) => return,
                 Ok(None) => {
@@ -561,14 +561,14 @@ pub fn watch_drain(node: &Arc<Node>, thread: ThreadId, slot_id: String, chat: St
 /// forgotten, and the hub told so its lease goes.
 #[allow(clippy::too_many_arguments)]
 pub async fn end_drain(node: &Arc<Node>, thread: &ThreadId, slot_id: &str, chat: &str, harness: &str, tasks: &[DrainedTask], tails: &[(String, String)], how: DrainEnd) {
-    let slot = node.store().harness_session(thread, slot_id).ok().flatten();
+    let slot = crate::vm::driver::aside(|| node.store().harness_session(thread, slot_id)).ok().flatten();
     let generation = slot.as_ref().map_or(0, |slot| slot.generation);
-    let key = node.store().slot_drain(thread, slot_id).ok().flatten().and_then(|drain| drain.tools_key);
+    let key = crate::vm::driver::aside(|| node.store().slot_drain(thread, slot_id)).ok().flatten().and_then(|drain| drain.tools_key);
     let note = drained_note(harness, slot_id, tasks, tails, how);
     // Noted idle first, only while it still drains (Review 1 P2-3): a slot
     // taken up again meanwhile is the foreground now, and its process is
     // never ended from here.
-    match node.store().finish_drain(thread, slot_id, Some(&note), crate::node::now_ms()) {
+    match crate::vm::driver::aside(|| node.store().finish_drain(thread, slot_id, Some(&note), crate::node::now_ms())) {
         Ok(true) => {}
         Ok(false) => {
             tracing::info!(%thread, slot = slot_id, "a draining slot was taken up again before it ended: left as it is");
@@ -609,9 +609,9 @@ pub async fn end_drain(node: &Arc<Node>, thread: &ThreadId, slot_id: &str, chat:
 /// Ends every slot of `thread` still draining at once (Review 1 P2-8c): the
 /// member stopped the thread, or it was parked or removed.
 pub async fn end_drains_of(node: &Arc<Node>, thread: &ThreadId) {
-    let Ok(slots) = node.store().draining_slots(thread) else { return };
+    let Ok(slots) = crate::vm::driver::aside(|| node.store().draining_slots(thread)) else { return };
     for slot in slots {
-        let tasks = node.store().slot_drain(thread, &slot.slot_id).ok().flatten().map(|drain| drain.tasks).unwrap_or_default();
+        let tasks = crate::vm::driver::aside(|| node.store().slot_drain(thread, &slot.slot_id)).ok().flatten().map(|drain| drain.tasks).unwrap_or_default();
         end_drain(node, thread, &slot.slot_id, &slot.chat_id, &slot.harness, &tasks, &[], DrainEnd::Stopped).await;
     }
 }
@@ -1207,5 +1207,76 @@ mod tests {
             let run = tokio::runtime::Runtime::new().unwrap();
             assert_eq!(run.block_on(folder_drift(planted.root.to_str().unwrap())), ["git"]);
         });
+    }
+
+    /// A slot's drain asks the store as it is watched and as it is ended. With
+    /// the store held by another at any of it, the rest of the runtime goes
+    /// on, here on its one worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_drain_asks_of_a_held_store_stalls_nothing_else() {
+        use crate::held_store::{next_at, stalled, stalls, steps, ticking};
+        let place = crate::node::test_node::Place::new("drain-held");
+        let node = place.node().await;
+        let ticks = ticking();
+        let row = place.thread(node.store(), "drains", None);
+        let left = place.thread(node.store(), "left", None);
+        let drains = || {
+            let slot = HarnessSlot {
+                slot_id: pill_proto::wire::foreground_slot("mock"),
+                harness: "mock".into(),
+                chat_id: left.chat.clone(),
+                session_id: None,
+                cwd: None,
+                last_seen_seq: 0,
+                used_tokens: 0,
+                generation: 3,
+                state: HarnessSlotState::Draining,
+                updated_at: 10,
+                checkpoint: SlotCheckpoint::default(),
+            };
+            node.store().set_harness_session(&row.thread, &slot).unwrap();
+            node.store().set_slot_drain(&row.thread, &slot.slot_id, &SlotDrain { tasks: Vec::new(), tools_key: None, moved_to: "devin".into() }).unwrap();
+            slot
+        };
+        let ended = |slot: &HarnessSlot| node.store().harness_session(&row.thread, &slot.slot_id).unwrap().unwrap().state != HarnessSlotState::Draining;
+        let asked = |looks: &[(String, bool)], expected: &[&str]| {
+            for at in expected {
+                assert!(looks.iter().any(|(from, _)| from.starts_with(at)), "{at}: {looks:?}");
+            }
+            assert!(stalled(looks).is_empty(), "{looks:?}");
+        };
+
+        // Its process up still: at work, it holds the VM, and at rest it is
+        // ended once the time it has to settle is over.
+        let slot = drains();
+        crate::node::test_node::run_up(&node, &left).await;
+        let holds = |works: bool| {
+            let (on, of) = (node.clone(), row.thread.clone());
+            async move { vm_held_by_drains_by(&on, &of, "chat-next", None, "devin", |_| works).await }
+        };
+        let (held, looks) = steps(&node, &ticks, holds(true)).await;
+        assert!(held.unwrap().is_some(), "it still works there");
+        asked(&looks, &["store::Store::draining_slots < handoff::vm_held_by_drains_by"]);
+        let (held, looks) = steps(&node, &ticks, holds(false)).await;
+        assert_eq!(held.unwrap(), None);
+        asked(&looks, &["store::Store::slot_drain < handoff::vm_held_by_drains_by", "store::Store::harness_session < handoff::end_drain", "store::Store::slot_drain < handoff::end_drain", "store::Store::finish_drain < handoff::end_drain"]);
+        assert!(ended(&slot));
+
+        let slot = drains();
+        let (on, of) = (node.clone(), row.thread.clone());
+        let ((), looks) = steps(&node, &ticks, async move { end_drains_of(&on, &of).await }).await;
+        asked(&looks, &["store::Store::draining_slots < handoff::end_drains_of", "store::Store::slot_drain < handoff::end_drains_of"]);
+        assert!(ended(&slot));
+
+        // Watched by a task of its own.
+        let slot = drains();
+        let next = next_at(&node, "store::Store::harness_session < handoff::watch_drain");
+        watch_drain(&node, row.thread.clone(), slot.slot_id.clone(), slot.chat_id.clone(), slot.harness.clone());
+        let look = next.held(&node);
+        let stood_still = stalls(&ticks);
+        assert!(look.waits(), "the watch waits for the store still");
+        drop(look);
+        assert!(!stood_still, "a drain's watch");
+        node.engine.shutdown().await;
     }
 }

@@ -544,7 +544,7 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, mut raw: String, sessi
         // reconnect, or done before the node stopped) is not a new stop, and
         // never cuts a later turn's start.
         HubFrame::Interrupt(ThreadOrder { id, thread }) | HubFrame::EndThread(ThreadOrder { id, thread }) | HubFrame::ArchiveThread(ArchiveThread { id, thread, .. })
-            if !matches!(node.store().done(id), Ok(Some(_))) =>
+            if !matches!(aside(|| node.store().done(id)), Ok(Some(_))) =>
         {
             node.staging_stops.stop_once(id, thread);
         }
@@ -618,7 +618,7 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, mut raw: String, sessi
         // What the machine a thread here drives said of it, written in the
         // thread's own list: only computer use's own.
         HubFrame::CuaEntry(said) => {
-            if said.is_cua() && node.store().thread(&said.thread).ok().flatten().is_some() {
+            if said.is_cua() && aside(|| node.store().thread(&said.thread)).ok().flatten().is_some() {
                 threads::note(node, &said.thread, threads::Note::Cua { key: said.key, open: said.open, entry: Box::new(said.entry) });
             }
             return;
@@ -1175,9 +1175,9 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
     // list is done then. One done already (its list let go since) is
     // answered with what it came to.
     if let HubFrame::ToolsRef(order) = &frame
-        && !node.store().has_catalog(&order.hash).unwrap_or(false)
+        && !aside(|| node.store().has_catalog(&order.hash)).unwrap_or(false)
     {
-        if let Ok(Some((ok, error))) = node.store().done(&id) {
+        if let Ok(Some((ok, error))) = aside(|| node.store().done(&id)) {
             let stopped = stopped_by(ok, error.as_deref());
             node.link.send(NodeFrame::Applied(Applied { id, ok, error, stopped, rotated: false }));
             return;
@@ -1197,7 +1197,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
     };
     // Never a grant's token in the node's file ([`inbox_payload`]).
     let payload = inbox_payload(&frame, &raw);
-    let mut taken = node.store().take(&id, &payload, now_ms());
+    let mut taken = aside(|| node.store().take(&id, &payload, now_ms()));
     // A harness's install that failed (no network, a laptop closed) or whose
     // harness is gone since, or is an Antigravity server older than the node
     // keeps, is tried again when the hub asks again: its id is the harness's
@@ -1207,7 +1207,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         && (!*ok || !order_stands(node, &order.harness).await)
     {
         tracing::info!(harness = %order.harness, order = %id, installed_before = *ok, "the hub asks again for a harness that is not here: it is installed again");
-        taken = node.store().take_again(&id, &payload, now_ms()).map(|()| Inbox::New);
+        taken = aside(|| node.store().take_again(&id, &payload, now_ms())).map(|()| Inbox::New);
     }
     match taken {
         Ok(Inbox::Done { ok, error, rotated }) => {
@@ -1485,7 +1485,7 @@ fn stopped_by(ok: bool, error: Option<&str>) -> bool {
 /// asked for it and it could not be made (the turn piped right behind it
 /// fails with that reason), else that the node has no such thread.
 fn row_of(node: &Node, thread: &ThreadId) -> anyhow::Result<ThreadRow> {
-    node.store().thread(thread)?.ok_or_else(|| match node.lanes.unmade(thread) {
+    aside(|| node.store().thread(thread))?.ok_or_else(|| match node.lanes.unmade(thread) {
         Some(why) => anyhow::anyhow!("the thread could not be created: {why}"),
         None => anyhow::anyhow!("this node has no thread {thread}"),
     })
@@ -1752,7 +1752,7 @@ where
 /// takes its sandbox from the chat, never from the run, so a leave that
 /// meets this refuses the run and the sweep counts the helper as failed.
 pub(crate) async fn helper_read_only(node: &Node, helper: &ThreadRow) -> anyhow::Result<bool> {
-    let newly = node.store().set_reads_only(&helper.thread, true)?;
+    let newly = aside(|| node.store().set_reads_only(&helper.thread, true))?;
     reconcile_chat_config(node, helper).await?;
     if newly {
         let ended = node.engine.end_processes(&helper.chat).await?;
@@ -1816,12 +1816,13 @@ async fn make_in_engine(node: &Node, row: &ThreadRow) -> anyhow::Result<()> {
 /// so a link swapped in between can never fail what the caller would
 /// rather skip ([`put_back`]).
 async fn make_checked_in_engine(node: &Node, row: &ThreadRow) -> anyhow::Result<()> {
+    let reads_only = aside(|| node.store().reads_only(&row.thread))?;
     let create = json!({
         "op": "createChat",
         "chatId": row.chat,
         "deviceId": node.engine.device(),
         "cwd": row.folder,
-        "config": chat_config(row, node.store().reads_only(&row.thread)?),
+        "config": chat_config(row, reads_only),
     });
     node.engine.call(engine::CALL_CHANGE, create).await?;
     let name = json!({ "op": "renameChat", "chatId": row.chat, "title": row.title });
@@ -2057,9 +2058,9 @@ enum GiveOutcome {
 /// to fail the turn.
 fn settle_lazy_note(store: &crate::store::Store, thread: &ThreadId, plan: LazyNotePlan, message: &str, given: &anyhow::Result<GiveOutcome>) {
     let noted = match (plan, given) {
-        (LazyNotePlan::Tell(Some(at)), Ok(GiveOutcome::Given)) => store.note_lazy_note(thread, at.compactions, at.resets, at.absorb_reset, message),
-        (LazyNotePlan::Tell(Some(at)), Ok(GiveOutcome::CancelledPending) | Err(_)) => store.mark_lazy_note_owed(thread, at.compactions, at.resets, at.absorb_reset, message),
-        (LazyNotePlan::Disarm { resets }, Ok(GiveOutcome::Given)) => store.disarm_lazy_note_absorb(thread, resets),
+        (LazyNotePlan::Tell(Some(at)), Ok(GiveOutcome::Given)) => aside(|| store.note_lazy_note(thread, at.compactions, at.resets, at.absorb_reset, message)),
+        (LazyNotePlan::Tell(Some(at)), Ok(GiveOutcome::CancelledPending) | Err(_)) => aside(|| store.mark_lazy_note_owed(thread, at.compactions, at.resets, at.absorb_reset, message)),
+        (LazyNotePlan::Disarm { resets }, Ok(GiveOutcome::Given)) => aside(|| store.disarm_lazy_note_absorb(thread, resets)),
         _ => return,
     };
     if let Err(err) = noted {
@@ -2112,8 +2113,8 @@ fn lazy_note_due(store: &crate::store::Store, harness: &str, thread: &ThreadId, 
     if !crate::lazy_tools::lazy(harness) {
         return LazyNotePlan::None;
     }
-    let new_session = new_session || !store.turned_before(thread, message).unwrap_or(true);
-    match (store.lazy_note_state(thread), store.lazy_note(thread)) {
+    let new_session = new_session || !aside(|| store.turned_before(thread, message)).unwrap_or(true);
+    match aside(|| (store.lazy_note_state(thread), store.lazy_note(thread))) {
         (Ok(state), Ok(last)) => {
             if lazy_note_owed(new_session, state.compactions, state.resets, last.as_ref(), message) {
                 LazyNotePlan::Tell(Some(LazyNoteAt { compactions: state.compactions, resets: state.resets, absorb_reset: lazy_note_absorbs(new_session, last.as_ref(), state.has_context) }))
@@ -3715,7 +3716,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // slot a handoff leaves, a rotation, a sign-in's or skills' restart)
     // sees the turn over, not a turn late. A turn the node still holds open
     // is not waited for at all ([`settle_ended_turn`]).
-    if node.store().message(&row.thread, &order.message.id)?.is_none() {
+    if aside(|| node.store().message(&row.thread, &order.message.id))?.is_none() {
         settle_ended_turn(node, &held.chat, &mut stopped, false, Some(&held.thread), Some("a turn said ended still reads as running after its wait: the next turn starts beside it")).await;
     }
     // Handed to another harness by the hub (`StartTurn::handoff`): checked
@@ -3747,9 +3748,9 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     if let Some(handoff) = handoff {
         let reads_only = match order.reads_only {
             Some(reads_only) => reads_only,
-            None => node.store().reads_only(&row.thread)?,
+            None => aside(|| node.store().reads_only(&row.thread))?,
         };
-        let newest = node.store().harness_generation(&row.thread)?;
+        let newest = aside(|| node.store().harness_generation(&row.thread))?;
         // Only background work holds the slot it leaves (Review 2 M11): a
         // turn still running in it is stopped where it stands if the slot
         // is left draining, else ended with its process (below).
@@ -3762,7 +3763,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         }
         let leaving_busy = harness_changed && holds;
         if leaving_busy && handoff.drains {
-            let draining_now = node.store().draining_slots(&row.thread)?.len();
+            let draining_now = aside(|| node.store().draining_slots(&row.thread))?.len();
             let isolated = order.isolated.is_some() || node.shared.vm.is_kept_in(row.thread.as_str());
             if let Some(why) = crate::handoff::drain_refusal(handoff, &held.harness, draining_now, isolated) {
                 tracing::warn!(thread = %row.thread, from = %held.harness, to = %row.harness, draining_now, "{why}");
@@ -3778,7 +3779,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // session and where it ran, at this handoff's generation, with its
         // checkpoint (NH-3); draining, where its work goes on.
         if harness_changed {
-            let live = node.store().harness_session(&row.thread, &handoff.to_slot)?.filter(|slot| slot.state == crate::store::HarnessSlotState::Draining && node.engine.has_process(&slot.chat_id));
+            let live = aside(|| node.store().harness_session(&row.thread, &handoff.to_slot))?.filter(|slot| slot.state == crate::store::HarnessSlotState::Draining && node.engine.has_process(&slot.chat_id));
             // A slot still draining is taken up again live only with a
             // bounded delta of what came since: its session holds the rest
             // already, and the whole conversation is never given it twice
@@ -3798,19 +3799,19 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
                     } else {
                         tracing::info!(thread = %row.thread, slot = %slot.slot_id, "a slot still draining is switched back to with no delta: what it drains is cut off, its harness starts afresh");
                     }
-                    let tasks = node.store().slot_drain(&row.thread, &slot.slot_id)?.map(|drain| drain.tasks).unwrap_or_default();
+                    let tasks = aside(|| node.store().slot_drain(&row.thread, &slot.slot_id))?.map(|drain| drain.tasks).unwrap_or_default();
                     crate::handoff::end_drain(node, &row.thread, &slot.slot_id, &slot.chat_id, &slot.harness, &tasks, &[], crate::handoff::DrainEnd::SwitchedBack).await;
                 }
                 (None, _) => {}
             }
             let from_slot = pill_proto::wire::foreground_slot(&held.harness);
-            let ran = node.store().harness_session(&row.thread, &from_slot)?.map(|slot| slot.checkpoint).unwrap_or_default();
+            let ran = aside(|| node.store().harness_session(&row.thread, &from_slot))?.map(|slot| slot.checkpoint).unwrap_or_default();
             let clean = !node.engine.turn_running(&held.chat);
             let mut left = crate::handoff::left_slot(handoff, &held.harness, &held.chat, node.engine.resume_session(&held.chat), &held.folder, now_ms(), &ran, clean);
             if drain {
                 left.state = crate::store::HarnessSlotState::Draining;
             }
-            node.store().set_harness_session(&row.thread, &left)?;
+            aside(|| node.store().set_harness_session(&row.thread, &left))?;
         }
     }
     // A version's fork that moves the thread to another harness too is
@@ -3819,7 +3820,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     if order.fork.is_some() && handoff.is_none() && harness_changed {
         let reads_only = match order.reads_only {
             Some(reads_only) => reads_only,
-            None => node.store().reads_only(&row.thread)?,
+            None => aside(|| node.store().reads_only(&row.thread))?,
         };
         if let Some(why) = crate::handoff::fork_refusal(&row.harness, reads_only, node.engine.holds_read_only(&row.harness), node.engine.holds_work(&held.chat)) {
             tracing::warn!(thread = %row.thread, from = %held.harness, to = %row.harness, "{why}");
@@ -3860,12 +3861,13 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             if !node.engine.stop_draining_turn(&held.chat) && node.engine.turn_running(&held.chat) {
                 tracing::warn!(thread = %row.thread, from = %held.harness, chat = %held.chat, "a turn still running in the harness it leaves could not be stopped in place: its tool calls are refused from now");
             }
-            let key = node.store().retire_tools_key(&row.thread)?;
+            let key = aside(|| node.store().retire_tools_key(&row.thread))?;
             if let Some(key) = &key {
                 node.shared.tools.mark_draining(key, &row.harness);
             }
             let tasks = node.engine.draining_work(&held.chat);
-            node.store().set_slot_drain(&row.thread, &from_slot, &crate::handoff::drain_of(tasks.clone(), key, &row.harness))?;
+            let drain = crate::handoff::drain_of(tasks.clone(), key, &row.harness);
+            aside(|| node.store().set_slot_drain(&row.thread, &from_slot, &drain))?;
             crate::handoff::watch_drain(node, row.thread.clone(), from_slot.clone(), held.chat.clone(), held.harness.clone());
             tracing::info!(thread = %row.thread, from = %held.harness, to = %row.harness, slot = %from_slot, tasks = tasks.len(), "the harness it leaves is left draining its background work");
         } else {
@@ -3905,7 +3907,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         if let Some((slot, _)) = &promoted {
             node.engine.set_draining(&slot.chat_id, false);
             let generation = handoff.map_or(slot.generation, |handoff| handoff.generation);
-            if let Some(key) = node.store().promote_slot(&row.thread, &slot.slot_id, generation, now_ms())? {
+            if let Some(key) = aside(|| node.store().promote_slot(&row.thread, &slot.slot_id, generation, now_ms()))? {
                 node.shared.tools.forget_draining(&key);
             }
             tracing::info!(thread = %row.thread, slot = %slot.slot_id, chat = %slot.chat_id, "a slot still draining is taken up again as the foreground");
@@ -3920,14 +3922,14 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // makes it the foreground under this turn's own fingerprint, workspace
     // and chat, with nothing left to weigh them against.
     let left_slot = match handoff {
-        Some(handoff) if handoff.delta.is_some() && promoted.is_none() => node.store().harness_session(&row.thread, &handoff.to_slot)?,
+        Some(handoff) if handoff.delta.is_some() && promoted.is_none() => aside(|| node.store().harness_session(&row.thread, &handoff.to_slot))?,
         _ => None,
     };
     // What the slot this turn runs in runs under, and where (NH-3): its
     // checkpoint's fingerprint and workspace when it is next left.
     if let Some(slot) = &order.slot_id {
         let incarnation = crate::handoff::workspace_incarnation(&row.folder, node.engine.device());
-        node.store().note_slot_turn(&row.thread, slot, &row.harness, &row.chat, &row.folder, &pill_proto::wire::turn_fingerprint(&order), &incarnation, now_ms())?;
+        aside(|| node.store().note_slot_turn(&row.thread, slot, &row.harness, &row.chat, &row.folder, &pill_proto::wire::turn_fingerprint(&order), &incarnation, now_ms()))?;
     }
     // The threads whose folders under this node's `threads/` it may work
     // in, as the hub says with this turn ([`StartTurn::folder_threads`]):
@@ -3937,7 +3939,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // refused that thread's folder from this turn. None (an older hub):
     // what was kept stays as it is.
     if let Some(folder_threads) = &order.folder_threads {
-        node.store().set_allowed_threads(&row.thread, folder_threads)?;
+        aside(|| node.store().set_allowed_threads(&row.thread, folder_threads))?;
     }
     reopen(node, &row).await?;
     // Where it works, asked again before anything runs there.
@@ -3955,7 +3957,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         Some(isolation) => {
             // Before anything it runs is ended for it. The hub sends no such
             // turn: held here too, where the folder would be shared.
-            if let Some(why) = vm_refused_for_folder(node.store(), &row.thread, order.reads_only)? {
+            if let Some(why) = aside(|| vm_refused_for_folder(node.store(), &row.thread, order.reads_only))? {
                 anyhow::bail!("{why}");
             }
             vm_stopped(&node.shared.vm, key, &mut stopped).await?;
@@ -4061,7 +4063,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         forget_told_steers(&node.shared, &row.thread);
     }
     let lazy_tools_note = if crate::lazy_tools::lazy(&row.harness) {
-        crate::lazy_tools::note(&row.harness, tools::SERVER, order.project.is_some(), &node.store().tools(&row.thread).unwrap_or_default())
+        crate::lazy_tools::note(&row.harness, tools::SERVER, order.project.is_some(), &aside(|| node.store().tools(&row.thread)).unwrap_or_default())
     } else {
         None
     };
@@ -4085,13 +4087,13 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // Read here, forgotten only once the message is noted below (Review 1
     // M4): a turn refused in between tells them at the next.
     // Never with a compaction, which tells nothing: kept for the next turn.
-    let drained = if compacting.is_none() && order.slot_id.is_some() && node.store().message(&row.thread, &order.message.id)?.is_none() { node.store().drain_reports(&row.thread)? } else { Vec::new() };
+    let drained = if compacting.is_none() && order.slot_id.is_some() && aside(|| node.store().message(&row.thread, &order.message.id))?.is_none() { aside(|| node.store().drain_reports(&row.thread))? } else { Vec::new() };
     // A handoff's target is told what the thread's earlier harnesses still
     // run in the same folder (spec B.2.4, Review 1 P2-8a).
     let still_draining = if handoff.is_some() {
         let mut draining = Vec::new();
-        for slot in node.store().draining_slots(&row.thread)? {
-            let tasks = node.store().slot_drain(&row.thread, &slot.slot_id)?.map(|drain| drain.tasks).unwrap_or_default();
+        for slot in aside(|| node.store().draining_slots(&row.thread))? {
+            let tasks = aside(|| node.store().slot_drain(&row.thread, &slot.slot_id))?.map(|drain| drain.tasks).unwrap_or_default();
             draining.push((slot.harness, tasks));
         }
         if !draining.is_empty() {
@@ -4147,7 +4149,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     };
     // The message first, then the token: a thread with a turn to run keeps
     // its token, and one with none has it taken away.
-    let noted = node.store().message(&row.thread, &message.id)?;
+    let noted = aside(|| node.store().message(&row.thread, &message.id))?;
     let mut known = noted.is_some();
     // The record's turn it was asked for in before, where that is another.
     let mut renamed = None;
@@ -4159,8 +4161,8 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // run again: one a turn ran (a hub that ended its turn while its node
     // was away, then started another for it) is never run twice. Its new
     // turn ends at once instead.
-    if known && node.store().message_answered(&row.thread, &message.id)? {
-        if !node.store().may_run_again(&row.thread, &message.id)? {
+    if known && aside(|| node.store().message_answered(&row.thread, &message.id))? {
+        if !aside(|| node.store().may_run_again(&row.thread, &message.id))? {
             tracing::info!(thread = %row.thread, message = %message.id, "the hub asks again for a turn whose message was answered: not run again");
             threads::ensure(node, &row.thread);
             threads::note(node, &row.thread, threads::Note::AnsweredAlready { message: message.id.clone(), turn_id });
@@ -4170,7 +4172,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // Given anew from here: what the engine still says of a run given
         // before is not this turn's, and never marks its message again.
         node.shared.watched_runs.replaced(&row.thread, &message.id);
-        node.store().turn_asked_again(&row.thread, &message.id, turn_id.as_ref())?;
+        aside(|| node.store().turn_asked_again(&row.thread, &message.id, turn_id.as_ref()))?;
         known = false;
     } else if let Some(noted) = noted.filter(|noted| turn_id.is_some() && noted.turn_id != turn_id) {
         // Its turn has not ended here, and the hub asks for it in another
@@ -4273,14 +4275,14 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             match resumed {
                 Some((session, delta)) => {
                     let taken = crate::store::HarnessSlot { session_id: Some(session), ..crate::handoff::taken_slot(handoff, &row.chat, &row.folder, now_ms()) };
-                    node.store().set_harness_session(&row.thread, &taken)?;
+                    aside(|| node.store().set_harness_session(&row.thread, &taken))?;
                     let drift = crate::handoff::drift_manifest(&delta.drift, &crate::handoff::folder_drift(&row.folder).await);
                     tracing::info!(thread = %row.thread, slot = %handoff.to_slot, resume_path = "delta", delta_tokens = delta.delta_tokens, drift = drift.len(), "a slot is resumed natively");
                     MessageRow { prompt: with_opening(order.opening.as_ref(), &order.turn_rules, &crate::handoff::delta_prompt_with(handoff, delta, &drift, &words, &uuid::Uuid::new_v4().simple().to_string())), ..message }
                 }
                 None => {
                     node.engine.start_fresh(&row.chat, &row.folder, &row.harness)?;
-                    node.store().set_harness_session(&row.thread, &crate::handoff::taken_slot(handoff, &row.chat, &row.folder, now_ms()))?;
+                    aside(|| node.store().set_harness_session(&row.thread, &crate::handoff::taken_slot(handoff, &row.chat, &row.folder, now_ms())))?;
                     MessageRow { prompt: with_opening(order.opening.as_ref(), &order.turn_rules, &crate::handoff::handoff_prompt(handoff, &words)), ..message }
                 }
             }
@@ -4406,7 +4408,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             let held = || if holds_work { node.engine.draining_work(&row.chat) } else { Vec::new() };
             let (ended, lost) = end_with_its_work(node.engine.has_process(&row.chat), held, || node.engine.end_processes(&row.chat)).await?;
             if let Some(note) = lost {
-                node.store().note_ended_work(&row.thread, &note)?;
+                aside(|| node.store().note_ended_work(&row.thread, &note))?;
             }
             if let Some(ended) = ended {
                 if spent_lease {
@@ -4457,7 +4459,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // turn. Forgotten only once this one shows output
     // ([`crate::store::Store::ended_work_shown`]): a harness that fails to
     // start never read it, though the engine took its run.
-    let ended_work = if is_compaction || running_again || given_before { None } else { node.store().ended_work(&row.thread)? };
+    let ended_work = if is_compaction || running_again || given_before { None } else { aside(|| node.store().ended_work(&row.thread))? };
     let message = match &ended_work {
         Some(note) => MessageRow { prompt: crate::handoff::with_ended_work(Some(note), &message.prompt), ..message },
         None => message,
@@ -4467,19 +4469,19 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // to): a turn that ends before it is given, by an error or a stop, owes
     // it to the next ([`LazyNoteUnsettled`]).
     let mut lazy_note = LazyNoteUnsettled { store: node.store(), thread: row.thread.clone(), plan: lazy_note_plan, message: message.id.clone() };
-    node.store().add_message(&row.thread, &message)?;
+    aside(|| node.store().add_message(&row.thread, &message))?;
     if known && ended_work.is_some() {
         // Noted before, without it: a later look at it reads what it is given.
-        node.store().set_message_prompt(&row.thread, &message.id, &message.prompt)?;
+        aside(|| node.store().set_message_prompt(&row.thread, &message.id, &message.prompt))?;
     }
     if !running_again && !given_before {
         // Before it is given: it may show output before that returns.
-        node.store().tell_ended_work(&row.thread, &message.id, ended_work.as_deref(), known)?;
+        aside(|| node.store().tell_ended_work(&row.thread, &message.id, ended_work.as_deref(), known))?;
     }
     if !drained.is_empty() {
-        node.store().clear_drain_reports(&row.thread, &drained)?;
+        aside(|| node.store().clear_drain_reports(&row.thread, &drained))?;
     }
-    node.store().set_turn_settings(&row.thread, &order.token, Some(&row.harness), order.model.as_deref(), order.quiet_after_ms, order.effort.as_deref(), order.ask_before)?;
+    aside(|| node.store().set_turn_settings(&row.thread, &order.token, Some(&row.harness), order.model.as_deref(), order.quiet_after_ms, order.effort.as_deref(), order.ask_before))?;
     // Kept warm or not, at the hub's tier each turn: the owner's assistant
     // (primary) and channel threads (pinned) stay parked through project
     // churn. And ranked for the regular idle cap at the hub's word:
@@ -4489,7 +4491,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     node.engine.set_turn_warmth(&row.chat, order.keep_warm, order.idle_priority);
     // Whether it only reads, as its role says now: switched either way,
     // its chat goes under the new sandbox and its process is ended below.
-    let reads_only = reconcile_reads_only(node.store(), &row, &own_folder(node, &row.thread), order.reads_only)?;
+    let reads_only = aside(|| reconcile_reads_only(node.store(), &row, &own_folder(node, &row.thread), order.reads_only))?;
     if reads_only.changed() {
         tracing::info!(thread = %row.thread, reads_only = reads_only.now, "the thread's role changed whether it only reads");
     }
@@ -4502,13 +4504,13 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // project's own skills and MCP servers, and no other's. Kept once a
     // process still up on the last one's is ended, below: a restart that
     // fails is tried again by the next turn.
-    let moved = project_moved(node.store(), &row.thread, order.project.as_ref())?;
+    let moved = aside(|| project_moved(node.store(), &row.thread, order.project.as_ref()))?;
     // The row as this turn left it: its harness, model and effort are the
     // turn's from here on, for the run it sends and the process it starts.
     // What it was is as the node held it before this turn: a harness it
     // moved from changes the chat's config and ends its process, below.
     let was = held;
-    let row = node.store().thread(&was.thread)?.unwrap_or_else(|| ThreadRow {
+    let row = aside(|| node.store().thread(&was.thread))?.unwrap_or_else(|| ThreadRow {
         harness: turn_harness(order.harness.as_deref(), &was.harness).to_owned(),
         model: order.model.clone().or_else(|| if harness_changed { None } else { was.model.clone() }),
         effort: order.effort.clone(),
@@ -4605,7 +4607,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             Err(err) => tracing::warn!(thread = %row.thread, error = %err, "the helpers of a thread that came to only read were not found"),
         }
     }
-    remember_project(node.store(), &row.thread, order.project.as_ref())?;
+    aside(|| remember_project(node.store(), &row.thread, order.project.as_ref()))?;
     node.shared.set_api_models(row.thread.as_str(), &order.api_models);
     // The harness's options this turn's runs are given (Codex Security's
     // hosted scan), or none: a turn after a scan runs on the defaults.
@@ -4662,7 +4664,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // One that fell back to the old session keeps the plan it had.
         let plan = told_if_any(lazy_note_due(node.store(), &row.harness, &row.thread, &message.id, true));
         let prompt = crate::handoff::with_ended_work(ended_work.as_deref(), &prompt_of(order.rotation_brief.as_deref(), plan.tells()));
-        node.store().set_message_prompt(&row.thread, &message.id, &prompt)?;
+        aside(|| node.store().set_message_prompt(&row.thread, &message.id, &prompt))?;
         lazy_note.replan(plan);
         MessageRow { prompt, ..message }
     } else {
@@ -4698,7 +4700,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // was let go, refused from here, would end this one in its place.
         unwatched = node.shared.watched_runs.let_go_replaced(&row.thread, &message_id);
         if renamed.is_some() {
-            node.store().set_message_turn(&row.thread, &message_id, turn_id.as_ref())?;
+            aside(|| node.store().set_message_turn(&row.thread, &message_id, turn_id.as_ref()))?;
         }
         // A stop not answered yet is of a turn before it.
         node.threads.asks_turn(&row.thread, &message_id);
@@ -4716,7 +4718,7 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // from here, or this one ends at once where that turn just ended.
         (Ok(GiveOutcome::AlreadyInEngine), Some(now)) if renamed.is_some() || !given_before => {
             // Never an error of the start's: the hub would end a turn that runs.
-            if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, Some(now)) {
+            if let Err(err) = aside(|| node.store().set_message_turn(&row.thread, &message_id, Some(now))) {
                 tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "the message of a turn asked for again names the one before");
             }
             // The run let go of above is the one the engine has after all.
@@ -5483,7 +5485,7 @@ async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Resul
         // It starts no turn of the record's.
         turn_id: None,
     };
-    let known = node.store().message(&row.thread, &message.id)?.is_some();
+    let known = aside(|| node.store().message(&row.thread, &message.id))?.is_some();
     let id = message.id.clone();
     let result = match ready_message(node, &row, &message, known).await {
         Ok(false) => Ok(threads::Steered::Done),
@@ -5495,11 +5497,11 @@ async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Resul
     // Refused: the hub carries it into the next turn, so a restart of the
     // node must never put it back as well.
     if result.is_err() {
-        if let Err(err) = node.store().message_arrived(&row.thread, &id) {
+        if let Err(err) = aside(|| node.store().message_arrived(&row.thread, &id)) {
             tracing::warn!(thread = %row.thread, message = %id, error = %err, "a refused message could not be noted");
         }
         // Nor held again, should it have gone past an action before.
-        if let Err(err) = node.store().forget_untaken(&row.thread, &id) {
+        if let Err(err) = aside(|| node.store().forget_untaken(&row.thread, &id)) {
             tracing::warn!(thread = %row.thread, message = %id, error = %err, "a refused message could not be noted untaken no longer: a restart holds it again");
         }
     }
@@ -5642,7 +5644,7 @@ async fn settle_ended_turn(node: &Arc<Node>, chat: &str, stopped: &mut crate::st
 /// written, with the pieces the hub was sent. Taken as open when it cannot
 /// be read, so nothing is waited for on a guess.
 fn turn_said_open(node: &Node, thread: &ThreadId) -> bool {
-    match node.store().thread(thread) {
+    match aside(|| node.store().thread(thread)) {
         Ok(Some(row)) => serde_json::from_str::<MergeState>(&row.merge).map_or(true, |state| state.turn_open),
         _ => true,
     }
@@ -5724,7 +5726,7 @@ async fn ready_message(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, 
     if known && transcript_has(node, &row.chat, &message.id).await {
         return Ok(false);
     }
-    node.store().add_message(&row.thread, message)?;
+    aside(|| node.store().add_message(&row.thread, message))?;
     // A sweep of every skill and its copies, and the node's writing lock:
     // never on the runtime's own thread (B91 follow-up).
     // For the mode the thread's turn runs in, as its row keeps it.
@@ -15647,5 +15649,349 @@ mod tests {
         assert!(node.shared.starts_underway.starts().of.is_empty() && node.shared.watched_runs.runs().is_empty());
         node.engine.shutdown().await;
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What the hub sends to start a turn of `row`'s thread with `message`,
+    /// `more` said with it or in place of what is said here.
+    fn turn_order(row: &ThreadRow, message: &str, more: serde_json::Value) -> StartTurn {
+        let mut order = serde_json::json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "thread": row.thread,
+            "message": { "id": message, "from": { "kind": "system" }, "text": "go on" },
+            "token": "a-token",
+            "ask_before": pill_proto::wire::AskBefore::Nothing,
+        });
+        order.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(order).unwrap()
+    }
+
+    /// A thread of `place`'s, its chat in the engine.
+    async fn thread_in_engine(place: &crate::node::test_node::Place, node: &Arc<Node>, name: &str) -> ThreadRow {
+        let row = place.thread(node.store(), name, None);
+        crate::node::test_node::chat_in_engine(node, &row.chat, std::path::Path::new(&row.folder)).await;
+        row
+    }
+
+    /// `row`'s thread was made in another harness, which it is to leave.
+    fn made_in_devin(node: &Node, row: &ThreadRow) {
+        node.store().hold_db_for_test().execute("UPDATE threads SET harness = 'devin' WHERE thread = ?1", [row.thread.as_str()]).unwrap();
+    }
+
+    /// A slot `thread` left draining in `harness`, in a chat with no process.
+    fn left_draining(node: &Node, thread: &ThreadId, harness: &str) -> String {
+        let slot_id = pill_proto::wire::foreground_slot(harness);
+        let slot = crate::store::HarnessSlot {
+            slot_id: slot_id.clone(),
+            harness: harness.into(),
+            chat_id: format!("chat-{harness}-{}", uuid::Uuid::new_v4()),
+            session_id: None,
+            cwd: None,
+            last_seen_seq: 0,
+            used_tokens: 0,
+            generation: 3,
+            state: crate::store::HarnessSlotState::Draining,
+            updated_at: 10,
+            checkpoint: Default::default(),
+        };
+        assert!(node.store().set_harness_session(thread, &slot).unwrap());
+        node.store().set_slot_drain(thread, &slot_id, &crate::store::SlotDrain { tasks: Vec::new(), tools_key: None, moved_to: "mock".into() }).unwrap();
+        slot_id
+    }
+
+    impl Looks {
+        /// Starts the turn `order` asks for, as [`Looks::of`].
+        async fn start(&mut self, node: &Arc<Node>, ticks: &std::sync::atomic::AtomicU64, what: &str, expected: &[&str], order: StartTurn) -> anyhow::Result<bool> {
+            let on = node.clone();
+            self.of(node, ticks, what, expected, async move { start(&on, order, None).await }).await
+        }
+    }
+
+    /// A steer asks the store of its thread and its message before it is
+    /// given, and notes one that is refused. With the store held by another
+    /// at any of them, the rest of the runtime goes on, here on its one
+    /// worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_steer_asks_of_a_held_store_as_it_comes_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("steer-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+        let steered = |row: &ThreadRow, only_running: bool| {
+            let order: Steer = serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::new_v4().to_string(),
+                "thread": row.thread,
+                "message": { "id": "s1", "from": { "kind": "system" }, "text": "go on" },
+                "ephemeral": false,
+                "only_running": only_running,
+            }))
+            .unwrap();
+            let node = node.clone();
+            async move { steer(&node, order, "a-frame").await.map(|_| ()) }
+        };
+        let comes = ["store::Store::thread < drive::row_of < drive::steer", "store::Store::message < drive::steer", "store::Store::add_message < drive::ready_message < drive::steer"];
+
+        // Only for a turn that runs, and none does: refused, and noted so.
+        let row = thread_in_engine(&place, &node, "refused").await;
+        let at = [comes.as_slice(), &["store::Store::message_arrived < drive::steer", "store::Store::forget_untaken < drive::steer"]].concat();
+        let gave = looks.of(&node, &ticks, "a steer refused", &at, steered(&row, true)).await;
+        assert!(gave.is_err(), "the premise: refused");
+
+        let row = place.thread(node.store(), "runs", None);
+        crate::node::test_node::run_up(&node, &row).await;
+        looks.of(&node, &ticks, "a steer into a running turn", &comes, steered(&row, false)).await.unwrap();
+
+        // What the engine does of a turn whose end was not told yet.
+        let (said, of) = (node.clone(), row.thread.clone());
+        looks.of(&node, &ticks, "whether a turn is said open", &["store::Store::thread < drive::turn_said_open"], async move { turn_said_open(&said, &of) }).await;
+
+        let _ = node.engine.end_processes(&row.chat).await;
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// As [`what_a_steer_asks_of_a_held_store_as_it_comes_stalls_nothing_else`],
+    /// for a turn's start: one of a new message, told all a turn may be.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_turns_start_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("start-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+        let row = thread_in_engine(&place, &node, "new").await;
+        let project: ProjectId = pill_proto::IdGen::new().id(1);
+        node.store().note_ended_work(&row.thread, "a build was cut").unwrap();
+        let reported = left_draining(&node, &row.thread, "grok");
+        assert!(node.store().finish_drain(&row.thread, &reported, Some("done"), 11).unwrap());
+        let more = serde_json::json!({ "folder_threads": [pill_proto::IdGen::new().id::<ThreadId>(1)], "project": project, "slot_id": pill_proto::wire::foreground_slot("mock"), "generation": 4 });
+        let at = [
+            "store::Store::thread < drive::row_of < drive::start_noting",
+            "store::Store::thread_parent_lookup < node::Shared::isolated_ancestor",
+            "store::Store::message < drive::start_noting",
+            "store::Store::note_slot_turn < drive::start_noting",
+            "store::Store::set_allowed_threads < drive::start_noting",
+            "store::Store::drain_reports < drive::start_noting",
+            "store::Store::ended_work < drive::start_noting",
+            "store::Store::add_message < drive::start_noting",
+            "store::Store::tell_ended_work < drive::start_noting",
+            "store::Store::clear_drain_reports < drive::start_noting",
+            "store::Store::set_turn_settings < drive::start_noting",
+            "store::Store::reads_only < drive::reconcile_reads_only < drive::start_noting",
+            "store::Store::meta < drive::project_moved < drive::start_noting",
+            "store::Store::thread < drive::start_noting",
+            "store::Store::set_meta < drive::remember_project < drive::start_noting",
+        ];
+        looks.start(&node, &ticks, "a new message's turn", &at, turn_order(&row, "m1", more)).await.unwrap();
+
+        let _ = node.engine.end_processes(&row.chat).await;
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// As [`what_a_turns_start_asks_of_a_held_store_stalls_nothing_else`], for
+    /// a turn asked for again: in another turn of the record's, after its run
+    /// was refused, or once it was answered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_turn_asked_for_again_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("again-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+        let in_turn = |row: &ThreadRow, turn: &TurnId| serde_json::json!({ "id": format!("turn:{}:{}:m1", row.thread, turn.as_str()) });
+        let (first, second): (TurnId, TurnId) = (pill_proto::IdGen::new().id(1), pill_proto::IdGen::new().id(2));
+
+        // Noted before and never given, of another turn, with work that ended
+        // since.
+        let renamed = thread_in_engine(&place, &node, "renamed").await;
+        node.store().add_message(&renamed.thread, &run_row("m1", Some(&first))).unwrap();
+        node.store().note_ended_work(&renamed.thread, "a build was cut").unwrap();
+        let order = turn_order(&renamed, "m1", in_turn(&renamed, &second));
+        assert_eq!(order.turn_id(), Some(second.clone()), "the premise: of another turn");
+        let at = ["store::Store::set_message_prompt < drive::start_noting", "store::Store::set_message_turn < drive::start_noting"];
+        looks.start(&node, &ticks, "a turn asked for in another", &at, order).await.unwrap();
+        assert_eq!(node.store().message(&renamed.thread, "m1").unwrap().unwrap().turn_id, Some(second.clone()), "it runs in that one");
+
+        let refused = thread_in_engine(&place, &node, "refused").await;
+        node.store().add_message(&refused.thread, &run_row("m1", Some(&first))).unwrap();
+        node.store().run_refused(&refused.thread, "m1").unwrap();
+        let at = ["store::Store::message_answered < drive::start_noting", "store::Store::may_run_again < drive::start_noting", "store::Store::turn_asked_again < drive::start_noting"];
+        let order = turn_order(&refused, "m1", in_turn(&refused, &second));
+        looks.start(&node, &ticks, "a turn run again", &at, order).await.unwrap();
+
+        let answered = thread_in_engine(&place, &node, "answered").await;
+        node.store().add_message(&answered.thread, &run_row("m1", Some(&first))).unwrap();
+        node.store().hold_db_for_test().execute("UPDATE messages SET answered = 1 WHERE thread = ?1", [answered.thread.as_str()]).unwrap();
+        let order = turn_order(&answered, "m1", in_turn(&answered, &second));
+        looks.start(&node, &ticks, "a turn answered already", &at[..2], order).await.unwrap();
+        assert!(!node.engine.turn_running(&answered.chat), "not run twice");
+
+        for row in [&renamed, &refused] {
+            let _ = node.engine.end_processes(&row.chat).await;
+        }
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// As [`what_a_turns_start_asks_of_a_held_store_stalls_nothing_else`], for
+    /// a turn that begins a fresh session, and one told a lazy harness's tools.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_turn_in_a_fresh_session_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("fresh-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+
+        let rotates = thread_in_engine(&place, &node, "rotates").await;
+        let at = ["store::Store::retire_tools_key < tools::Tools::revoke_key_of < drive::rotate_session", "store::Store::set_message_prompt < drive::start_noting"];
+        let order = turn_order(&rotates, "m1", serde_json::json!({ "fresh_session": true, "rotation_brief": "what came before" }));
+        looks.start(&node, &ticks, "a turn that rotates its session", &at, order).await.unwrap();
+
+        let forks = thread_in_engine(&place, &node, "forks").await;
+        let at = ["store::Store::forget_all_untaken < threads::drop_held_for_fork < drive::start_noting", "store::Store::retire_tools_key < tools::Tools::revoke_key_of < drive::start_noting"];
+        let order = turn_order(&forks, "m1", serde_json::json!({ "fork": { "earlier": "Member: hi" } }));
+        looks.start(&node, &ticks, "a turn of an edited message", &at, order).await.unwrap();
+
+        let moves = thread_in_engine(&place, &node, "forks-and-moves").await;
+        made_in_devin(&node, &moves);
+        let at = ["store::Store::reads_only < drive::start_noting", "store::Store::retire_tools_key < tools::Tools::revoke_key_of < drive::start_noting"];
+        let order = turn_order(&moves, "m1", serde_json::json!({ "harness": "mock", "fork": { "earlier": "Member: hi" } }));
+        looks.start(&node, &ticks, "a turn of an edited message in another harness", &at, order).await.unwrap();
+
+        for row in [&rotates, &forks, &moves] {
+            let _ = node.engine.end_processes(&row.chat).await;
+        }
+
+        let lazy = place.thread(node.store(), "lazy", None);
+        compacted_to(node.store(), &lazy, 1);
+        let given = |plan: fn(&Store, &ThreadId) -> LazyNotePlan, given: anyhow::Result<GiveOutcome>| {
+            let (node, thread) = (node.clone(), lazy.thread.clone());
+            async move { LazyNoteUnsettled { store: node.store(), plan: plan(node.store(), &thread), thread, message: "m1".into() }.settle(&given) }
+        };
+        let due = |store: &Store, thread: &ThreadId| lazy_note_due(store, "antigravity", thread, "m1", false);
+        let at = ["store::Store::turned_before < drive::lazy_note_due", "store::Store::lazy_note_state < drive::lazy_note_due", "store::Store::lazy_note < drive::lazy_note_due", "store::Store::note_lazy_note < drive::settle_lazy_note"];
+        looks.of(&node, &ticks, "a lazy harness's note, told", &at, given(due, Ok(GiveOutcome::Given))).await;
+        let at = ["store::Store::mark_lazy_note_owed < drive::settle_lazy_note"];
+        looks.of(&node, &ticks, "a lazy harness's note, owed", &at, given(|_, _| LazyNotePlan::Tell(Some(LazyNoteAt { compactions: 1, resets: 0, absorb_reset: true })), Ok(GiveOutcome::CancelledPending))).await;
+        let at = ["store::Store::disarm_lazy_note_absorb < drive::settle_lazy_note"];
+        looks.of(&node, &ticks, "a lazy harness's note, disarmed", &at, given(|_, _| LazyNotePlan::Disarm { resets: 0 }, Ok(GiveOutcome::Given))).await;
+        let dropped = {
+            let (node, thread) = (node.clone(), lazy.thread.clone());
+            async move { drop(LazyNoteUnsettled { store: node.store(), thread, plan: LazyNotePlan::Tell(Some(LazyNoteAt { compactions: 1, resets: 0, absorb_reset: false })), message: "m2".into() }) }
+        };
+        looks.of(&node, &ticks, "a lazy harness's note, dropped", &["store::Store::mark_lazy_note_owed < drive::settle_lazy_note"], dropped).await;
+
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// As [`what_a_turns_start_asks_of_a_held_store_stalls_nothing_else`], for
+    /// one of a thread that comes to only read, with a helper under it, and
+    /// one whose folder keeps it out of a VM.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_turn_that_only_reads_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("reads-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+
+        let parent = thread_in_engine(&place, &node, "parent").await;
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        crate::node::test_node::chat_in_engine(&node, &helper.chat, std::path::Path::new(&helper.folder)).await;
+        let order = turn_order(&parent, "m1", serde_json::json!({ "reads_only": true }));
+        let _ = looks.start(&node, &ticks, "a turn that only reads", &["store::Store::set_reads_only < drive::reconcile_reads_only < drive::start_noting"], order).await;
+        let (on, of) = (node.clone(), parent.thread.clone());
+        let at = ["store::Store::set_reads_only < drive::helper_read_only", "store::Store::reads_only < drive::reconcile_chat_config < drive::helper_read_only"];
+        looks.of(&node, &ticks, "its helpers", &at, async move { helpers_read_only(&on, &of).await.map(|_| ()) }).await.unwrap();
+
+        let edits = thread_in_engine(&place, &node, "edits-its-folder").await;
+        node.store().set_edits_given_folder(&edits.thread).unwrap();
+        let order = turn_order(&edits, "m1", serde_json::json!({ "isolated": { "key": edits.thread } }));
+        let at = ["store::Store::reads_only < drive::vm_refused_for_folder", "store::Store::edits_given_folder < drive::vm_refused_for_folder"];
+        let refused = looks.start(&node, &ticks, "a turn refused a VM", &at, order).await;
+        assert!(refused.as_ref().is_err_and(|err| err.to_string().contains(pill_proto::targets::SHARED_FOLDER_NO_VM)), "{refused:?}");
+
+        let _ = node.engine.end_processes(&parent.chat).await;
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// As [`what_a_turns_start_asks_of_a_held_store_stalls_nothing_else`], for
+    /// one handed on by another harness, with more still draining beside it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_handed_on_turn_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("handed-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+        let row = thread_in_engine(&place, &node, "handed").await;
+        made_in_devin(&node, &row);
+        left_draining(&node, &row.thread, "codex");
+        let slot = pill_proto::wire::foreground_slot("mock");
+        let more = serde_json::json!({
+            "harness": "mock", "slot_id": slot, "generation": 7,
+            "handoff": {
+                "generation": 7, "from_harness": "devin", "to_harness": "mock", "from_slot": pill_proto::wire::foreground_slot("devin"), "to_slot": slot,
+                "earlier": "Member: hi", "carried_tokens": 1, "thread_version": 1, "through_seq": 3,
+                "delta": { "from_seq": 3, "expected_version": 1, "expected_fingerprint": "", "intervening_turns": 1, "delta_tokens": 1, "budget_tokens": 100_000, "text": "Member: hi" },
+            },
+        });
+        let at = [
+            "store::Store::reads_only < drive::start_noting",
+            "store::Store::harness_generation < drive::start_noting",
+            "store::Store::harness_session < drive::start_noting",
+            "store::Store::set_harness_session < drive::start_noting",
+            "store::Store::retire_tools_key < tools::Tools::revoke_key_of < drive::start_noting",
+            "store::Store::draining_slots < drive::start_noting",
+            "store::Store::slot_drain < drive::start_noting",
+        ];
+        looks.start(&node, &ticks, "a turn handed on", &at, turn_order(&row, "m1", more)).await.unwrap();
+
+        let _ = node.engine.end_processes(&row.chat).await;
+        node.engine.shutdown().await;
+        looks.none_wrong();
+    }
+
+    /// The hub's line asks the store of a frame as it takes it in. Held by
+    /// another at any of it, the line alone waits: the runtime's one worker
+    /// goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_taking_a_frame_asks_of_a_held_store_stalls_nothing_else() {
+        let place = crate::node::test_node::Place::new("frames-held");
+        let node = place.node().await;
+        let ticks = crate::held_store::ticking();
+        let mut looks = Looks::default();
+        let row = thread_in_engine(&place, &node, "stopped").await;
+        let order = |id: &str| ThreadOrder { id: id.into(), thread: row.thread.clone() };
+
+        // The stop itself goes to its thread's line, a task of its own.
+        let taken = |frame: HubFrame| {
+            let (node, raw) = (node.clone(), serde_json::to_string(&frame).unwrap());
+            async move { take_from(&node, frame, raw, None).await }
+        };
+        looks.of(&node, &ticks, "a stop comes", &["store::Store::done < drive::take_from"], taken(HubFrame::Interrupt(order("a-stop")))).await;
+        let said = pill_proto::remote_cua::CuaEntryFrame {
+            thread: row.thread.clone(),
+            key: "cua-1".into(),
+            open: false,
+            entry: serde_json::from_value(serde_json::json!({ "kind": "cua_action", "action": { "action_id": "a1", "thread_id": row.thread, "tool": "click", "kind": "click", "summary": "Clicked", "status": "completed", "started_at": 1 } })).unwrap(),
+        };
+        assert!(said.is_cua(), "the premise: computer use's own");
+        looks.of(&node, &ticks, "a machine says what it did", &["store::Store::thread < drive::take_from"], taken(HubFrame::CuaEntry(said))).await;
+
+        let applied = |frame: HubFrame| {
+            let (node, raw) = (node.clone(), serde_json::to_string(&frame).unwrap());
+            async move { apply(&node, frame, raw).await }
+        };
+        let named = HubFrame::ToolsRef(pill_proto::wire::ToolsRef { id: "a-list".into(), thread: row.thread.clone(), hash: "not held".into() });
+        looks.of(&node, &ticks, "a list of tools not held", &["store::Store::has_catalog < drive::apply_at", "store::Store::done < drive::apply_at"], applied(named)).await;
+
+        // One that failed before: installed again as it is asked again, which
+        // is a task of its own.
+        let harness = HubFrame::Harness(pill_proto::wire::HarnessOrder { id: "a-harness".into(), harness: "nowhere".into(), version: None, source: None });
+        node.store().take("a-harness", &serde_json::to_string(&harness).unwrap(), 1).unwrap();
+        node.store().finish("a-harness", false, Some("no network")).unwrap();
+        looks.of(&node, &ticks, "a harness asked for again", &["store::Store::take < drive::apply_at", "store::Store::take_again < drive::apply_at"], applied(harness)).await;
+
+        node.engine.shutdown().await;
+        looks.none_wrong();
     }
 }

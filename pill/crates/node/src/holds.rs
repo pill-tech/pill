@@ -55,7 +55,10 @@ pub(crate) struct Hold<'a, K: Clone + Eq + Hash> {
 impl<K: Clone + Eq + Hash> Drop for Hold<'_, K> {
     fn drop(&mut self) {
         self.holds.held().remove(&self.key);
-        // All: each waits for a key of its own.
+        // All, as each waits for a key of its own, and one woken for another's
+        // waits again. A `Condvar` a key would spare that, and have to be kept
+        // for as long as any wait for it: not worth it where only a thread's own
+        // work waits for its key, and a key is held for a look at the store.
         self.holds.freed.notify_all();
     }
 }
@@ -124,5 +127,29 @@ mod tests {
         assert!(!waits.is_finished(), "held still");
         drop(hold);
         tokio::time::timeout(Duration::from_secs(20), waits).await.unwrap().unwrap();
+    }
+
+    /// Those that wait each want a key of their own, in any order it is let
+    /// go: every one of them is woken, and the one whose key it was goes on.
+    #[test]
+    fn a_key_let_go_wakes_the_one_that_waits_for_it() {
+        let holds = Arc::new(Holds::<u8>::default());
+        let (got, gets) = std::sync::mpsc::channel();
+        let mut held: Vec<_> = (0..4).map(|key| Some(holds.hold(&key))).collect();
+        let waits: Vec<_> = (0..4)
+            .map(|key| {
+                let (holds, got) = (holds.clone(), got.clone());
+                std::thread::spawn(move || {
+                    let _hold = holds.hold(&key);
+                    got.send(key).unwrap();
+                })
+            })
+            .collect();
+        for key in [2, 0, 3, 1] {
+            assert!(gets.recv_timeout(Duration::from_millis(50)).is_err(), "another's key");
+            held[usize::from(key)] = None;
+            assert_eq!(gets.recv_timeout(Duration::from_secs(20)).unwrap(), key);
+        }
+        waits.into_iter().for_each(|waits| waits.join().unwrap());
     }
 }

@@ -612,13 +612,18 @@ impl Shared {
     /// so a run after the node restarts (a helper's, with no turn of its
     /// own) is told them all, not its own model alone.
     pub fn set_api_models(&self, thread: &str, models: &[String]) {
-        let mut held = self.api_models.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if models.is_empty() {
-            held.remove(thread);
-        } else {
-            held.insert(thread.to_owned(), models.to_vec());
+        {
+            let mut held = self.api_models.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if models.is_empty() {
+                held.remove(thread);
+            } else {
+                held.insert(thread.to_owned(), models.to_vec());
+            }
         }
-        if let Err(err) = remember_api_models(&self.store, thread, models) {
+        // Not held over the wait for the store: another thread's turn takes
+        // it too. This thread's turns start one at a time, so what is kept
+        // is the last one's in both.
+        if let Err(err) = crate::vm::driver::aside(|| remember_api_models(&self.store, thread, models)) {
             tracing::debug!(thread, error = %err, "could not keep the thread's API models");
         }
     }
@@ -852,7 +857,7 @@ impl Shared {
     /// where none was started since the node was.
     fn launches(&self, row: &crate::store::ThreadRow) -> Option<(NodeLaunch, NodeLaunch)> {
         let launched = self.launched.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&row.chat).cloned()?;
-        let project = crate::drive::project_of(&self.store, row);
+        let project = crate::vm::driver::aside(|| crate::drive::project_of(&self.store, row));
         Some((launched, NodeLaunch::of(&self.settings(), &row.harness, project.as_ref(), self.vm.id_for(row.thread.as_str()))))
     }
 
@@ -885,7 +890,7 @@ impl Shared {
         let Some(credit) = self.lazy_credits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str()) else {
             return;
         };
-        let (resets, kept) = match (self.store.lazy_note_state(thread), self.store.lazy_note(thread)) {
+        let (resets, kept) = match crate::vm::driver::aside(|| (self.store.lazy_note_state(thread), self.store.lazy_note(thread))) {
             (Ok(state), Ok(kept)) => (state.resets, kept.map_or(0, |kept| kept.resets)),
             (Err(err), _) | (_, Err(err)) => {
                 tracing::warn!(%thread, error = %err, "a turn told its tools in a fresh session could not read its counts: its resets tell the next turn again");
@@ -898,7 +903,7 @@ impl Shared {
         // Said before it is written: a plan noted over the write, however
         // soon after it, is settled by a node's turn that finds it here.
         self.lazy_absorbed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(thread.as_str().to_owned(), (credit.compactions, resets));
-        match self.store.absorb_lazy_note_resets(thread, credit.compactions, resets) {
+        match crate::vm::driver::aside(|| self.store.absorb_lazy_note_resets(thread, credit.compactions, resets)) {
             Ok(()) => tracing::debug!(%thread, from = kept, to = resets, "the resets of fresh sessions told their tools were absorbed"),
             Err(err) => tracing::warn!(%thread, error = %err, "the resets of fresh sessions told their tools were not absorbed: tried once more as the turn's plan is noted, else the next turn is told again"),
         }
@@ -914,7 +919,7 @@ impl Shared {
         let Some((compactions, resets)) = self.lazy_absorbed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str()) else {
             return;
         };
-        if let Err(err) = self.store.absorb_lazy_note_resets(thread, compactions, resets) {
+        if let Err(err) = crate::vm::driver::aside(|| self.store.absorb_lazy_note_resets(thread, compactions, resets)) {
             tracing::warn!(%thread, error = %err, "an absorb its turn's end made was not put back: the next turn is told again");
         }
     }
@@ -979,7 +984,7 @@ impl RunHook for Shared {
     /// waiting in them, as a relay ends with its harness. A harness killed
     /// never ends its own.
     fn processes_ended(&self, chat: &str, since: std::time::Instant) {
-        match self.store.thread_id_of_chat(chat) {
+        match crate::vm::driver::aside(|| self.store.thread_id_of_chat(chat)) {
             Ok(Some(thread)) => {
                 let ended = self.tools.http.end_thread(&thread, since);
                 if ended > 0 {
@@ -2025,7 +2030,7 @@ impl Shared {
         let mut seen = std::collections::HashSet::from([thread.clone()]);
         let mut at = thread.clone();
         loop {
-            let above = match self.store.thread_parent_lookup(&at).map_err(|err| format!("this machine's node could not read which thread is above {at} ({err:#})"))? {
+            let above = match crate::vm::driver::aside(|| self.store.thread_parent_lookup(&at)).map_err(|err| format!("this machine's node could not read which thread is above {at} ({err:#})"))? {
                 ThreadParent::Missing if at != *thread => {
                     return Err(format!("the thread {at} above {thread} is not on this machine: whether {thread} is under an Isolated VM cannot be told"));
                 }
@@ -5317,5 +5322,36 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(30), node.tell_carries_beside()).await.expect("an install's word waits for no look");
         drop(under_way);
         assert_eq!(carries_sent(&node).len(), 1);
+    }
+
+    /// The credit of a turn told its tools in a fresh session is settled in
+    /// the store as the turn ends, and put back after it. With the store held
+    /// by another at any of it, the rest of the runtime goes on, here on its
+    /// one worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_lazy_notes_credit_asks_of_a_held_store_stalls_nothing_else() {
+        let place = super::test_node::Place::new("credit-held");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "credited", None);
+        let state = crate::entries::MergeState { compactions: 1, session_resets: 2, ..Default::default() };
+        node.store().append(&row.thread, &[], &[], &[], &[], &serde_json::to_string(&state).unwrap()).unwrap();
+        node.shared.lazy_credits.lock().unwrap().insert(row.thread.as_str().to_owned(), LazyCredit { compactions: 1 });
+        let ticks = crate::held_store::ticking();
+        let (on, of) = (node.clone(), row.thread.clone());
+        let ((), looks) = crate::held_store::steps(&node, &ticks, async move {
+            on.shared.end_lazy_note_credit(&of);
+            on.shared.settle_lazy_absorb(&of);
+        })
+        .await;
+        for at in [
+            "store::Store::lazy_note_state < node::Shared::end_lazy_note_credit",
+            "store::Store::lazy_note < node::Shared::end_lazy_note_credit",
+            "store::Store::absorb_lazy_note_resets < node::Shared::end_lazy_note_credit",
+            "store::Store::absorb_lazy_note_resets < node::Shared::settle_lazy_absorb",
+        ] {
+            assert!(looks.iter().any(|(from, _)| from.starts_with(at)), "{at}: {looks:?}");
+        }
+        assert!(crate::held_store::stalled(&looks).is_empty(), "{looks:?}");
+        node.engine.shutdown().await;
     }
 }

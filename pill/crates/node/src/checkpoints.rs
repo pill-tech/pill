@@ -1743,7 +1743,7 @@ pub(crate) async fn left_to_vm_within(thread: &ThreadId, wait: Duration) -> bool
 
 /// The last transcript piece the node gave the thread, as its merge keeps it.
 fn last_seq(node: &Node, thread: &ThreadId) -> u64 {
-    node.store().thread(thread).ok().flatten().and_then(|row| serde_json::from_str::<MergeState>(&row.merge).ok()).map_or(0, |state| state.seq)
+    aside(|| node.store().thread(thread)).ok().flatten().and_then(|row| serde_json::from_str::<MergeState>(&row.merge).ok()).map_or(0, |state| state.seq)
 }
 
 /// The turn's `pre` checkpoint, just before its prompt reaches the harness,
@@ -1949,7 +1949,7 @@ fn with_plan(frame: RewindFrame, plan: &RewindPlan) -> RewindFrame {
 /// no checkpoints; one whose folder git cannot read says why.
 pub async fn read_rewind(node: &Arc<Node>, order: &ReadRewind) -> RewindFrame {
     let base = rewind_frame(&order.id, &order.thread);
-    let row = match node.store().thread(&order.thread) {
+    let row = match aside(|| node.store().thread(&order.thread)) {
         Ok(Some(row)) => row,
         Ok(None) => return RewindFrame { error: Some(format!("thread {} is not on this node", order.thread)), ..base },
         Err(err) => return RewindFrame { error: Some(err.to_string()), ..base },
@@ -1981,7 +1981,7 @@ pub async fn rewind(node: &Arc<Node>, order: &RewindOrder) -> RewindFrame {
     let deadline = started + REWIND_BUDGET;
     let base = rewind_frame(&order.id, &order.thread);
     let refuse = |why: String| RewindFrame { error: Some(why), rolled_back: true, ..rewind_frame(&order.id, &order.thread) };
-    let row = match node.store().thread(&order.thread) {
+    let row = match aside(|| node.store().thread(&order.thread)) {
         Ok(Some(row)) => row,
         Ok(None) => return refuse(format!("thread {} is not on this node", order.thread)),
         Err(err) => return refuse(err.to_string()),
@@ -2122,7 +2122,7 @@ pub async fn forget_for_removal(node: &Arc<Node>, thread: &ThreadId, row: Option
         return;
     }
     let mut places: Vec<PathBuf> = row.and_then(folder_of).into_iter().collect();
-    match node.store().worktree(thread) {
+    match aside(|| node.store().worktree(thread)) {
         Ok(Some(worktree)) => places.push(expand(&worktree.repo_root)),
         Ok(None) => {}
         Err(err) => tracing::warn!(%thread, error = %err, "where a removed thread's worktree was made from could not be read: its file checkpoints may stay there"),
@@ -2178,7 +2178,7 @@ fn defer_sweeps(node: &Node, thread: &ThreadId, places: &[PathBuf]) {
     if named.is_empty() {
         return;
     }
-    if let Err(err) = node.store().defer_sweeps(thread, &named) {
+    if let Err(err) = aside(|| node.store().defer_sweeps(thread, &named)) {
         tracing::warn!(places = ?named, error = %err, "where a removed thread's file checkpoints are could not be kept: they may stay there");
     }
 }
@@ -3717,6 +3717,49 @@ mod tests {
         held_by(&lock, 2).await;
         assert!(guard(&ACTIVE).at.contains_key(row.thread.as_str()), "marked once the store is let go");
         deactivate(row.thread.as_str());
+        node.engine.shutdown().await;
+    }
+
+    /// As [`a_turn_that_began_looks_at_a_held_store_off_the_runtime`], for a
+    /// turn's checkpoint before it, a rewind and a thread's removal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn what_a_checkpoint_and_a_rewind_ask_of_a_held_store_stalls_nothing_else() {
+        use crate::held_store::{stalled, steps, ticking};
+        if !has_git() {
+            return;
+        }
+        let (place, node) = node_in_a_checkout("rewind-held").await;
+        let row = place.thread(node.store(), "rewinds", None);
+        crate::node::test_node::chat_in_engine(&node, &row.chat, Path::new(&row.folder)).await;
+        let ticks = ticking();
+        let asked = |what: &str, looks: &[(String, bool)], expected: &[&str]| {
+            for at in expected {
+                assert!(looks.iter().any(|(from, _)| from.starts_with(at)), "{what}: {at}: {looks:?}");
+            }
+            assert!(stalled(looks).is_empty(), "{what}: {looks:?}");
+        };
+
+        let (on, of) = (node.clone(), row.clone());
+        let (_, looks) = steps(&node, &ticks, async move { pre_turn(&on, &of).await }).await;
+        asked("before a turn", &looks, &["store::Store::thread < checkpoints::last_seq < checkpoints::pre_turn"]);
+        assert!(open_turns().contains_key(row.thread.as_str()), "the premise: the rewind closes its turn");
+
+        let order: ReadRewind = serde_json::from_value(serde_json::json!({ "id": "r1", "thread": row.thread, "message_seq": 1 })).unwrap();
+        let on = node.clone();
+        let (_, looks) = steps(&node, &ticks, async move { read_rewind(&on, &order).await }).await;
+        asked("a rewind read", &looks, &["store::Store::thread < checkpoints::read_rewind"]);
+
+        let order: RewindOrder = serde_json::from_value(serde_json::json!({ "id": "r2", "thread": row.thread, "message_seq": 1, "restore_files": true })).unwrap();
+        let on = node.clone();
+        let (_, looks) = steps(&node, &ticks, async move { rewind(&on, &order).await }).await;
+        asked("a rewind", &looks, &["store::Store::thread < checkpoints::rewind", "store::Store::thread < checkpoints::last_seq < checkpoints::rewind"]);
+
+        let (on, of) = (node.clone(), row.clone());
+        let ((), looks) = steps(&node, &ticks, async move { forget_for_removal(&on, &of.thread, Some(&of)).await }).await;
+        asked("a thread's removal", &looks, &["store::Store::worktree < checkpoints::forget_for_removal"]);
+        let (on, of, at) = (node.clone(), row.thread.clone(), place.work());
+        let ((), looks) = steps(&node, &ticks, async move { defer_sweeps(&on, &of, &[at]) }).await;
+        asked("a sweep kept for later", &looks, &["store::Store::defer_sweeps < checkpoints::defer_sweeps"]);
         node.engine.shutdown().await;
     }
 

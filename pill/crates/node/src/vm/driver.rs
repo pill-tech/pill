@@ -109,9 +109,10 @@ impl BootSpec {
 
 /// Blocking `work`, which may be long over it, with the runtime's other tasks taken
 /// off this thread first: they, its timers and its sockets go on meanwhile. For
-/// work on a VM's folder (gigabytes of saved memory, a slow disk), and for what a
-/// thread's follower and the giving of its messages ask of the node's store, whose
-/// one connection another may hold (a slow commit, a checkpoint of its log).
+/// work on a VM's folder (gigabytes of saved memory, a slow disk), and for what
+/// taking in the hub's frames, a turn's start, a thread's follower and the giving of
+/// its messages ask of the node's store, whose one connection another may hold (a
+/// slow commit, a checkpoint of its log).
 ///
 /// It is done on this very thread, and when this returns, whatever becomes of the
 /// task that called: nothing else of the task runs meanwhile, so what it does next

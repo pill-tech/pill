@@ -709,7 +709,7 @@ impl Tools {
     /// its harness's process is ended, and its next run is given another.
     /// What the key opened ends with it.
     pub fn revoke_key_of(&self, store: &Store, thread: &ThreadId) -> anyhow::Result<()> {
-        if let Some(key) = store.retire_tools_key(thread)? {
+        if let Some(key) = crate::vm::driver::aside(|| store.retire_tools_key(thread))? {
             self.revoke_key(&key);
         }
         Ok(())
