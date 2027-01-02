@@ -4666,6 +4666,13 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // old session's plan, and noted as this turn's once it is given.
         // One that fell back to the old session keeps the plan it had.
         let plan = told_if_any(lazy_note_due(node.store(), &row.harness, &row.thread, &message.id, true));
+        // Read before the rotation, which does a retention purge deferred for
+        // the thread first: that takes what was owed of ended work (its
+        // command lines), so the fresh session is told it only if still owed.
+        let ended_work = match ended_work {
+            Some(told) => aside(|| node.store().ended_work(&row.thread))?.is_some_and(|owed| owed.starts_with(&told)).then_some(told),
+            None => None,
+        };
         let prompt = crate::handoff::with_ended_work(ended_work.as_deref(), &prompt_of(order.rotation_brief.as_deref(), plan.tells()));
         aside(|| node.store().set_message_prompt(&row.thread, &message.id, &prompt))?;
         lazy_note.replan(plan);
@@ -13837,6 +13844,41 @@ mod tests {
         harness.next();
         until("its output is seen", || still_owed(&node, thread).is_none()).await;
         ends(&node, &row, &harness, 2).await;
+        node.engine.shutdown().await;
+    }
+
+    /// A retention purge deferred for the thread is done as its session
+    /// rotates, and takes the ended work its turn was to be told (command
+    /// lines): neither the fresh session nor the message as it is kept says
+    /// any of it, and no later turn is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_rotated_by_a_deferred_purge_is_told_no_purged_ended_work() {
+        let place = crate::node::test_node::Place::new("ended-purged");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "ended", None);
+        let thread = &row.thread;
+        crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+        let harness = Paced::of(&node);
+        let mut ids = pill_proto::IdGen::new();
+        in_time("m1", start(&node, asks(&row, &ids.id(1), "m1"), None)).await.unwrap();
+        under_way(&node, thread, &harness, 1, "m1").await;
+        harness.next();
+        ends(&node, &row, &harness, 1).await;
+
+        node.store().note_ended_work(thread, ENDED).unwrap();
+        crate::retention::defer_entry(thread).expect("a purge deferred");
+        let order = StartTurn { fresh_session: true, rotation_brief: Some("[Continuity brief]".into()), ..asks(&row, &ids.id(2), "m2") };
+        assert!(in_time("m2", start(&node, order, None)).await.unwrap(), "it rotated");
+        under_way(&node, thread, &harness, 2, "m2").await;
+        assert!(!crate::retention::is_deferred(thread), "its rotation did the purge");
+        let prompt = given_with(&node, thread, "m2");
+        assert!(!prompt.contains(ENDED) && prompt.contains("[Continuity brief]") && prompt.contains("words of m2"), "{prompt}");
+        let given = harness.prompts()[1].clone();
+        assert!(given.contains(&prompt) && !given.contains(ENDED), "{given}");
+        assert_eq!(still_owed(&node, thread), None);
+        harness.next();
+        ends(&node, &row, &harness, 2).await;
+        assert_eq!(still_owed(&node, thread), None, "nor is a later turn told");
         node.engine.shutdown().await;
     }
 

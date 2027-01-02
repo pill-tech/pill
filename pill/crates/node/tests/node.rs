@@ -4602,7 +4602,8 @@ async fn a_jobs_detached_script_outlives_node_restarts_and_an_unfinished_job_doe
 /// The node stopped (as an update's restart does once its drain's bound
 /// has passed) while a thread's harness still runs an agent in the
 /// background: the next start tells the thread, once, that its background
-/// work was cut, why, and what was running.
+/// work was cut, and why. An agent its harness only counts may have finished
+/// just before: it is not listed as running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn background_agents_a_stop_cuts_are_told_in_their_thread_after_the_restart() {
     let scratch = Scratch::new("stop-cuts-background");
@@ -4633,7 +4634,8 @@ async fn background_agents_a_stop_cuts_are_told_in_their_thread_after_the_restar
     assert!(said[0].contains("the node was stopped on its machine"), "says why: {said:?}");
     // As the engine lists it (`Engine::draining_work`): the stand-in's agent
     // is named only as its runtime's background work.
-    assert!(said[0].contains("\n> - "), "names what was running: {said:?}");
+    assert!(said[0].contains("it may have finished just before, and does not resume by itself."), "{said:?}");
+    assert!(!said[0].contains("What was running") && !said[0].contains('>'), "lists nothing it can't name: {said:?}");
 
     // Told once: another restart says nothing more of it.
     node.stop();

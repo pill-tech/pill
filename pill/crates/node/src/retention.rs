@@ -4984,8 +4984,8 @@ impl Backoff {
 /// into the fresh session), the pictures stored for its chats
 /// ([`purge_thread_images`]), the same copy and journal of each other chat
 /// it ran in (a slot's; one it has left goes whole), the pieces the hub
-/// acknowledged that the node keeps to send again, and the note of ended
-/// background work its next turn was owed
+/// acknowledged that the node keeps to send again, and the notes of ended
+/// background work its next turn and the node's next start were to tell
 /// ([`Store::forget_retained`]). Its row, its
 /// folder and its worktree stay, and so does its chat's row in the engine,
 /// without the start of its last message ([`Host::forget_message_preview`]):
@@ -5013,7 +5013,7 @@ pub fn purge_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> P
 /// all that is kept of the others it ran in ([`purge_thread_images`]), then
 /// the engine's own copy of its conversation, the harnesses' own logs that may hold its prompts ([`purge_harness_logs`]),
 /// and the pieces the hub acknowledged that the node keeps to send again, with
-/// the note of ended background work its next turn was owed. What
+/// the notes of ended background work still to be told. What
 /// it swept, and how many pieces.
 fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept, usize) {
     let store = host.store();

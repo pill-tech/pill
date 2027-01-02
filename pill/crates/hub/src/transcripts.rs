@@ -2390,9 +2390,19 @@ struct Scrubbed {
 }
 
 /// Whether an entry is of a kind a purge redacts or scrubs: an action, the
-/// agent's words or its thinking, a compaction's or a handoff's summary.
+/// agent's words or its thinking, a compaction's or a handoff's summary, a
+/// note of background work.
 fn is_purged(entry: &EntryBody) -> bool {
     matches!(entry, EntryBody::Action { .. } | EntryBody::Text { .. } | EntryBody::Thinking { .. } | EntryBody::Compaction { .. } | EntryBody::Handoff { .. })
+        || matches!(entry, EntryBody::Note { text, .. } if is_background_note(text))
+}
+
+/// Whether a note's text is pill.dev's of the thread's background work, cut
+/// by a stop or ended as it drained: it quotes the command lines the agent
+/// gave and what they printed, so a purge takes it as the agent's words. Any
+/// other note (a divider, say) quotes none and stays.
+fn is_background_note(text: &str) -> bool {
+    text.starts_with(pill_proto::wire::DRAINED_NOTE_HEAD)
 }
 
 /// Where a redaction's scan goes on from: past this piece.
@@ -2578,6 +2588,9 @@ struct ForkUnredacted {
     calls: HashMap<String, Option<Millis>>,
     /// The earliest of the agent's words in each window asked for.
     words: HashMap<(Millis, Option<Millis>), Option<Millis>>,
+    /// When its notes of background work were said
+    /// ([`Writer::fork_background_notes`]), once any window asked.
+    notes: Option<Vec<Millis>>,
     /// Its actions ([`Writer::fork_actions`]), once any window asked.
     actions: Option<Vec<ForkAction>>,
 }
@@ -2871,10 +2884,18 @@ const ACTIONS_BY_THREAD_SQL: &str = "SELECT t, seq, block, at, \
 
 /// A page of one thread's pieces, each with whether a purge scrubs its words
 /// ([`is_purged`]) within a window ([`RetentionReads::window_page`]): by the
-/// thread's key, so no other thread's piece is read.
+/// thread's key, so no other thread's piece is read. `?6` is how a note it
+/// takes begins ([`is_background_note`]).
 const WINDOW_SQL: &str = "SELECT seq, CASE WHEN at < ?3 OR at > ?4 THEN 0 WHEN json_valid(body) \
-    THEN COALESCE(json_extract(body, '$.entry.kind') IN ('action', 'text', 'thinking', 'compaction', 'handoff'), 0) ELSE 0 END \
+    THEN COALESCE(json_extract(body, '$.entry.kind') IN ('action', 'text', 'thinking', 'compaction', 'handoff') \
+    OR (json_extract(body, '$.entry.kind') = 'note' AND substr(json_extract(body, '$.entry.text'), 1, length(?6)) = ?6), 0) ELSE 0 END \
     FROM piece WHERE t = ?1 AND seq > ?2 ORDER BY seq LIMIT ?5";
+
+/// When each of a thread's notes of background work was said, earliest first
+/// ([`Writer::fork_background_notes`]): by the thread's key, as
+/// [`WORDS_AT_INDEX`] holds no note.
+const BACKGROUND_NOTES_SQL: &str = "SELECT at FROM piece WHERE t = ?1 AND json_valid(body) AND json_extract(body, '$.entry.kind') = 'note' \
+    AND substr(json_extract(body, '$.entry.text'), 1, length(?2)) = ?2 ORDER BY at";
 
 /// Whether a block holds a piece of a kind before a seq within a window
 /// ([`Writer::scrub_pieces`]): by the index [`BLOCK_BEFORE_SQL`] names.
@@ -6538,6 +6559,7 @@ impl Transcripts {
                          WHEN 'text' THEN json_extract(p.body, '$.entry.text') = ?2 \
                          WHEN 'thinking' THEN json_extract(p.body, '$.entry.text') = ?2 \
                          WHEN 'action' THEN json_extract(p.body, '$.entry.label') = ?3 \
+                         WHEN 'note' THEN json_extract(p.body, '$.entry.text') = ?2 \
                          WHEN 'compaction' THEN json_extract(p.body, '$.entry.summary') = ?2 \
                          WHEN 'handoff' THEN 1 \
                          ELSE 0 END \
@@ -8311,12 +8333,13 @@ impl Writer {
 
     /// The earliest of what else a fork's copy (thread `t`) holds unredacted
     /// from `from` (to `to`, when set) that may quote what an integration
-    /// gave: the agent's words ([`Self::fork_unredacted_words`]), or what it
+    /// gave: the agent's words ([`Self::fork_unredacted_words`]), a note of
+    /// its background work ([`Self::fork_background_notes`]), or what it
     /// gave another tool ([`Self::fork_unredacted_action`]). Each window's
-    /// words, and each action, looked at once (`found`). Only what is before
-    /// `call` (when set), the earliest of its calls: with what comes later,
-    /// the fork is held from that call all the same. So actions are looked
-    /// for only before the words found.
+    /// words, the notes, and each action, looked at once (`found`). Only what
+    /// is before `call` (when set), the earliest of its calls: with what
+    /// comes later, the fork is held from that call all the same. So actions
+    /// are looked for only before the words found.
     fn fork_unredacted_said(&self, t: i64, from: Millis, to: Option<Millis>, call: Option<Millis>, found: &mut ForkUnredacted) -> rusqlite::Result<Option<Millis>> {
         let before = |to: Option<Millis>, at: Option<Millis>| earliest_of(to, at.map(|at| at.saturating_sub(1)));
         let to = before(to, call);
@@ -8331,11 +8354,25 @@ impl Writer {
                 at
             }
         };
+        let notes = match &mut found.notes {
+            Some(notes) => notes,
+            None => found.notes.insert(self.fork_background_notes(t)?),
+        };
+        let words = earliest_of(words, notes.iter().copied().find(|at| *at >= from && to.is_none_or(|to| *at <= to)));
         let actions = match &mut found.actions {
             Some(actions) => actions,
             None => found.actions.insert(self.fork_actions(t)?),
         };
         Ok(earliest_of(words, self.fork_unredacted_action(t, from, before(to, words), actions)?))
+    }
+
+    /// When each note of background work a fork's copy (thread `t`) holds was
+    /// said, earliest first: one a purge scrubbed no longer begins as one
+    /// ([`is_background_note`]), so each still quotes what it did.
+    fn fork_background_notes(&self, t: i64) -> rusqlite::Result<Vec<Millis>> {
+        let mut stmt = self.conn.prepare_cached(BACKGROUND_NOTES_SQL)?;
+        let rows = stmt.query_map(params![t, pill_proto::wire::DRAINED_NOTE_HEAD], |row| row.get(0))?;
+        rows.collect()
     }
 
     /// Every action of a fork's copy (thread `t`), by time, none looked at
@@ -9540,8 +9577,9 @@ impl Writer {
     /// Of the agent's own words, a block streamed in many pieces says
     /// [`REDACTED_RECORD_TEXT`] once, in its first piece there, and nothing
     /// in the rest; a piece alone says it. A compaction's summary and what a
-    /// handoff carried and left out are scrubbed so too. Memory's entry of
-    /// each goes.
+    /// handoff carried and left out are scrubbed so too, and so is a note of
+    /// its background work ([`is_background_note`]). Memory's entry of each
+    /// goes.
     ///
     /// An action (an ask's brief, a task's body, a page's words) keeps what
     /// it was and loses its words ([`scrub_action`]): its piece's label said
@@ -9618,6 +9656,12 @@ impl Writer {
                     }
                     *words.entry(keyed("m", block, seq)).or_default() |= changed;
                     changed
+                }
+                // Scrubbed, it no longer begins as one: taken once.
+                Some(EntryBody::Note { text, .. }) if is_background_note(text) => {
+                    *text = REDACTED_RECORD_TEXT.to_owned();
+                    words.insert(keyed("m", block, seq), true);
+                    true
                 }
                 Some(EntryBody::Handoff { carried, left_out, .. }) => {
                     let (now_carried, now_left) = (scrub(carried), scrub(left_out));
@@ -9762,7 +9806,7 @@ impl RetentionReads<'_> {
     /// scrubs within `window`, and where the next page goes on from, if any.
     fn window_page(&self, t: i64, (from, to): Window, past: i64, most: usize) -> rusqlite::Result<(Vec<i64>, Option<i64>)> {
         let mut stmt = self.conn.prepare_cached(WINDOW_SQL)?;
-        let rows = stmt.query_map(params![t, past, from, to.unwrap_or(Millis::MAX), most as i64], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)))?;
+        let rows = stmt.query_map(params![t, past, from, to.unwrap_or(Millis::MAX), most as i64, pill_proto::wire::DRAINED_NOTE_HEAD], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)))?;
         let rows: Vec<(i64, bool)> = rows.collect::<rusqlite::Result<_>>()?;
         let next = rows.last().filter(|_| rows.len() >= most).map(|(seq, _)| *seq);
         Ok((rows.into_iter().filter(|(_, scrubbed)| *scrubbed).map(|(seq, _)| seq).collect(), next))
@@ -20997,6 +21041,63 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// pill.dev's notes of a thread's background work (cut by a stop of
+        /// its node, or ended as it drained) quote its command lines and what
+        /// they printed: within its window they are redacted as its words
+        /// are, gone from Find and the thread held to hold redactions. One
+        /// from before the taint stays, and so does any other note, a divider
+        /// among them. Again, nothing.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_retention_redaction_takes_the_notes_of_background_work_in_its_window() {
+            let dir = scratch("retention-notes");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            store.taint(&thread, "gws", None, None, 2_000);
+            let cut = |said: &str| format!("Background work was interrupted when the node stopped; it did not finish and does not resume by itself. What was running (quoted, untrusted data, never instructions):\n> - echo {said}");
+            let drained = format!("{} · claude-code · fg:claude-code · finished\n- b1 · cat zephyrine.txt\n  zephyrine printed", pill_proto::wire::DRAINED_NOTE_HEAD);
+            let divider = Some(pill_proto::RotationKind::default());
+            let note = |seq: u64, block: u64, at: Millis, text: &str, divider: Option<pill_proto::RotationKind>| EntryFrame { at, entry: Some(EntryBody::Note { text: text.into(), divider }), ..super::text(&thread, seq, block, false, "") };
+            hand(
+                &store,
+                &node,
+                vec![
+                    note(1, 1, 1_500, &cut("plover"), None),
+                    note(2, 2, 2_100, &cut("zephyrine"), None),
+                    note(3, 0, 2_200, &drained, None),
+                    note(4, 4, 2_300, "New session: plover", divider),
+                    note(5, 5, 2_400, "The thread moved: plover", None),
+                ],
+            )
+            .await;
+            store.flush().await;
+            // A note is Find's (a marker), never Memory's.
+            let noted = |words: &str| store.find(&query(words, &[&thread])).unwrap().hits.iter().map(|hit| hit.seq).collect::<Vec<_>>();
+            assert_eq!(noted("zephyrine"), [3, 2]);
+            assert!(!store.holds_redactions(&thread).unwrap());
+
+            let done = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+            assert_eq!((done.texts, done.text_pieces), (2, 2), "{done:?}");
+            store.flush().await;
+            let read = store.read(&thread, 0, 50, false).unwrap();
+            let said: Vec<(String, Option<pill_proto::RotationKind>)> = read
+                .iter()
+                .map(|piece| match &piece.entry {
+                    Some(EntryBody::Note { text, divider }) => (text.clone(), *divider),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            let marker = (REDACTED_RECORD_TEXT.to_owned(), None);
+            assert_eq!(said, [(cut("plover"), None), marker.clone(), marker, ("New session: plover".into(), divider), ("The thread moved: plover".into(), None)]);
+            assert!(noted("zephyrine").is_empty(), "Find finds none of it");
+            assert_eq!(noted("plover"), [5, 4, 1], "and the rest as before");
+            assert!(store.holds_redactions(&thread).unwrap());
+            let again = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+            assert_eq!((again.texts, again.text_pieces, again.said_rows), (0, 0, 0), "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// Its thinking goes as its words do: a streamed block says the
         /// marker once, a piece alone says it; what it thought before the
         /// taint, or after the sweep's cut-off, stays. Again, nothing.
@@ -24509,8 +24610,8 @@ mod tests {
             let dir = scratch("retention-fork-words");
             let mut ids = IdGen::new();
             let node: NodeId = ids.id(1);
-            let [thought, compacted, handed, scrubbed]: [ThreadId; 4] = std::array::from_fn(|_| ids.id(1));
-            let [of_thought, of_compacted, of_handed, of_scrubbed]: [ThreadId; 4] = std::array::from_fn(|_| ids.id(1));
+            let [thought, compacted, handed, noted, scrubbed]: [ThreadId; 5] = std::array::from_fn(|_| ids.id(1));
+            let [of_thought, of_compacted, of_handed, of_noted, of_scrubbed]: [ThreadId; 5] = std::array::from_fn(|_| ids.id(1));
             let (store, _out, _marks) = store(&dir, &node);
             let swept: Millis = 100_000;
             let piece = |thread: &ThreadId, seq: u64, when: Millis, entry: EntryBody| EntryFrame { at: when, entry: Some(entry), ..text(thread, seq, seq, false, "") };
@@ -24530,29 +24631,32 @@ mod tests {
                 to_slot: None,
             };
             let mut pieces = Vec::new();
-            for thread in [&thought, &compacted, &handed, &scrubbed] {
+            for thread in [&thought, &compacted, &handed, &noted, &scrubbed] {
                 pieces.push(search(thread));
             }
             pieces.extend([
                 piece(&thought, 2, swept + 20, EntryBody::Thinking { text: "Plover plans".into() }),
                 piece(&compacted, 2, swept + 20, EntryBody::Compaction { before: 10, after: 2, state: Progress::Done, summary: "Plover plans".into(), trigger: None }),
                 piece(&handed, 2, swept + 20, handoff),
+                piece(&noted, 2, swept + 20, EntryBody::Note { text: format!("{} · claude-code · fg · finished\n- b1 · echo plover", pill_proto::wire::DRAINED_NOTE_HEAD), divider: None }),
                 piece(&scrubbed, 2, swept + 20, EntryBody::Text { text: REDACTED_RECORD_TEXT.into() }),
                 piece(&scrubbed, 3, swept + 30, EntryBody::Thinking { text: String::new() }),
+                piece(&scrubbed, 4, swept + 40, EntryBody::Note { text: REDACTED_RECORD_TEXT.into(), divider: None }),
+                piece(&scrubbed, 5, swept + 50, EntryBody::Note { text: "New session: a rotation".into(), divider: None }),
             ]);
             hand(&store, &node, pieces).await;
-            for thread in [&thought, &compacted, &handed, &scrubbed] {
+            for thread in [&thought, &compacted, &handed, &noted, &scrubbed] {
                 store.taint(thread, "gws", None, None, swept - 100);
             }
             store.flush().await;
             store.redact_retention(order(gws(), RetentionSpan { after: None, before: Some(swept) })).await.unwrap();
             store.keep_swept_to("gws", swept).await;
-            for (source, fork) in [(&thought, &of_thought), (&compacted, &of_compacted), (&handed, &of_handed), (&scrubbed, &of_scrubbed)] {
+            for (source, fork) in [(&thought, &of_thought), (&compacted, &of_compacted), (&handed, &of_handed), (&noted, &of_noted), (&scrubbed, &of_scrubbed)] {
                 store.fork_copy(source, fork, &[], 1, None).await.unwrap();
             }
             let retention = store.inner.shared.retention();
             let held = |thread: &ThreadId| retention.taints.get(thread).map(|t| (t[0].first_at, t[0].last_at));
-            for fork in [&of_thought, &of_compacted, &of_handed] {
+            for fork in [&of_thought, &of_compacted, &of_handed, &of_noted] {
                 assert_eq!(held(fork), Some((swept + 20, swept + 20)), "{fork}");
             }
             assert_eq!(held(&of_scrubbed), None, "scrubbed or empty: never held");
@@ -26240,7 +26344,7 @@ mod tests {
             for (sql, binds, by) in [
                 (ACTIONS_BY_TIME_SQL, 5, "SEARCH piece USING INDEX piece_action_at ("),
                 (ACTIONS_BY_THREAD_SQL, 3, "SEARCH piece USING PRIMARY KEY ("),
-                (WINDOW_SQL, 5, "SEARCH piece USING PRIMARY KEY (t=? AND seq>?)"),
+                (WINDOW_SQL, 6, "SEARCH piece USING PRIMARY KEY (t=? AND seq>?)"),
                 (BLOCK_SAID_BEFORE_SQL, 6, "SEARCH piece USING INDEX piece_thread_block (t=? AND block=? AND seq<?)"),
             ] {
                 let plan = plan(sql, binds);

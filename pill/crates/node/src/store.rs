@@ -3094,10 +3094,12 @@ impl Store {
         // But for a chat whose pictures are still to go ([`Store::images_owed`]).
         tx.execute("DELETE FROM thread_chats WHERE thread_id = ?1 AND images_owed = 0", [thread.as_str()])?;
         // What is kept of the thread under its id beside the rows: its API
-        // models ([`crate::node::Shared::api_models`]).
+        // models ([`crate::node::Shared::api_models`]), and what ended of its
+        // background work.
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{API_MODELS_META}{}", thread.as_str())])?;
         set_owed_ended_work(&tx, thread, "")?;
         set_told_ended_work(&tx, thread, None)?;
+        forget_interrupted_background(&tx, thread)?;
         tx.commit()?;
         // Still under `db`: no look at the row can put the folder or the
         // parent back.
@@ -3117,9 +3119,11 @@ impl Store {
     /// to an earlier copy of its record (their actions' input and output
     /// with them; the hub's own copy is redacted, and a hub put back finds
     /// a gap, as it does past [`SPOOL_ACKED_KEEP`]), the harness
-    /// sessions its slots name (purged with their files), and what its next
+    /// sessions its slots name (purged with their files), what its next
     /// turn was owed of ended background work ([`Store::note_ended_work`]:
-    /// command lines, of a session now gone). Pieces the hub
+    /// command lines, of a session now gone), and what the last stop kept of
+    /// the work it cut ([`Store::keep_interrupted_background`]: the same
+    /// lines, which the next start would tell again). Pieces the hub
     /// has not acknowledged stay: they are the hub's to have, and redact.
     /// How many pieces went.
     pub fn forget_retained(&self, thread: &ThreadId) -> anyhow::Result<usize> {
@@ -3129,6 +3133,7 @@ impl Store {
         tx.execute("UPDATE thread_harness_sessions SET session_id = NULL WHERE thread_id = ?1 AND session_id IS NOT NULL", [thread.as_str()])?;
         set_owed_ended_work(&tx, thread, "")?;
         set_told_ended_work(&tx, thread, None)?;
+        forget_interrupted_background(&tx, thread)?;
         tx.commit()?;
         Ok(pieces)
     }
@@ -5277,6 +5282,24 @@ fn set_told_ended_work(db: &Connection, thread: &ThreadId, told: Option<&ToldEnd
     put_or_drop_meta(db, &format!("{ENDED_WORK_TOLD_META}{}", thread.as_str()), told.as_deref())
 }
 
+/// Takes `thread`'s entries out of what the last stop kept of the background
+/// work it cut ([`Store::keep_interrupted_background`]), the other threads'
+/// kept as they are. One that can't be read goes whole, as
+/// [`Store::interrupted_background`] lets it go: whose words it holds is
+/// not known.
+fn forget_interrupted_background(db: &Connection, thread: &ThreadId) -> anyhow::Result<()> {
+    let kept: Option<String> = db.query_row("SELECT value FROM meta WHERE key = ?1", [INTERRUPTED_BACKGROUND_KEY], |row| row.get(0)).optional()?;
+    let Some(kept) = kept else { return Ok(()) };
+    let mut cut: Vec<InterruptedBackground> = serde_json::from_str(&kept).unwrap_or_default();
+    let held = cut.len();
+    cut.retain(|interrupted| interrupted.thread != *thread);
+    if held > 0 && cut.len() == held {
+        return Ok(());
+    }
+    let left = if cut.is_empty() { None } else { Some(serde_json::to_string(&cut)?) };
+    put_or_drop_meta(db, INTERRUPTED_BACKGROUND_KEY, left.as_deref())
+}
+
 /// Keeps `value` under `key`, or nothing there.
 fn put_or_drop_meta(db: &Connection, key: &str, value: Option<&str>) -> anyhow::Result<()> {
     match value {
@@ -5569,6 +5592,37 @@ mod tests {
         store.set_meta(INTERRUPTED_BACKGROUND_KEY, "not json").unwrap();
         assert!(store.interrupted_background(now).unwrap().is_empty());
         assert_eq!(store.meta(INTERRUPTED_BACKGROUND_KEY).unwrap(), None, "an unreadable one is let go");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A thread's words let go, or the thread itself, take its own entry of
+    /// what the last stop cut, which the next start would tell again, and no
+    /// other thread's. One that can't be read goes whole.
+    #[test]
+    fn a_thread_let_go_of_takes_its_interrupted_background_work_alone() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let (thread, other): (ThreadId, ThreadId) = (ids.id(1), ids.id(2));
+        let now = 1_800_000_000_000;
+        let cut = |thread: &ThreadId| InterruptedBackground {
+            thread: thread.clone(),
+            tasks: vec![pill_proto::wire::DrainedTask { id: "b1".into(), label: "./deploy.sh dev".into() }],
+            why: "updating to 0.1.1".into(),
+            at: now,
+        };
+        for whole in [false, true] {
+            let forget = |thread: &ThreadId| if whole { store.forget_thread(thread).unwrap() } else { store.forget_retained(thread).map(drop).unwrap() };
+            store.keep_interrupted_background(&[cut(&thread), cut(&other)]).unwrap();
+            forget(&thread);
+            assert_eq!(store.interrupted_background(now).unwrap(), [cut(&other)], "the other thread's stays");
+            forget(&thread);
+            assert_eq!(store.interrupted_background(now).unwrap(), [cut(&other)], "again: nothing");
+            forget(&other);
+            assert_eq!(store.meta(INTERRUPTED_BACKGROUND_KEY).unwrap(), None, "the last one's takes the row");
+            store.set_meta(INTERRUPTED_BACKGROUND_KEY, "not json: ./deploy.sh dev").unwrap();
+            forget(&thread);
+            assert_eq!(store.meta(INTERRUPTED_BACKGROUND_KEY).unwrap(), None, "an unreadable one goes");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
