@@ -826,7 +826,7 @@ async fn stage(entry: &Entry, choice: &Choice<'_>, tmp: &Path) -> Result<(PathBu
     match choice {
         Choice::Binary(t) => {
             // (Beside `tmp`: no entry unpacks over the archive being read.)
-            let download = crate::archive_install::StagedDownload::beside(tmp);
+            let download = crate::archive_install::StagedDownload::beside(tmp)?;
             download_checked(&t.archive, t.sha256.as_deref(), download.path(), &entry.name).await?;
             let cmd = relative_cmd(&t.cmd)
                 .ok_or_else(|| HarnessError::Install(format!("{}'s command leaves its archive", entry.name)))?;
@@ -1054,12 +1054,16 @@ pub(crate) fn extract(url: &str, archive: &Path, dest: &Path, cmd: &Path) -> Res
     Ok(())
 }
 
-fn enclosed(dest: &Path, name: &Path) -> Result<PathBuf, HarnessError> {
+/// Where an archive's entry goes under `dest`: plain names alone. One with a
+/// `:` is refused, on every system: past a path's start Windows still takes
+/// `C:x` for a plain name, but joining it drops all that came before (it is
+/// drive C's own `x`), and `a:b` is another stream of the file `a`.
+pub(crate) fn enclosed(dest: &Path, name: &Path) -> Result<PathBuf, HarnessError> {
     use std::path::Component;
     let mut out = PathBuf::new();
     for part in name.components() {
         match part {
-            Component::Normal(p) => out.push(p),
+            Component::Normal(p) if !p.as_encoded_bytes().contains(&b':') => out.push(p),
             Component::CurDir => {}
             _ => return Err(HarnessError::Install(format!("the archive has an unsafe path ({})", name.display()))),
         }
@@ -1119,9 +1123,8 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), HarnessError> {
         let mut entry = zip
             .by_index(i)
             .map_err(|e| HarnessError::Install(format!("the archive is damaged: {e}")))?;
-        let name = entry
-            .enclosed_name()
-            .ok_or_else(|| HarnessError::Install("the archive has an unsafe path".into()))?;
+        let name = crate::archive_install::zip_entry_path(&entry)
+            .ok_or_else(|| HarnessError::Install(format!("the archive has an unsafe path ({})", entry.name())))?;
         let output = enclosed(dest, &name)?;
         let is_dir = crate::archive_install::zip_entry_is_dir(&entry)
             .map_err(|what| HarnessError::Install(format!("the archive has {what} ({})", name.display())))?;
@@ -1396,6 +1399,32 @@ mod tests {
         assert_eq!(relative_cmd("./goose-package\\goose.exe"), Some(PathBuf::from("goose-package/goose.exe")));
         assert_eq!(relative_cmd("../sh"), None);
         assert_eq!(relative_cmd("C:/x"), None);
+    }
+
+    /// A `:` in any part of an entry's name is refused, by a tar and a zip
+    /// alike, and nothing is written: Windows would put it on a drive of its
+    /// own (`C:x`) or in another stream of a file. Refused on every system, so
+    /// tested on every one.
+    #[test]
+    fn an_entry_named_for_a_drive_or_a_stream_is_refused() {
+        use crate::archive_install::{odd_zips, planted};
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, dest) = (dir.path().join("agent.archive"), dir.path().join("into"));
+        for name in odd_zips::DRIVES {
+            let error = enclosed(&dest, Path::new(name)).expect_err(name).to_string();
+            assert!(error.contains("unsafe path"), "{name}: {error}");
+            for kind in planted::KINDS {
+                std::fs::write(&archive, planted::archive(kind, name, b"run")).unwrap();
+                let error = extract(&format!("https://x.dev/a.{kind}"), &archive, &dest, Path::new("server")).expect_err(name).to_string();
+                assert!(error.contains("unsafe path"), "{kind} {name}: {error}");
+                assert!(!dest.exists(), "{kind} {name}: something was written");
+            }
+            std::fs::write(&archive, odd_zips::zip_of(&format!("{name}/"), 0, 0x10, b"")).unwrap();
+            let error = extract_zip(&archive, &dest).expect_err(name).to_string();
+            assert!(error.contains("unsafe path"), "a folder, {name}: {error}");
+            assert!(!dest.exists(), "a folder, {name}: something was written");
+        }
+        assert_eq!(enclosed(&dest, Path::new("./a/b.c")).unwrap(), dest.join("a").join("b.c"));
     }
 
     /// Links, special files and folders that hold bytes are refused whatever

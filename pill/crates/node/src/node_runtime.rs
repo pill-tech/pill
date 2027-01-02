@@ -370,12 +370,14 @@ pub fn fetch_pin(dir: &Path, pin: &NodePin) -> anyhow::Result<Runtime> {
 
 /// Where an entry of the archive goes under `into`: its path less the one
 /// folder the archive holds. None: nothing of it is kept. An error: a path
-/// that would leave `into`.
+/// that would leave `into`, or one with a `:` in any part, on every system:
+/// past a path's start Windows still takes `C:x` for a plain name, but joining
+/// it drops all that came before, and `a:b` is another stream of the file `a`.
 fn place(into: &Path, name: &Path) -> anyhow::Result<Option<PathBuf>> {
     let mut parts = Vec::new();
     for part in name.components() {
         match part {
-            Component::Normal(part) => parts.push(part),
+            Component::Normal(part) if !part.as_encoded_bytes().contains(&b':') => parts.push(part),
             Component::CurDir => {}
             _ => anyhow::bail!("an unsafe path ({})", name.display()),
         }
@@ -516,7 +518,9 @@ fn unpack_zip_within(archive: &Path, into: &Path, mut left: Left) -> anyhow::Res
         left.take(0)?;
         let size = entry.size();
         anyhow::ensure!(size <= left.bytes, "it is larger than Node.js ever is");
-        let name = entry.enclosed_name().ok_or_else(|| anyhow::anyhow!("an unsafe path ({})", entry.name()))?;
+        // Its name itself is asked for a `:` ([`place`]): the reader drops a
+        // drive it starts with (`C:x` comes back as `x`).
+        let name = entry.enclosed_name().filter(|_| !entry.name().contains(':')).ok_or_else(|| anyhow::anyhow!("an unsafe path ({})", entry.name()))?;
         let Some(to) = place(into, &name)? else { continue };
         if zip_entry_is_dir(&entry).map_err(|what| anyhow::anyhow!("{what} ({})", name.display()))? {
             std::fs::create_dir_all(&to)?;
@@ -903,6 +907,37 @@ mod tests {
         assert_eq!(std::fs::read(into.join("node.exe")).unwrap(), b"MZ");
         assert_eq!(std::fs::read(windows_npm_cli(&into)).unwrap(), b"npm");
         assert!(!into.join("share").exists());
+    }
+
+    /// A `:` in any part of an entry's name is refused, in a tar and a zip
+    /// alike, kept or not, and nothing is written.
+    #[test]
+    fn an_entry_named_for_a_drive_or_a_stream_is_refused() {
+        let root = Scratch::new("drives");
+        let (at, into) = (root.join("node.archive"), root.join("into"));
+        for name in ["a/C:x", "C:x", "a/D:y/x", "C:/x", "a\\C:x", "a/b.exe:x", "a/include/C:x"] {
+            let err = place(&into, Path::new(name)).expect_err(name).to_string();
+            assert!(err.contains("an unsafe path"), "{name}: {err}");
+
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(1);
+            // As it is: the builder itself refuses a drive's name on Windows.
+            header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_cksum();
+            tar.append(&header, &b"x"[..]).unwrap();
+            std::fs::write(&at, tar.into_inner().unwrap().finish().unwrap()).unwrap();
+            let err = unpack_tar_gz(&at, &into).expect_err(name).to_string();
+            assert!(err.contains("an unsafe path"), "tar {name}: {err}");
+
+            for made_by in odd_zips::MADE_BY {
+                std::fs::write(&at, odd_zips::zip_of(name, made_by, 0x20, b"x")).unwrap();
+                let err = unpack_zip(&at, &into).expect_err(name).to_string();
+                assert!(err.contains("an unsafe path"), "zip {name}, made by {made_by}: {err}");
+            }
+            assert!(!into.exists(), "{name}: something was written");
+        }
     }
 
     /// A zip's links, special files and folders that hold bytes are refused

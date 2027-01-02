@@ -229,15 +229,27 @@ where
 /// where an install's download waits while it unpacks into `dir`: a file
 /// beside `dir`, so nothing the archive holds lands on it, whatever an entry
 /// is called and however the filesystem compares names (extraction refuses
-/// `..` and absolute paths). Named after `dir`, so what sweeps a killed
-/// install's `.tmp-*` takes it too. Removed when dropped.
+/// `..`, absolute paths and any `:`). Removed when dropped.
+///
+/// one a killed install leaves is named after `dir` (`.tmp-*.download`). it is
+/// swept only where `pill-hub` stages Antigravity in a sandbox (its
+/// `sandbox_warm.rs` removes `.tmp-*` from the top of the adapters folder).
+/// anywhere else, the registry's agents included, it stays until an install of
+/// the same version by a process of the same id writes over it.
 pub(crate) struct StagedDownload(PathBuf);
 
 impl StagedDownload {
-    pub(crate) fn beside(dir: &Path) -> Self {
-        let mut path = dir.as_os_str().to_owned();
-        path.push(".download");
-        Self(path.into())
+    /// beside `dir` however it is written: `stage/` and `stage/.` are `stage`.
+    /// a path that ends in no name (`/`, `..`) has nothing beside it.
+    pub(crate) fn beside(dir: &Path) -> Result<Self, HarnessError> {
+        let mut name = dir
+            .file_name()
+            .ok_or_else(|| {
+                HarnessError::Install(format!("{} is no folder to stage in", dir.display()))
+            })?
+            .to_owned();
+        name.push(".download");
+        Ok(Self(dir.with_file_name(name)))
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -257,7 +269,7 @@ async fn download_and_extract(
     dir: &Path,
     display_name: &str,
 ) -> Result<(), HarnessError> {
-    let archive = StagedDownload::beside(dir);
+    let archive = StagedDownload::beside(dir)?;
     download(source, archive.path(), display_name).await?;
     if source.url.ends_with(".zip") {
         extract_zip(archive.path(), dir).await?;
@@ -524,7 +536,20 @@ fn archive_entry_path(
             name.display()
         )));
     }
-    Ok(dest.join(name))
+    crate::acp_registry::enclosed(dest, name)
+}
+
+/// a zip entry's path as the reader has it, or none where that is unsafe or
+/// its name holds a `:`. the name itself is asked: the reader drops a drive a
+/// name starts with (`C:x` comes back as `x`), and on windows what comes before
+/// one further in (`a/C:x` comes back as `C:x`).
+pub(crate) fn zip_entry_path<R: std::io::Read + ?Sized>(
+    entry: &zip::read::ZipFile<'_, R>,
+) -> Option<PathBuf> {
+    if entry.name().contains(':') {
+        return None;
+    }
+    entry.enclosed_name()
 }
 
 /// a zip entry's unix file type, read twice: from the mode the zip reader
@@ -605,7 +630,7 @@ fn extract_zip_blocking(archive_path: &Path, dest: &Path) -> Result<(), HarnessE
                 MAX_EXTRACTED_BYTES / (1024 * 1024)
             )));
         }
-        let enclosed_name = entry.enclosed_name();
+        let enclosed_name = zip_entry_path(&entry);
         let output = archive_entry_path(
             dest,
             enclosed_name.as_deref(),
@@ -761,6 +786,10 @@ pub(crate) mod odd_zips {
         ),
     ];
 
+    /// names windows would take to a drive of their own, or to another stream
+    /// of a file.
+    pub(crate) const DRIVES: [&str; 6] = ["a/C:x", "C:x", "a/D:y/x", "C:/x", "a\\C:x", "a/b.exe:x"];
+
     /// plain files, by their external attributes.
     pub(crate) const FILES: [u32; 4] = [0o100_644 << 16, 0o644 << 16, 0x20, 0];
 
@@ -863,8 +892,10 @@ pub(crate) mod planted {
             let mut header = tar::Header::new_gnu();
             header.set_size(body.len() as u64);
             header.set_mode(0o644);
+            // as it is: the builder itself refuses a drive's name on windows.
+            header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
             header.set_cksum();
-            tar.append_data(&mut header, name, body).unwrap();
+            tar.append(&header, body).unwrap();
         }
         let tar = tar.into_inner().unwrap();
         match kind {
@@ -1042,6 +1073,59 @@ mod tests {
         for kind in [0o120777, 0o010644, 0o020666, 0o060644, 0o140755, 0o150644] {
             let odd = archive_entry_path(dest, Some(Path::new("odd")), Some(0o100664), kind << 16);
             assert!(odd.is_err(), "{kind:o}");
+        }
+    }
+
+    /// a `:` in any part of an entry's name is refused, in a zip and in the
+    /// tarballs read by the registry's extractor, and nothing is written.
+    #[tokio::test]
+    async fn an_entry_named_for_a_drive_or_a_stream_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, dest) = (dir.path().join("drive.archive"), dir.path().join("into"));
+        for name in odd_zips::DRIVES {
+            let placed = archive_entry_path(&dest, Some(Path::new(name)), Some(0o100644), 0);
+            assert!(placed.is_err(), "{name}: {placed:?}");
+            for (made_by, attributes) in [(0, 0x20), (3, 0o100_644 << 16), (10, 0x20)] {
+                let zip = odd_zips::zip_of(name, made_by, attributes, b"run");
+                std::fs::write(&archive, zip).unwrap();
+                let error = extract_zip(&archive, &dest).await.expect_err(name);
+                assert!(error.to_string().contains("unsafe entry path"), "{error}");
+                assert!(!dest.exists(), "{name}: something was written");
+            }
+            for kind in planted::KINDS {
+                let body = planted::archive(kind, name, b"run");
+                let url = serve_as(body, &format!("drive.{kind}")).await;
+                let source = Source {
+                    name: "drive-acp",
+                    version: "1.0.0",
+                    url: &url,
+                    entry: "server",
+                    sha512: None,
+                    marker: "marker",
+                    retry_delays: &[],
+                    stall_timeout: STALL_TIMEOUT,
+                };
+                let error = download_and_extract(&source, &dest, "Test")
+                    .await
+                    .expect_err(name);
+                assert!(error.to_string().contains("unsafe"), "{kind}: {error}");
+                assert!(!dest.exists(), "{kind} {name}: something was written");
+            }
+        }
+    }
+
+    #[test]
+    fn a_download_waits_beside_its_folder_however_that_is_written() {
+        let root = Path::new("root");
+        for stage in ["stage", "stage/", "stage//", "stage/.", "stage/./"] {
+            let download = StagedDownload::beside(&root.join(stage)).unwrap();
+            assert_eq!(download.path(), root.join("stage.download"), "{stage}");
+        }
+        for unnamed in ["", "/", ".", "..", "stage/.."] {
+            assert!(
+                StagedDownload::beside(Path::new(unnamed)).is_err(),
+                "{unnamed}"
+            );
         }
     }
 
