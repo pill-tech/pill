@@ -171,6 +171,14 @@ pub struct MergeState {
     /// Messages the open turn is answering.
     #[serde(default)]
     pub in_turn: Vec<String>,
+    /// Those of them that start a turn and were shown while this one, begun
+    /// with no message, was open: its agent is not known to have read them.
+    /// The engine puts a message in the mailbox of a process that is up
+    /// whatever that process does, and it may end before its agent looks.
+    /// Each is let go as the agent says it took it (`steered`), or with the
+    /// turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
     /// The open turn has the message that started it.
     #[serde(default)]
     pub turn_has_opener: bool,
@@ -1720,6 +1728,11 @@ pub struct Merge {
     /// Those of the open turn it has named. Not kept across a restart: named
     /// again then, which changes nothing.
     showed: Vec<String>,
+    /// The messages the agent said it took that the open turn does not have,
+    /// or with none open: its next output is a word on them too. One joined a
+    /// turn that ended before the agent took it, say. Not kept across a
+    /// restart: such a message is then never said to have shown output.
+    took: Vec<String>,
     turn_started: bool,
     turn_ended: Option<TurnOutcome>,
     turn_end: Option<TurnEnd>,
@@ -1780,6 +1793,7 @@ impl Merge {
             answered: Vec::new(),
             new_showed: Vec::new(),
             showed: Vec::new(),
+            took: Vec::new(),
             turn_started: false,
             turn_ended: None,
             turn_end: None,
@@ -2219,6 +2233,9 @@ impl Merge {
             if starts_a_turn {
                 self.drop_waiting(&entry.id);
                 self.ends_for(&entry.id, turn_id);
+                if taken.is_none() {
+                    self.st.unread.push(entry.id.clone());
+                }
             }
             self.st.turn_has_opener |= starts_a_turn;
             self.st.in_turn.push(entry.id);
@@ -2380,6 +2397,10 @@ impl Merge {
                 self.attempt_stands();
                 if let Some(id) = text_of("messageId") {
                     self.taken_into_turn(&id);
+                    self.st.unread.retain(|unread| *unread != id);
+                    if !self.st.in_turn.contains(&id) {
+                        self.took.push(id.clone());
+                    }
                     self.taken_steers.push_back((id, seq));
                     if self.taken_steers.len() > TAKEN_STEERS_KEPT {
                         self.taken_steers.pop_front();
@@ -2473,10 +2494,12 @@ impl Merge {
     }
 
     /// The open turn showed output: its harness has the prompt of every
-    /// message in it. One that comes into the turn after is not among them,
-    /// until the turn shows more.
+    /// message in it, and of those its agent took since. One that comes into
+    /// the turn after is not among them until the turn shows more, nor one
+    /// its agent is not known to have read ([`MergeState::unread`]).
     fn showed_output(&mut self) {
-        for message in &self.st.in_turn {
+        let took = std::mem::take(&mut self.took);
+        for message in self.st.in_turn.iter().filter(|message| !self.st.unread.contains(message)).chain(&took) {
             if !self.showed.contains(message) {
                 self.showed.push(message.clone());
                 self.new_showed.push(message.clone());
@@ -2776,6 +2799,8 @@ impl Merge {
             self.ended_for_good = how != TurnEnd::Cut;
         }
         self.answered.append(&mut self.st.in_turn);
+        self.st.unread.clear();
+        self.took.clear();
         self.turn_ended = Some(outcome);
         self.turn_end = Some(how);
         // What the engine or harness said went wrong, in Pill's name.
@@ -4626,12 +4651,14 @@ impl Merge {
 }
 
 /// Whether an event of the run journal is the agent's own output: what it
-/// says, thinks, does or asks. Never an error, nor a turn's start or end: a
-/// harness that fails to start has those too, its prompt never read.
+/// says, thinks, shows, does (what that came to, and a look at it, included)
+/// or asks: what an ACP harness takes for proof that its agent read a
+/// message. Never an error, nor a turn's start or end: a harness that fails
+/// to start has those too, its prompt never read.
 fn is_output(event: &Value) -> bool {
     match event.get("type").and_then(Value::as_str).unwrap_or_default() {
         "textDelta" | "reasoningDelta" => event.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty()),
-        "toolCall" | "inputRequested" => true,
+        "generatedImage" | "visual" | "toolCall" | "toolResult" | "toolReviewed" | "inputRequested" => true,
         _ => false,
     }
 }
@@ -5060,15 +5087,19 @@ mod tests {
     }
 
     /// A message is said to have shown output once, by what the agent of its
-    /// turn says, thinks, does or asks: never by a start that fails, by what
-    /// was said before it came into the turn, or by another's turn.
+    /// turn says, thinks, shows, does or asks: never by a start that fails,
+    /// by what was said before its agent took it, or by another's turn.
     #[test]
     fn a_message_shows_output_once_its_turns_agent_does_something() {
         let showed = |merge: &mut Merge| merge.take().map(|batch| batch.showed).unwrap_or_default();
         for output in [
             json!({ "type": "textDelta", "text": "on it" }),
             json!({ "type": "reasoningDelta", "text": "hm" }),
+            json!({ "type": "generatedImage", "id": "i1", "path": "/p.png", "name": "p.png", "mimeType": "image/png" }),
+            json!({ "type": "visual", "id": "v1", "path": "/v.luau", "title": "a chart" }),
             json!({ "type": "toolCall", "id": "c1", "call": { "type": "exec", "command": "ls" } }),
+            json!({ "type": "toolResult", "id": "c1", "isError": false }),
+            json!({ "type": "toolReviewed", "id": "c1", "review": { "status": "approved" } }),
             json!({ "type": "inputRequested", "requestId": "r1", "questions": [] }),
         ] {
             let (mut merge, mut who, _) = setup();
@@ -5085,8 +5116,11 @@ mod tests {
             merge.transcript(&user("m2", "next", Some("m1")), 6, &who);
             merge.journal(5, &output, 7, &who);
             merge.journal(6, &done(), 8, &who);
-            assert!(showed(&mut merge).is_empty(), "{output}");
-            merge.journal(7, &output, 9, &who);
+            // As the engine has it: a process that is up begins its next turn
+            // by taking the message.
+            merge.journal(7, &json!({ "type": "steered", "messageId": "m2" }), 9, &who);
+            assert!(showed(&mut merge).is_empty(), "{output}: taken, nothing said");
+            merge.journal(8, &output, 10, &who);
             assert_eq!(showed(&mut merge), ["m2"], "{output}");
         }
 
@@ -5098,12 +5132,43 @@ mod tests {
         let batch = merge.take().unwrap();
         assert_eq!((batch.answered, batch.showed), (vec!["m1".to_owned()], Vec::new()));
 
-        // A turn begun by itself spoke before the message came into it.
+        // A turn begun by itself spoke before the message came into it, and
+        // speaks on: the message is in the harness's mailbox, and only its
+        // agent's word says it was read. A restart between forgets none of it.
+        let says = |text: &str| json!({ "type": "textDelta", "text": text });
+        let takes = json!({ "type": "steered", "messageId": "m1" });
+        for (ends_first, restarts) in [(false, false), (false, true), (true, false)] {
+            let what = format!("its turn ends first: {ends_first}, the node restarts: {restarts}");
+            let (mut merge, who, thread) = setup();
+            merge.journal(1, &says("awake"), 1, &who);
+            merge.transcript(&user("m1", "hello", None), 2, &who);
+            merge.journal(2, &says(" and busy"), 3, &who);
+            let batch = merge.take().unwrap();
+            assert!(batch.showed.is_empty(), "{what}: not read yet");
+            if restarts {
+                merge = Merge::new(thread, None, serde_json::from_str(&batch.state).unwrap(), HashSet::from(["m1".to_owned()]));
+                merge.journal(3, &says(" still"), 4, &who);
+                assert!(showed(&mut merge).is_empty(), "{what}: not read yet");
+            }
+            if ends_first {
+                merge.journal(3, &done(), 4, &who);
+                let batch = merge.take().unwrap();
+                assert_eq!((batch.answered, batch.showed), (vec!["m1".to_owned()], Vec::new()), "{what}");
+            }
+            merge.journal(4, &takes, 5, &who);
+            assert!(showed(&mut merge).is_empty(), "{what}: taken, nothing said");
+            merge.journal(5, &says("on it"), 6, &who);
+            assert_eq!(showed(&mut merge), ["m1"], "{what}");
+            merge.journal(6, &says(" now"), 7, &who);
+            assert!(showed(&mut merge).is_empty(), "{what}: once");
+        }
+
+        // Taken before the list shows it: read, by the turn's next output.
         let (mut merge, who, _) = setup();
-        merge.journal(1, &json!({ "type": "textDelta", "text": "awake" }), 1, &who);
-        merge.transcript(&user("m1", "hello", None), 2, &who);
-        assert!(showed(&mut merge).is_empty());
-        merge.journal(2, &json!({ "type": "textDelta", "text": " and on it" }), 3, &who);
+        merge.journal(1, &says("awake"), 1, &who);
+        merge.journal(2, &takes, 2, &who);
+        merge.transcript(&user("m1", "hello", None), 3, &who);
+        merge.journal(3, &says("on it"), 4, &who);
         assert_eq!(showed(&mut merge), ["m1"]);
     }
 

@@ -716,6 +716,21 @@ impl Engine {
         self.runtime.core().registry.register(harness);
     }
 
+    /// No harness of `id` starts from here on, as one whose CLI was removed.
+    #[cfg(test)]
+    pub(crate) fn lose_harness(&self, id: zeron_engine::HarnessId) {
+        let registry = &self.runtime.core().registry;
+        let known = registry.descriptors().into_iter().find(|known| known.id == id).expect("a harness the engine has");
+        registry.register_lazy(known, Box::new(|| false), Box::new(|| Err(zeron_harness::HarnessError::NotInstalled("its CLI was removed".into()))));
+    }
+
+    /// Whether the engine has a command for `chat` it has yet to decide on.
+    #[cfg(test)]
+    pub(crate) fn has_pending_command(&self, chat: &str) -> bool {
+        let commands = self.runtime.core().doc_host.open_local(chat).unwrap().doc().read_commands().unwrap();
+        commands.iter().any(|entry| entry.status == zeron_doc::SessionCommandStatus::Pending)
+    }
+
     /// Puts `command` in `chat`'s list as the engine left it: `status`.
     #[cfg(test)]
     pub(crate) fn leave_command(&self, chat: &str, command: &str, status: zeron_doc::SessionCommandStatus) {
