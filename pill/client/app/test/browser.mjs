@@ -235,12 +235,12 @@ const TEST_PAGE = `globalThis.__PILL_TEST__ = true; ${SEEN_ONLY}`;
 const BARE_INBOX = "globalThis.__PILL_BARE_INBOX__ = true;";
 const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;
 
-/** How long `openApp`'s `run` (and a `page`'s) waits on a promise when the caller gave neither `timeoutMs` nor `signal`. */
+/** The least `openApp`'s `run` (and a `page`'s) waits on a promise when the caller gave neither `timeoutMs` nor `signal` (`deadlined`). */
 export const RUN_TIMEOUT_MS = 60_000;
 /**
  * `run`'s options for evalInSession: the caller's, with a default deadline unless a `signal` already bounds the wait.
- * Longer than `stallMs`, where `openApp` was given one, by what looking into a stall takes (`stallSeen`): a call the
- * page never answers is then told of as the stall it is.
+ * Longer than `stallMs` by what looking into a stall takes (`stallSeen`): a call the page never answers is then told of
+ * as the stall it is.
  */
 export const deadlined = (opts, stallMs = 0) => ({ ...opts, timeoutMs: opts?.timeoutMs ?? (opts?.signal ? undefined : Math.max(RUN_TIMEOUT_MS, stallMs + 15_000)) });
 
@@ -430,10 +430,13 @@ export async function labChrome({ profile: name = "pill-lab-", flags = [], chrom
   return { proc, ws, tab, close };
 }
 
-/** `PILL_CDP_STALL_MS`: `openApp`'s `stallMs` when a test names none (0 or unset: none). */
+/** How long a CDP call of `openApp`'s waits for its answer when neither the test nor `PILL_CDP_STALL_MS` says. */
+export const STALL_MS = 60_000;
+/** `openApp`'s `stallMs` when a test names none: `PILL_CDP_STALL_MS` (0: no deadline), else `STALL_MS`. */
 export const stallMsOf = (env = process.env) => {
-  const ms = Number(env.PILL_CDP_STALL_MS);
-  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  const asked = env.PILL_CDP_STALL_MS?.trim();
+  const ms = asked ? Number(asked) : NaN;
+  return Number.isFinite(ms) && ms >= 0 ? ms : STALL_MS;
 };
 
 /**
@@ -454,8 +457,10 @@ export function stallError(method, ms, origin, seen = "") {
  * `signal`: a test's own (`t.signal`, aborted as node:test times the test out): everything is stopped then, as by
  * `close()`, so a test cut off mid-wait never leaves its hub, its node and its Chrome running (node:test runs no
  * `finally` of a test it gave up on: they kept the file's process alive for hours, and loaded every test after).
- * `stallMs` (else `PILL_CDP_STALL_MS`): a CDP call unanswered that long fails (`stallError`), rather than waiting for
- * ever; 0 (the default) waits. With `PILL_CDP_DIAG=1` the error says what the page's main thread was running then.
+ * `stallMs` (else `PILL_CDP_STALL_MS`, else `STALL_MS`): a CDP call unanswered that long fails (`stallError`), rather
+ * than holding the test till the runner gives up with nothing said; 0 waits for ever. It bounds each call, never what a
+ * page's promise takes (`run` asks after one in short calls). With `PILL_CDP_DIAG=1` the error says what the page's
+ * main thread was running then.
  */
 export async function openApp({ quiet = false, long = 0, entries = 0, threads = 0, port = 0, width = 1440, height = 900, bare = false, gate = false, pages = false, restartable = false, rich = false, realistic = false, remoteCommands = false, webgl = false, plugins = false, hover = false, dist = "", listen = false, scale: asked = DSF, strict = dsfStrict(), chrome: flags = [], apart = true, demoScript = "", signal = null, stallMs = stallMsOf(), room = 0, hubCli = {}, studioOs = "", alsoNode = "", opensFirst = false } = {}) {
   const scale = scaleOf(asked);
@@ -606,7 +611,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
   let sessionId;
   /**
    * The expression's value in the page, a promise's once settled (evalInSession); `signal` stops a wait, and with none
-   * a promise not settled in RUN_TIMEOUT_MS (else `timeoutMs`) fails naming the expression rather than hanging the test.
+   * a promise not settled in time (`timeoutMs`, else `deadlined`'s) fails naming the expression rather than hanging the test.
    */
   const run = (expression, opts) => evalInSession(send, sessionId, seenOnly(expression), deadlined(opts, stallMs));
   /** Waits until the expression is truthy in the page; its value. */

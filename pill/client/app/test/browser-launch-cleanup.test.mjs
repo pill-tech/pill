@@ -13,7 +13,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cmd, labChrome, openApp, rows, stallMsOf } from "./browser.mjs";
+import { cmd, labChrome, openApp, rows, STALL_MS, stallMsOf } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "pill-launch-cleanup-"));
@@ -323,10 +323,12 @@ test("cmd: the hub's answer; a CLI that never ends is killed, and the end of wha
   assert.throws(() => rows("/no/hub", "thread", { bin: chatty, timeoutMs: 700 }), (e) => e.message === `the hub did not answer get rows in 700 ms: ${"0".repeat(390)}last words`);
 });
 
-test("stallMsOf: PILL_CDP_STALL_MS as a positive number of ms, else none", () => {
-  assert.equal(stallMsOf({}), 0);
+test("stallMsOf: PILL_CDP_STALL_MS as a number of ms, 0 for no deadline; unset or no such number, the default", () => {
+  assert.ok(STALL_MS > 0, "a call never answered fails by default");
+  assert.equal(stallMsOf({}), STALL_MS);
   assert.equal(stallMsOf({ PILL_CDP_STALL_MS: "45000" }), 45_000);
-  for (const v of ["", "0", "-5", "soon"]) assert.equal(stallMsOf({ PILL_CDP_STALL_MS: v }), 0, v);
+  assert.equal(stallMsOf({ PILL_CDP_STALL_MS: "0" }), 0);
+  for (const v of ["", " ", "-5", "soon"]) assert.equal(stallMsOf({ PILL_CDP_STALL_MS: v }), STALL_MS, JSON.stringify(v));
 });
 
 test("a real Chrome: the test's signal aborted (node:test timing the test out, no finally run) stops everything with no close()", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 60_000 }, async () => {
@@ -445,6 +447,27 @@ test("a real Chrome: a page's own dialogs never hold it: leaving a page that ask
     await app.until("typeof __pill !== 'undefined' && !window.__leaving");
     assert.deepEqual(app.dialogs.map((d) => d.type), ["confirm", "beforeunload"]);
     assert.equal(app.dialogs[0].message, "Drop it?");
+  } finally {
+    await app.close();
+  }
+  await nothingLeft();
+});
+
+test("a real Chrome: a page that asks first is left for about:blank before app.send answers, so the next page loads", { skip: realChrome ? false : "CHROME is not set (sh pill/client/sync/bench/chrome.sh)", timeout: 120_000 }, async (t) => {
+  reset();
+  process.env.CHROME = realChrome;
+  process.env.LAUNCH_DEMO_SERVE = "1";
+  const app = await openApp({ demoScript, stallMs: 10_000, signal: t.signal });
+  try {
+    for (let i = 1; i <= 5; i++) {
+      for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: 20, y: 20, button: "left", clickCount: 1 });
+      await app.run("(window.__leaving = true, addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; }), true)");
+      // No wait between the two, as the tests have it: Chrome never answers the second sent while the page is being left.
+      await app.send("Page.navigate", { url: "about:blank" });
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?again=${i}` });
+      await app.until(`typeof __pill !== 'undefined' && !window.__leaving && location.search === '?again=${i}'`);
+      assert.equal(app.dialogs.length, i, "the page asked each time");
+    }
   } finally {
     await app.close();
   }
