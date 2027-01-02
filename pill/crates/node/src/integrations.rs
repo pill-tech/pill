@@ -221,7 +221,7 @@ pub const PROFILES: &str = "profiles";
 pub const RUNS: &str = "runs";
 /// The folder beside [`RUNS`] that holds what a confined run left and this
 /// user may not delete: on Windows, what only an administrator may
-/// ([`remove_written_folder`]); elsewhere, the profiles of a tool in
+/// ([`remove_opened`]); elsewhere, the profiles of a tool in
 /// [`KEPT_APART`] that could not be deleted ([`clear_profiles`]). Granted to no
 /// run. On Windows all in it is deleted at the node's next start, where it can
 /// be: nothing a person may want is ever put here ([`SET_ASIDE`]).
@@ -757,27 +757,6 @@ fn own_scratch(root: &Path) -> Result<Scratch, String> {
     let scratch = Scratch(folder);
     private_dir(&scratch.0)?;
     Ok(scratch)
-}
-
-/// Deletes the folder `path` and all in it, following no link: one a run was
-/// let write in, under `root` (`<data>/integrations`). On Windows a confined
-/// run may have shut this user out of what it made there: that is opened up
-/// and deleted too, and what only an administrator may delete is moved into
-/// `root`'s [`LEFT_BEHIND`], said in the log, never kept in the way: the
-/// folder it is in there is put in `aside`, an error after it or not.
-fn remove_written_folder(path: &Path, root: &Path, aside: &mut Option<PathBuf>) -> std::io::Result<()> {
-    let removed = std::fs::remove_dir_all(path);
-    #[cfg(windows)]
-    if let Err(err) = &removed
-        && err.kind() == std::io::ErrorKind::PermissionDenied
-    {
-        let removed = pill_platform::appcontainer::remove_shut(path, &root.join(LEFT_BEHIND), aside);
-        crate::integration_egress::w0::say_moved(&path.display().to_string(), &*aside);
-        return removed;
-    }
-    #[cfg(not(windows))]
-    let _ = (root, aside);
-    removed
 }
 
 /// Each folder moved aside by a profile's wipes that then failed: said by the
@@ -6085,8 +6064,12 @@ fn clear_profiles(data: &Path, tool: &str, before: Before) -> Result<bool, Strin
     clear_profiles_by(data, tool, before, |folder, root| remove_opened(folder, root, &mut None), |from, to| patiently(|| std::fs::rename(from, to)))
 }
 
-/// [`remove_written_folder`], one a run shut its owner out of opened up first on
-/// Unix too.
+/// Deletes the folder `folder` and all in it, following no link: one a run was
+/// let write in, under `root` (`<data>/integrations`). A run may have shut this
+/// user out of what it made there: that is opened up and deleted too. What on
+/// Windows only an administrator may delete is moved into `root`'s
+/// [`LEFT_BEHIND`], said in the log, never kept in the way: the folder it is in
+/// there is put in `aside`, an error after it or not.
 fn remove_opened(folder: &Path, root: &Path, aside: &mut Option<PathBuf>) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -6095,13 +6078,24 @@ fn remove_opened(folder: &Path, root: &Path, aside: &mut Option<PathBuf>) -> std
     }
     #[cfg(not(unix))]
     {
-        remove_written_folder(folder, root, aside)
+        let removed = std::fs::remove_dir_all(folder);
+        #[cfg(windows)]
+        if let Err(err) = &removed
+            && err.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            let removed = pill_platform::appcontainer::remove_shut(folder, &root.join(LEFT_BEHIND), aside);
+            crate::integration_egress::w0::say_moved(&folder.display().to_string(), &*aside);
+            return removed;
+        }
+        #[cfg(not(windows))]
+        let _ = (root, aside);
+        removed
     }
 }
 
 /// [`clear_profiles`], the folder deleted by `remove` (given it and the node's
 /// folder of integrations), or else moved by `rename`. Off Unix what will not be
-/// deleted is never moved here: [`remove_written_folder`] moves aside what it
+/// deleted is never moved here: [`remove_opened`] moves aside what it
 /// must. Neither is asked where some of it stays.
 fn clear_profiles_by(data: &Path, tool: &str, before: Before, remove: impl FnOnce(&Path, &Path) -> std::io::Result<()>, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Result<bool, String> {
     if before == Before::Untouched {
@@ -6507,7 +6501,7 @@ fn open_up(dir: &HeldDir, name: &std::ffi::OsStr) {
 struct SetAsideWiped {
     /// Something of it was there, and is gone from there.
     removed: bool,
-    /// Where what could not be deleted of it was moved ([`remove_written_folder`]).
+    /// Where what could not be deleted of it was moved ([`remove_opened`]).
     moved: Vec<PathBuf>,
     /// What is there still.
     kept: Vec<PathBuf>,
