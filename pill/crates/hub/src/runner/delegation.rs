@@ -955,6 +955,8 @@ impl Sep {
 enum Tok {
     Word(String),
     Sep(Sep),
+    /// A new line: a [`Sep::Then`], but right after what joins two commands.
+    Line,
     /// A subshell's `(` and `)`: a `cd` inside holds only until it closes.
     /// A `case` pattern's `)` is a `Close` too.
     Open,
@@ -967,10 +969,14 @@ enum Tok {
     Out,
     /// What it is to read instead (`<`, `<<<`): the next word says.
     In,
-    /// Another redirect taking a word (`2>`): skipped.
+    /// A file opened to read and write (`<>`), which the next word names, and
+    /// whether it is what it is to read: not one on another stream (`3<>`).
+    Both { stdin: bool },
+    /// Another redirect taking a word (`2>`, `3<`, `<&0`): skipped.
     Skip,
-    /// The `<<` of a here-document, in the command it feeds.
-    Feeds,
+    /// The `<<` of a here-document, in the command it feeds, and whether that
+    /// reads it: not one on another stream (`3<<`).
+    Feeds { stdin: bool },
     /// The body of the first [`Tok::Feeds`] still without one, at the end of
     /// its line: after what else stands on it.
     Here(String),
@@ -1019,6 +1025,19 @@ impl Lexer {
         self.flush();
         self.in_test = false;
         self.toks.push(tok);
+    }
+
+    /// The number of the stream a redirect here is for, right before it
+    /// (`2>`, `3<`): no word.
+    fn stream(&mut self) -> Option<String> {
+        let numbered = !self.quoted && !self.word.is_empty() && self.word.chars().all(|c| c.is_ascii_digit());
+        numbered.then(|| std::mem::take(&mut self.word))
+    }
+
+    /// Whether the word that follows here is `0`, the stream a command reads.
+    fn stdin_next(&self) -> bool {
+        let mut rest = self.chars[self.at..].iter().skip_while(|c| matches!(c, ' ' | '\t'));
+        rest.next() == Some(&'0') && rest.next().is_none_or(|c| c.is_whitespace() || ";&|<>()".contains(*c))
     }
 
     fn peek(&self, ahead: usize) -> Option<char> {
@@ -1141,7 +1160,7 @@ impl Lexer {
                     lx.flush();
                     lx.at += 1;
                     lx.bodies();
-                    lx.sep(Tok::Sep(Sep::Then));
+                    lx.sep(Tok::Line);
                 }
                 ';' => {
                     let (sep, long) = match (lx.peek(1), lx.peek(2)) {
@@ -1196,8 +1215,7 @@ impl Lexer {
                     lx.at += 1;
                 }
                 '>' => {
-                    // A stream's number right before it (`2>`) is no word.
-                    let stream = (!lx.quoted && !lx.word.is_empty() && lx.word.chars().all(|c| c.is_ascii_digit())).then(|| std::mem::take(&mut lx.word));
+                    let stream = lx.stream();
                     lx.flush();
                     lx.at += 1;
                     if matches!(lx.peek(0), Some('>' | '|')) {
@@ -1223,26 +1241,30 @@ impl Lexer {
                     lx.at = lx.closing(lx.at + 1).unwrap_or(lx.chars.len());
                 }
                 '<' => {
+                    let stdin = lx.stream().is_none_or(|n| n == "0");
                     lx.flush();
                     if lx.peek(1) == Some('<') {
                         if lx.peek(2) == Some('<') {
-                            lx.toks.push(Tok::In);
+                            lx.toks.push(if stdin { Tok::In } else { Tok::Skip });
                             lx.at += 3;
                         } else {
                             lx.at += 2;
-                            lx.toks.push(Tok::Feeds);
+                            lx.toks.push(Tok::Feeds { stdin });
                             if here(&lx.chars, &mut lx.at, &mut lx.heredocs).is_none() {
                                 // Where it ends is not known, nor then what
                                 // follows it.
                                 lx.at = lx.chars.len();
                             }
                         }
+                    } else if lx.peek(1) == Some('>') {
+                        lx.toks.push(Tok::Both { stdin });
+                        lx.at += 2;
                     } else {
-                        lx.toks.push(Tok::In);
                         lx.at += 1;
-                        if lx.peek(0) == Some('&') {
-                            lx.at += 1;
-                        }
+                        let copies = lx.peek(0) == Some('&');
+                        lx.at += usize::from(copies);
+                        // `<&0` has it read what it did.
+                        lx.toks.push(if stdin && !(copies && lx.stdin_next()) { Tok::In } else { Tok::Skip });
                     }
                 }
                 '#' if lx.word.is_empty() && !lx.quoted => {
@@ -1342,10 +1364,10 @@ impl Lexer {
 
 /// Past what closes the parenthesis at `open`, or the `${…}` that begins
 /// there (`quoted`: in double quotes), if anything does: quotes (and a `$(…)`
-/// in them, with quotes of its own), `${…}`, comments and here-documents
-/// aside. All of `chars` where a here-document's end is not known, or does not
-/// come. In one pass, but for what [`quotes_in_braces`] has `looked` ahead
-/// through.
+/// in them, with quotes of its own), `${…}` (and backquotes in it), comments
+/// and here-documents aside. All of `chars` where a here-document's end is not
+/// known, or does not come. In one pass, but for what [`quotes_in_braces`] has
+/// `looked` ahead through.
 fn closing(chars: &[char], open: usize, quoted: bool, looked: &mut usize) -> Option<usize> {
     #[derive(Clone, Copy, PartialEq)]
     enum In {
@@ -1399,6 +1421,13 @@ fn closing(chars: &[char], open: usize, quoted: bool, looked: &mut usize) -> Opt
                 }
             }
             '\'' => at += 1 + chars[at + 1..].iter().position(|&c| c == '\'')?,
+            '`' if matches!(now, Some(In::Braces { .. })) => {
+                // Commands, to the next one: a `}` among them is theirs.
+                at += 1;
+                while *chars.get(at)? != '`' {
+                    at += if chars[at] == '\\' { 2 } else { 1 };
+                }
+            }
             '}' if matches!(now, Some(In::Braces { .. })) => {
                 within.pop();
                 if within.is_empty() {
@@ -1639,6 +1668,11 @@ struct Simple {
     /// Whether it reads something else than a here-document or a pipe: the
     /// last it is told to (`sh <<EOF </dev/null`), but in zsh, which reads all.
     reads: bool,
+    /// Whether what it prints goes to a file.
+    filed: bool,
+    /// Whether a `(` ends it: what stands before a subshell, or an array's
+    /// name.
+    opens: bool,
     before: Sep,
     after: Sep,
     /// Whether commands that `&&` and `||` may join begin with it: not with
@@ -1660,8 +1694,8 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
     let mut now = Simple { begins: true, ..Simple::default() };
     let mut toks = toks.into_iter().peekable();
     // Where in `all` each command stands, or will, whose here-document's body
-    // is still to come.
-    let mut fed: VecDeque<usize> = VecDeque::new();
+    // is still to come; None for a body it does not read (`3<<EOF`).
+    let mut fed: VecDeque<Option<usize>> = VecDeque::new();
     let end = |all: &mut Vec<Part>, now: &mut Simple, after: Sep| {
         let mut done = std::mem::take(now);
         done.after = after;
@@ -1672,8 +1706,10 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
             Tok::Word(word) => now.words.push(word),
             // Only a word is either's: a `>(…)` is none, and what stands
             // after it is not theirs to take.
-            Tok::Out => {
+            Tok::Out | Tok::Both { .. } => {
                 now.redirected = true;
+                now.filed |= matches!(tok, Tok::Out);
+                now.reads |= matches!(tok, Tok::Both { stdin: true });
                 if let Some(Tok::Word(target)) = toks.next_if(|tok| matches!(tok, Tok::Word(_))) {
                     now.outs.push(target);
                 }
@@ -1683,24 +1719,30 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
                 now.reads |= matches!(tok, Tok::In);
                 toks.next_if(|tok| matches!(tok, Tok::Word(_)));
             }
-            Tok::Feeds => {
+            Tok::Feeds { stdin } => {
                 now.redirected = true;
-                now.reads = false;
-                fed.push_back(all.len());
+                now.reads &= !stdin;
+                fed.push_back(stdin.then_some(all.len()));
             }
-            Tok::Here(body) => match fed.pop_front().and_then(|at| all.get_mut(at)) {
-                Some(Part::Simple(earlier)) => earlier.here.push(body),
-                _ => now.here.push(body),
-            },
+            Tok::Here(body) => {
+                if let Some(at) = fed.pop_front().flatten() {
+                    match all.get_mut(at) {
+                        Some(Part::Simple(earlier)) => earlier.here.push(body),
+                        _ => now.here.push(body),
+                    }
+                }
+            }
             Tok::Sum(sum) => now.sums.push(sum),
             // A new line right after `&&`, `||` or `|`: what they join goes on.
-            Tok::Sep(Sep::Then) if matches!(now.before, Sep::And | Sep::Or | Sep::Pipe) && now.words.is_empty() && now.sums.is_empty() && !now.redirected => {}
-            Tok::Sep(sep) => {
+            Tok::Line if matches!(now.before, Sep::And | Sep::Or | Sep::Pipe) && now.words.is_empty() && now.sums.is_empty() && !now.redirected => {}
+            Tok::Line | Tok::Sep(_) => {
+                let sep = if let Tok::Sep(sep) = tok { sep } else { Sep::Then };
                 end(&mut all, &mut now, sep);
                 now.before = sep;
                 now.begins = !matches!(sep, Sep::And | Sep::Or | Sep::Pipe);
             }
             Tok::Open => {
+                now.opens = true;
                 end(&mut all, &mut now, Sep::Then);
                 all.push(Part::Open);
             }
@@ -1721,6 +1763,119 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
     }
     end(&mut all, &mut now, Sep::Then);
     all
+}
+
+/// What one of the shell's own words does before a command.
+enum Own {
+    /// Opens what the commands after it stand in; `heads`: the words that
+    /// follow are its own (`for f in …`).
+    Opens { kind: Kind, heads: bool },
+    /// Closes what was opened last.
+    Closes,
+    /// Has the next word name a function, whose body follows.
+    Names,
+    Nothing,
+}
+
+/// What the word at `at` does within a `kind`; None where the command begins.
+fn own(words: &[String], at: usize, kind: Option<Kind>) -> Option<Own> {
+    Some(match words[at].as_str() {
+        "{" => Own::Opens { kind: Kind::Group, heads: false },
+        "if" | "while" | "until" => Own::Opens { kind: Kind::Block, heads: false },
+        "for" | "select" => Own::Opens { kind: Kind::Block, heads: true },
+        // Not one with no arm at all (`case a in esac`).
+        "case" if words.get(at + 3).is_none_or(|word| word != "esac") => Own::Opens { kind: Kind::Case { pattern: true }, heads: true },
+        "}" if kind == Some(Kind::Group) => Own::Closes,
+        "fi" | "done" if kind == Some(Kind::Block) => Own::Closes,
+        "esac" if matches!(kind, Some(Kind::Case { .. })) => Own::Closes,
+        // `function name {`.
+        "function" if at + 1 < words.len() => Own::Names,
+        "then" | "do" | "else" | "elif" | "!" | "time" | "}" | "fi" | "done" | "esac" => Own::Nothing,
+        _ => return None,
+    })
+}
+
+/// Whether `words` are of a `case`'s pattern, which is no command.
+fn in_pattern(words: &[String], kind: Option<Kind>) -> bool {
+    kind == Some(Kind::Case { pattern: true }) && words.first().is_none_or(|word| word != "esac")
+}
+
+/// What each subshell, group and block is told to read where it ends, in the
+/// order they open: the here-documents, taken from what ends it
+/// (`{ sh; } <<EOF`), none of them for a file (`( sh ) </dev/null`), or None,
+/// for what a pipe or what it stands in gives it. Opens and closes what
+/// [`written_by`] does.
+fn told(all: &mut [Part]) -> VecDeque<Option<Vec<String>>> {
+    let mut told = VecDeque::new();
+    let mut open: Vec<(Kind, usize)> = Vec::new();
+    let mut subshells = 0;
+    // What a `)` right before closed.
+    let mut closed = None;
+    for part in all {
+        let kind = open.last().map(|(kind, _)| *kind);
+        let simple = match part {
+            Part::Open => {
+                if kind != Some(Kind::Case { pattern: true }) {
+                    open.push((Kind::Subshell, told.len()));
+                    told.push_back(None);
+                    subshells += 1;
+                }
+                continue;
+            }
+            Part::Close => {
+                if let Some((Kind::Case { pattern: pattern @ true }, _)) = open.last_mut() {
+                    *pattern = false;
+                } else if subshells > 0 {
+                    subshells -= 1;
+                    while let Some((kind, at)) = open.pop() {
+                        if kind == Kind::Subshell {
+                            closed = Some(at);
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            Part::Defines => continue,
+            Part::Simple(simple) => simple,
+        };
+        let mut closed = closed.take();
+        let mut at = if in_pattern(&simple.words, kind) { simple.words.len() } else { 0 };
+        while at < simple.words.len() {
+            match own(&simple.words, at, open.last().map(|(kind, _)| *kind)) {
+                Some(Own::Opens { kind, heads }) => {
+                    open.push((kind, told.len()));
+                    told.push_back(None);
+                    if heads {
+                        break;
+                    }
+                }
+                Some(Own::Closes) => closed = open.pop().map(|(_, at)| at),
+                Some(Own::Names) => at += 1,
+                Some(Own::Nothing) => {}
+                None => break,
+            }
+            at += 1;
+        }
+        if let Some(at) = closed.filter(|_| simple.reads || !simple.here.is_empty()) {
+            let here = std::mem::take(&mut simple.here);
+            told[at] = Some(if simple.reads { Vec::new() } else { here });
+        }
+        if let (Sep::Arm, Some((Kind::Case { pattern }, _))) = (simple.after, open.last_mut()) {
+            *pattern = true;
+        }
+    }
+    told
+}
+
+/// Whether a command may read what it is fed: not one known to read nothing,
+/// which neither prints it nor takes it from the next in a group.
+fn reads_fed(words: &[String]) -> bool {
+    const NOT: [&str; 38] = [
+        ":", "true", "false", "echo", "printf", "test", "[", "[[", "case", "for", "select", "cd", "pushd", "popd", "pwd", "export", "declare", "typeset", "local", "readonly", "unset", "set", "shift",
+        "let", "trap", "wait", "sleep", "date", "ls", "mkdir", "rm", "cp", "mv", "ln", "touch", "chmod", "type", "which",
+    ];
+    words.get(command_at(words).0).is_some_and(|word| !NOT.contains(&program(word)))
 }
 
 /// Where the command a simple command runs starts in its words: past
@@ -1822,6 +1977,10 @@ struct Frame {
     /// join last in it began with.
     made: usize,
     list: usize,
+    /// The here-documents it is fed that no command in it has read yet, and
+    /// whether they are what it stands in was fed, which has them back.
+    fed: Vec<String>,
+    shares: bool,
     /// What is printed in it ([`Shell::printed`]).
     printed: Vec<String>,
 }
@@ -1857,6 +2016,11 @@ struct Shell {
     /// a command that does not read one as its script is taken to pass it on
     /// (`cat <<EOF | sh`), and so is what it stands in (`{ cat <<EOF; } | sh`).
     printed: Vec<String>,
+    /// Those a pipe feeds the command being read, or what opens in it or
+    /// right after it; None where no pipe does.
+    piped: Option<Vec<String>>,
+    /// What each thing still to open is told to read ([`told`]).
+    told: VecDeque<Option<Vec<String>>>,
 }
 
 impl Shell {
@@ -1888,7 +2052,14 @@ impl Shell {
             // Read where it is made; run where it is called.
             self.vars = self.vars.unknown_within();
         }
-        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made, list: made, printed: std::mem::take(&mut self.printed) });
+        // What it is told to read goes before what a pipe feeds it, and that
+        // before what it stands in was fed.
+        let piped = self.piped.take();
+        let given = self.told.pop_front().flatten().or(piped);
+        let shares = given.is_none() && !defined;
+        let around = self.open.last_mut().filter(|_| shares);
+        let fed = given.or_else(|| around.map(|around| std::mem::take(&mut around.fed))).unwrap_or_default();
+        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, apart, made, list: made, fed, shares, printed: Vec::new() });
     }
 
     /// Leaves what was opened last, `after` standing after it: the folder
@@ -1908,6 +2079,9 @@ impl Shell {
         if frame.body.is_none() {
             // A function prints where it is called.
             gather(&mut self.printed, std::mem::take(&mut frame.printed));
+        }
+        if let Some(around) = self.open.last_mut().filter(|_| frame.shares) {
+            around.fed = std::mem::take(&mut frame.fed);
         }
         let (cwd, mut vars) = frame.entered.unwrap_or_else(|| (None, self.vars.unknown_within()));
         let entered = (cwd.clone(), if frame.body.is_some() { Vars::unknown() } else { vars.clone() });
@@ -1991,17 +2165,17 @@ impl Shell {
 
     /// The here-documents `simple` was fed and did not read go on to what its
     /// output does, unless that is a file: the next command, by a pipe, else
-    /// what it stands in, for the outermost [`SUBSHELLS_MOST`].
+    /// what it stands in, if that is one of the outermost [`SUBSHELLS_MOST`]:
+    /// past those, no one is told of them.
     fn pass_on(&mut self, simple: &mut Simple) {
         gather(&mut self.printed, std::mem::take(&mut simple.here));
-        if !simple.outs.is_empty() {
+        if simple.filed {
             self.printed.clear();
         }
-        // What only stands before a `(` hands them to that subshell.
-        let opens = simple.before == Sep::Pipe && simple.words.is_empty() && simple.sums.is_empty() && !simple.redirected;
-        if simple.after != Sep::Pipe && !opens {
+        if simple.after != Sep::Pipe {
             let printed = std::mem::take(&mut self.printed);
-            if let Some(frame) = self.open.iter_mut().take(SUBSHELLS_MOST).last() {
+            let near = self.open.len() <= SUBSHELLS_MOST;
+            if let Some(frame) = self.open.last_mut().filter(|_| near) {
                 gather(&mut frame.printed, printed);
             }
         }
@@ -2094,8 +2268,9 @@ fn gather(all: &mut Vec<String>, mut more: Vec<String>) {
 }
 
 fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWrites) {
-    let mut shell = Shell { cwd: start.map(Rc::from), ..Shell::default() };
-    for part in parts(Lexer::lex(command)) {
+    let mut parts = parts(Lexer::lex(command));
+    let mut shell = Shell { cwd: start.map(Rc::from), told: told(&mut parts), ..Shell::default() };
+    for part in parts {
         match part {
             // The one before a `case`'s pattern opens nothing.
             Part::Open if shell.kind() == Some(Kind::Case { pattern: true }) => {}
@@ -2103,12 +2278,7 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
             Part::Close => shell.close(),
             Part::Defines => shell.defines = true,
             Part::Simple(mut simple) => {
-                if simple.before == Sep::Pipe {
-                    let printed = std::mem::take(&mut shell.printed);
-                    if simple.here.is_empty() {
-                        simple.here = printed;
-                    }
-                }
+                shell.piped = (simple.before == Sep::Pipe).then(|| std::mem::take(&mut shell.printed));
                 if simple.reads {
                     simple.here.clear();
                 }
@@ -2119,6 +2289,10 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
                 }
                 written_by_one(&mut simple, &mut shell, depth, out);
                 shell.pass_on(&mut simple);
+                if simple.opens && simple.words.last().is_some_and(|word| word.ends_with('=')) {
+                    // An array's words read nothing.
+                    shell.piped = Some(Vec::new());
+                }
                 if simple.after == Sep::Apart {
                     shell.listed_apart();
                 }
@@ -2136,7 +2310,7 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
 /// here-documents it reads as its script.
 fn written_by_one(simple: &mut Simple, shell: &mut Shell, depth: usize, out: &mut ExecWrites) {
     let words = &simple.words;
-    if shell.kind() == Some(Kind::Case { pattern: true }) && words.first().is_none_or(|word| word != "esac") {
+    if in_pattern(words, shell.kind()) {
         return;
     }
     // What stands before the command itself: a `|` before a group feeds the
@@ -2149,31 +2323,20 @@ fn written_by_one(simple: &mut Simple, shell: &mut Shell, depth: usize, out: &mu
         if matches!(word.as_str(), "else" | "elif") && kind == Some(Kind::Block) {
             shell.arm();
         }
-        match word.as_str() {
-            "then" | "do" | "else" | "elif" | "!" | "time" => {}
-            "{" => shell.enter(Kind::Group, std::mem::take(&mut before)),
-            "if" | "while" | "until" => shell.enter(Kind::Block, std::mem::take(&mut before)),
-            "for" | "select" => {
-                shell.enter(Kind::Block, std::mem::take(&mut before));
-                break;
-            }
-            "case" => {
-                // Not one with no arm at all (`case a in esac`).
-                if words.get(at + 3).is_none_or(|word| word != "esac") {
-                    shell.enter(Kind::Case { pattern: true }, std::mem::take(&mut before));
+        match own(words, at, kind) {
+            Some(Own::Opens { kind, heads }) => {
+                shell.enter(kind, std::mem::take(&mut before));
+                if heads {
+                    break;
                 }
-                break;
             }
-            "}" if kind == Some(Kind::Group) => left = shell.leave(simple.after),
-            "fi" | "done" if kind == Some(Kind::Block) => left = shell.leave(simple.after),
-            "esac" if matches!(kind, Some(Kind::Case { .. })) => left = shell.leave(simple.after),
-            "}" | "fi" | "done" | "esac" => {}
-            // `function name {`.
-            "function" if at + 1 < words.len() => {
+            Some(Own::Closes) => left = shell.leave(simple.after),
+            Some(Own::Names) => {
                 shell.defines = true;
                 at += 1;
             }
-            _ => break,
+            Some(Own::Nothing) => {}
+            None => break,
         }
         at += 1;
     }
@@ -2181,11 +2344,22 @@ fn written_by_one(simple: &mut Simple, shell: &mut Shell, depth: usize, out: &mu
     // A redirect of a function's body of no word (`f() ((1)) >a`) writes where
     // it is called, if it is.
     let defined = shell.defines && said.is_empty();
-    // A count is a whole body too (`f() ((1))`). A lone redirect is not taken
-    // for one: zsh has the body follow it (`f() </dev/null (…)`), and bash
-    // takes neither.
-    if !said.is_empty() || !simple.sums.is_empty() {
+    // A count is a whole body too (`f() ((1))`), and so is a lone redirect,
+    // but right before a `(`: zsh has the body follow it there
+    // (`f() </dev/null (…)`). bash takes neither.
+    if !said.is_empty() || !simple.sums.is_empty() || (simple.redirected && !simple.opens) {
         shell.defines = false;
+    }
+    // Nor does a function's definition or a count read any of it. A redirect
+    // alone does, in zsh (`<<EOF | sh`).
+    let reads = if said.is_empty() { simple.redirected && !defined && simple.sums.is_empty() } else { reads_fed(said) };
+    if !reads {
+        simple.here.clear();
+    } else if simple.here.is_empty() && !simple.reads {
+        // Fed by a pipe, else from what it stands in, but for a redirect
+        // alone: that may only end it (`} 2>&1`).
+        let around = shell.open.last_mut().filter(|_| !said.is_empty());
+        simple.here = shell.piped.take().or_else(|| around.map(|around| std::mem::take(&mut around.fed))).unwrap_or_default();
     }
     simple.sums.iter().for_each(|sum| shell.vars.count(sum));
     said.iter().chain(&simple.outs).for_each(|word| shell.vars.count_in(word));

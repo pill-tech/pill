@@ -1181,6 +1181,36 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         // To one that reads no other, or none later.
         ("cat <<A | sh <<B\necho y > /a.md\nA\necho y > /b.md\nB", &["/b.md"]),
         ("sh </dev/null <<EOF\necho y > /w.md\nEOF", &["/w.md"]),
+        // What a redirect opens on another stream is not what it reads, nor is
+        // that stream's number a word of it; `<&0` changes nothing.
+        ("cat <<EOF 3</dev/null | sh\necho y > /w.md\nEOF", &["/w.md"]),
+        ("python3 - <<EOF 3</dev/null\nopen('/w.md', 'w')\nEOF", &["/w.md"]),
+        ("sh <<EOF 3<<<x\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<EOF | sh 3</dev/null\necho y > /w.md\nEOF", &["/w.md"]),
+        ("sh 0<<EOF\necho y > /w.md\nEOF", &["/w.md"]),
+        ("sh <<EOF <&0\necho y > /w.md\nEOF", &["/w.md"]),
+        ("sh <<EOF <& 0; :\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<EOF | sh <&0\necho y > /w.md\nEOF", &["/w.md"]),
+        ("sh <<EOF 3<&0\necho y > /w.md\nEOF", &["/w.md"]),
+        ("sh 3<<A <<EOF\necho y > /a.md\nA\necho y > /w.md\nEOF", &["/w.md"]),
+        ("sh <<EOF 3<<A\necho y > /w.md\nEOF\necho y > /a.md\nA", &["/w.md"]),
+        ("cat <<EOF | sh 3<<A\necho y > /w.md\nEOF\necho y > /a.md\nA", &["/w.md"]),
+        // One opened to write too is made, and what is printed goes elsewhere.
+        ("cat <<EOF 3<>/c.md | sh\necho y > /w.md\nEOF", &["/c.md", "/w.md"]),
+        // A group or subshell reads what it is fed, by the first in it that
+        // reads, unless its end tells it what to.
+        ("cat <<EOF | (sh)\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<EOF | {\necho y > /w.md\nEOF\nsh\n}", &["/w.md"]),
+        ("cat <<EOF | {\necho y > /w.md\nEOF\ncat\n} | sh", &["/w.md"]),
+        ("cat <<EOF | { echo a >/c.md; cat; } | sh\necho y > /w.md\nEOF", &["/c.md", "/w.md"]),
+        ("cat <<EOF | { a=(x y); { if :; then sh; fi; }; }\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<EOF | { { :; }; sh; }\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<EOF | { case a in (a) sh;; esac; }\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<EOF | { sh; } 3</dev/null\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<EOF | { sh; } <&0\necho y > /w.md\nEOF", &["/w.md"]),
+        ("{ sh; } <<EOF\necho y > /w.md\nEOF", &["/w.md"]),
+        ("cat <<A | { sh; } <<B\necho y > /a.md\nA\necho y > /b.md\nB", &["/b.md"]),
+        ("cat <<A | (cat <<B) | sh\necho y > /a.md\nA\necho y > /b.md\nB", &["/b.md"]),
         // Nothing in a `${…}` is a redirect, nor ends a word or a command: a
         // script that is one is not read, and what follows it is.
         ("echo ${y:-\"}\" > /a.md} > /b.md", &["/b.md"]),
@@ -1188,10 +1218,20 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("echo ${y:-it\\'s} > /a.md", &["/a.md"]),
         ("echo ${y:-${z:-a; b}\n} > /a.md", &["/a.md"]),
         ("y=; bash -c \"${y:-echo x > /a.md}; echo y > /b.md\"", &["/b.md"]),
+        // Nor does a `}` in backquotes in it end it.
+        ("y=1; echo ${y:-`echo } > /a.md `} > /b.md", &["/b.md"]),
+        ("y=1; bash -c \"${y:-`echo } > /a.md `}; echo y > /b.md\"", &["/b.md"]),
+        ("echo ${y:-`echo \\`echo }\\``} > /b.md", &["/b.md"]),
         // A function's definition writes nothing; what follows it does.
         ("h() ((1)) >/c.md; echo x > /a.md", &["/a.md"]),
         ("h() ((1)); ((1)) >/c.md", &["/c.md"]),
         ("h() >/c.md\necho x > /a.md", &["/a.md"]),
+        // One of a redirect alone ends with its command: what opens after a
+        // `;` or on the next line is no body of its.
+        ("f=/a.md; h() >/c.md; ( echo x > \"$f\" )", &["/a.md"]),
+        ("f=/a.md; h() </dev/null\n( echo x > \"$f\" )", &["/a.md"]),
+        ("f=/a.md; h() </dev/null; { f=/b.md; }; echo x > \"$f\"", &["/b.md"]),
+        ("h() >/c.md; ((1)) >/a.md", &["/a.md"]),
         // What stands before a `$(…)` whose here-document never ends is read.
         ("echo y > /b.md\nx=\"$(cat <<E\n'\n)\"; echo x > /a.md", &["/b.md"]),
     ];
@@ -1347,6 +1387,30 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "cat <<EOF | sh </dev/null\necho y > /w.md\nEOF",
         "sh <<EOF </dev/null\necho y > /w.md\nEOF",
         "cat <<EOF >/dev/null | sh\necho y > /w.md\nEOF",
+        // Nor one that a stream it does not read is given.
+        "sh 3<<EOF\necho y > /w.md\nEOF",
+        "sh <<EOF 0</dev/null\necho y > /w.md\nEOF",
+        "sh <<EOF <&-\necho y > /w.md\nEOF",
+        "sh <<EOF <>/dev/null\necho y > /w.md\nEOF",
+        "sh <<EOF </dev/null <&0\necho y > /w.md\nEOF",
+        // Nor past a function's definition, a count or what reads nothing, in
+        // a pipe.
+        "h() ((1)) <<E | { sh; }\necho y > /w.md\nE",
+        "cat <<EOF | h() ((1)) | sh\necho y > /w.md\nEOF",
+        "cat <<EOF | ((1)) | sh\necho y > /w.md\nEOF",
+        "cat <<EOF | : | sh\necho y > /w.md\nEOF",
+        // What follows a `|` is on its line or the next, not after a `;`.
+        "cat <<EOF | ; echo hi | sh\necho y > /w.md\nEOF",
+        // Nor to a group that reads a file instead, nor past one in which each
+        // command does, nor to what a pipe in it feeds.
+        "cat <<EOF | { sh; } </dev/null\necho y > /w.md\nEOF",
+        "cat <<EOF | ( sh ) </dev/null\necho y > /w.md\nEOF",
+        "cat <<EOF | if :; then sh; fi </dev/null\necho y > /w.md\nEOF",
+        "cat <<EOF | { { sh; } </dev/null; }\necho y > /w.md\nEOF",
+        "cat <<EOF | { { sh; } } </dev/null\necho y > /w.md\nEOF",
+        "cat <<EOF | { cat; } </dev/null | sh\necho y > /w.md\nEOF",
+        "cat <<EOF | {\necho y > /w.md\nEOF\nsh </dev/null\n} | sh",
+        "cat <<EOF | { echo hi | (sh); }\necho y > /w.md\nEOF",
         // With no delimiter at all no shell reads on.
         "cat <<; echo x > /a.md",
         "x=\"$(cat <<)\"; echo x > /a.md",
@@ -1427,6 +1491,15 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
     for read in ["h() { f=/b.md; }; g() { f=/a.md; h; echo x > \"$f\"; }; g", "declare -l f; g() { f=/A.md; echo x > \"$f\"; }; g"] {
         let read = format!("{vars}{read}");
         assert!(exec_written_paths(&read).is_empty(), "{read}: {:?}", exec_written_paths(&read));
+    }
+    // What is printed past the 64 groups whose output is followed goes
+    // nowhere, not past those between to the last of them.
+    for (deep, want) in [(63, &["/w.md"][..]), (64, &[]), (70, &[])] {
+        let (open, close) = ("{ ".repeat(deep), "}; ".repeat(deep - 1));
+        let fed = format!("{open}{{ cat <<EOF; }}; {close}}} | sh\necho y > /w.md\nEOF");
+        assert_eq!(exec_written_paths(&fed), want, "{deep}");
+        let filed = format!("{open}{{ {{ cat <<EOF; }}; }} >/dev/null; {close}}} | sh\necho y > /w.md\nEOF");
+        assert!(exec_written_paths(&filed).is_empty(), "{deep}: {:?}", exec_written_paths(&filed));
     }
 }
 
@@ -1656,6 +1729,23 @@ fn a_pathological_command_is_read_quickly() {
         format!("a {}{}a\n{}", "<<E ".repeat(4_000), "| { a; } ".repeat(3_500), "E\n".repeat(4_000)),
         format!("a {}{}a{}\n{}", "<<E ".repeat(5_000), "| (".repeat(5_000), ")".repeat(5_000), "E\n".repeat(5_000)),
         format!("{}{}\n{}", "{ a <<E; ".repeat(4_500), "}; ".repeat(4_500), "E\n".repeat(4_500)),
+        // What groups are fed, each in others that read none of it or told
+        // at its end to read another; and streams and backquotes, unended.
+        format!("a {}| {}{}\n{}", "<<E ".repeat(4_500), "{ :; ".repeat(4_500), "}; ".repeat(4_500), "E\n".repeat(4_500)),
+        format!("a {}| {}{}\n{}", "<<E ".repeat(5_000), "(".repeat(5_000), ":)".repeat(5_000), "E\n".repeat(5_000)),
+        format!("{}{}\n{}", "{ a; ".repeat(4_500), "} <<E; ".repeat(4_500), "E\n".repeat(4_500)),
+        format!("{}{}\n{}", "(".repeat(9_000), ") <<E".repeat(8_000), "E\n".repeat(7_000)),
+        format!("a {}\n{}", "3<<E ".repeat(9_000), "E\n".repeat(9_000)),
+        fill("", "{ a | ", ""),
+        fill("", "{ ) ", ""),
+        fill("", "( { ) ", ""),
+        fill("", "a 3<& ", ""),
+        fill("", "<&    ", ""),
+        fill("", "${x:-`", ""),
+        fill("", "${x:-`}` ", ""),
+        fill("", "\"${x:-`", ""),
+        fill("", "\"${x:-`\\`}`}\" ", ""),
+        fill("\"$(", "${x:-`}`", ""),
     ] {
         assert!(command.len() <= EXEC_COMMAND_MOST, "{}", command.len());
         assert!(read_beside(&command, "ls", |_| READ_MOST).is_empty(), "{}", &command[command.len() - 40..]);
