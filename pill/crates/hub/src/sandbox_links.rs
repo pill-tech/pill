@@ -1524,7 +1524,8 @@ pub(crate) const NO_PROVIDER_COULD: &str = "no sandbox provider could make this 
 
 /// Words of a transfer's wake refused for good, lowercase, read before any
 /// that pass ([`transfer_wake_passes`]): a key, a permission, what was
-/// asked, a sandbox not found. "forbidden: account paused for billing"
+/// asked, a sandbox not found, a base its provider has not (whose reason
+/// says that provider's name). "forbidden: account paused for billing"
 /// never waits two hours for an unpause.
 const TRANSFER_WAKE_PERMANENT: &[&str] = &[
     "unauthorized",
@@ -1538,6 +1539,8 @@ const TRANSFER_WAKE_PERMANENT: &[&str] = &[
     "invalid_argument",
     "invalid_input",
     "not_found",
+    WRONG_BASE,
+    crate::sandboxes::SIZE_REFUSED,
 ];
 
 /// Words of a transfer's wake that failed for now, lowercase, beside the
@@ -1580,7 +1583,7 @@ pub fn transfer_wake_passes(why: &str) -> bool {
     if TRANSFER_WAKE_PERMANENT.iter().any(|w| words.contains(w)) {
         return false;
     }
-    words.contains(&WAKES_LATER.to_lowercase()) || TRANSFER_WAKE_PASSING.iter().any(|w| words.contains(w)) || crate::runner::sandbox_says_transient(&words)
+    words.contains(&WAKES_LATER.to_lowercase()) || TRANSFER_WAKE_PASSING.iter().any(|w| words.contains(w)) || crate::runner::sandbox_words_say_transient(&words)
 }
 
 /// Words of a provider, or the way to it, that failed for now, lowercase.
@@ -10009,6 +10012,18 @@ pub(crate) mod tests {
                 format!("resume: https://{}.example/timeout: no", name.replace([' ', '_'], "-")),
             ] {
                 assert!(!transfer_wake_passes(&never), "{never}");
+            }
+        }
+    }
+
+    /// A provider without the base asked of it says so after its own name,
+    /// for good: no transfer waits for it, whatever that name or a base's.
+    #[test]
+    fn a_provider_without_a_base_never_passes_for_its_name() {
+        for name in ["Home", "Busy", "Timeout", "503", "Unavailable"] {
+            let size = crate::sandboxes::PluginError { code: Some(crate::sandboxes::SIZE_REFUSED.into()), message: format!("{name}: {}", pill_proto::places::size_not_a_base("large")), transport: false, leaked: false };
+            for why in [format!("{name} has no `dev` {WRONG_BASE} `base` instead"), format!("Home has no `{name}` {WRONG_BASE} `{name}` instead"), size.said()] {
+                assert!(!transfer_wake_passes(&why), "{why}");
             }
         }
     }

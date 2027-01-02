@@ -848,18 +848,35 @@ fn without_unseedable_repo(said: &str) -> String {
 }
 
 /// `said` with what comes before each of `afters` left out, back to the
-/// `": "`, `"; "` or line it follows: a name said first.
+/// `": "`, `"; "`, line or `(` still open it follows: a name said first. A
+/// `(` closed before it is the name's own (`Home (US)`).
 fn without_before(said: &str, afters: &[&str]) -> String {
     let mut out = said.to_owned();
     for after in afters {
         let mut from = 0;
         while let Some(at) = out[from..].find(after).map(|at| from + at) {
-            let start = [": ", "; ", "\n"].iter().filter_map(|mark| out[from..at].rfind(mark).map(|found| from + found + mark.len())).max().unwrap_or(from);
+            let within = &out[from..at];
+            let marks = [": ", "; ", "\n"].iter().filter_map(|mark| within.rfind(mark).map(|found| found + mark.len()));
+            let start = from + marks.chain(still_open(within).map(|open| open + 1)).max().unwrap_or(0);
             out.replace_range(start..at, "");
             from = start + after.len();
         }
     }
     out
+}
+
+/// Where the last `(` of `said` that nothing in it closes is, if any.
+fn still_open(said: &str) -> Option<usize> {
+    let mut closed = 0usize;
+    said.char_indices().rev().find_map(|(at, c)| {
+        match c {
+            ')' => closed += 1,
+            '(' if closed == 0 => return Some(at),
+            '(' => closed -= 1,
+            _ => {}
+        }
+        None
+    })
 }
 
 /// `said` with what stands between `before` and the first `after` following
@@ -892,9 +909,24 @@ fn word_ends(c: char) -> bool {
     c.is_whitespace() || matches!(c, '`' | '\'' | '"' | '(' | ')' | ';' | ':' | ',')
 }
 
+/// Where a forge's host `said` begins with ends: after its port, where it
+/// has one (`git.corp.example:8443`, `[::1]:8443`), as
+/// [`pill_proto::forge_host_of`] keeps it.
+fn host_end(said: &str) -> usize {
+    let address = |within: &str| within.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'));
+    let bracketed = said.strip_prefix('[').and_then(|rest| rest.split_once(']')).filter(|(within, _)| address(within)).map(|(within, _)| within.len() + 2);
+    let end = bracketed.unwrap_or_else(|| said.find(word_ends).unwrap_or(said.len()));
+    let Some(rest) = said[end..].strip_prefix(':') else { return end };
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let port = rest.len() - after.len();
+    if port > 0 && !after.chars().next().is_some_and(char::is_alphanumeric) { end + 1 + port } else { end }
+}
+
 /// What comes right before a forge's host, lowercase, as the hub's notes of a
-/// token say it, and Git. The longer of two that end alike comes first.
-const BEFORE_HOST: &[&str] = &[" token for ", "sign in to ", "signed in to ", "resolve host: ", "resolve hostname ", "connect to host ", "connect to ", "connecting to ", "connection to ", "host name '"];
+/// token say it, and Git. The longer of two that end alike comes first. A
+/// token's are the hub's and the node's own words alone: `no token for
+/// billing` or `invalid token for authentication` is a provider's reason.
+const BEFORE_HOST: &[&str] = &["a token for ", "gave no usable token for ", "gave no token for ", "sign in to ", "signed in to ", "resolve host: ", "resolve hostname ", "connect to host ", "connect to ", "connecting to ", "connection to ", "host name '"];
 
 /// `said` with the names of forges in it left out: a forge profile's, a Git
 /// account's (`octo@github.com`), and a forge's host, with the login it is
@@ -905,8 +937,8 @@ fn without_forges(said: &str) -> String {
     const ACCOUNT: &str = "git account ";
     let mut from = 0;
     while let Some(at) = out[from..].find(ACCOUNT).map(|at| from + at + ACCOUNT.len()) {
-        let end = out[at..].find(word_ends).map_or(out.len(), |end| at + end);
-        if out[at..end].contains('@') {
+        if let Some((login, host)) = out[at..].split_once('@').filter(|(login, _)| !login.contains(word_ends)) {
+            let end = at + login.len() + 1 + host_end(host);
             out.replace_range(at..end, "");
         }
         from = at;
@@ -914,7 +946,7 @@ fn without_forges(said: &str) -> String {
     for before in BEFORE_HOST {
         let mut from = 0;
         while let Some(at) = out[from..].find(before).map(|at| from + at + before.len()) {
-            let end = out[at..].find(word_ends).map_or(out.len(), |end| at + end);
+            let end = at + host_end(&out[at..]);
             out.replace_range(at..end, "");
             // `… as octo`, `… as mallory, not octo`.
             for login in [" as ", ", not "] {
@@ -1015,10 +1047,13 @@ fn without_repo_files(said: &str) -> String {
             let before = format!("{before}{open}");
             let mut from = 0;
             while let Some(at) = out[from..].find(&before).map(|at| from + at + before.len()) {
-                // Its own closing quote, never one within its name (`it's`).
+                // Its own closing quote, never one within its name (`it's`),
+                // nor another line's: with none it was cut short, and is read.
+                let line = out[at..].find('\n').map_or(out.len(), |end| at + end);
                 let ends = |end: &usize| !out[at + end + close.len_utf8()..].chars().next().is_some_and(char::is_alphanumeric);
-                let Some(end) = out[at..].match_indices(close).map(|(end, _)| end).find(ends) else { break };
-                out.replace_range(at..at + end, "");
+                if let Some(end) = out[at..line].match_indices(close).map(|(end, _)| end).find(ends) {
+                    out.replace_range(at..at + end, "");
+                }
                 from = at;
             }
         }
@@ -1052,11 +1087,17 @@ fn without_names(said: &str) -> String {
 /// several could make it, each without its provider's name before it
 /// ([`without_provider_before`]), else the one it said.
 fn sandbox_start_reasons(why: &str) -> Vec<String> {
-    let words = why.trim().to_lowercase();
-    match words.strip_prefix(NO_PROVIDER_COULD) {
-        Some(each) => split_reasons(each).into_iter().enumerate().map(|(n, said)| without_provider_before(said.trim(), n == 0, why)).filter(|said| !said.is_empty()).map(without_names).collect(),
-        None => vec![without_names(&words)],
-    }
+    let why = why.trim();
+    // Each byte where it is in `why`, so each reason is found there as said.
+    let words = why.to_ascii_lowercase();
+    let Some(each) = words.strip_prefix(NO_PROVIDER_COULD) else { return vec![without_names(&why.to_lowercase())] };
+    let mut at = NO_PROVIDER_COULD.len();
+    let as_said = split_reasons(each).into_iter().map(|said| {
+        let from = at;
+        at += said.len() + "; ".len();
+        why[from..from + said.len()].trim()
+    });
+    as_said.enumerate().map(|(n, said)| without_provider_before(said, n == 0)).filter(|said| !said.is_empty()).map(|said| without_names(&said.to_lowercase())).collect()
 }
 
 /// Why a sandbox's start or wake failed (`why`, as it is said), lowercase and
@@ -1066,20 +1107,32 @@ pub(crate) fn sandbox_words(why: &str) -> String {
     sandbox_start_reasons(why).join("; ")
 }
 
-/// One of several providers' reasons (lowercase) without the name of its
+/// One of several providers' reasons, as it was said, without the name of its
 /// provider, which comes before it and a `": "`. The `first` always has one.
 /// A later one may be the rest of a reason with a `"; "` in it, so what
-/// begins it is no name where it is a plugin's code, holds several words of a
-/// failure (`connection timed out`), or opens a `(` it does not close. The
-/// first two only as they are said of a failure, in lowercase: a provider may
-/// be named `Busy` or `Rate limit` (`why`, as it was said, tells them apart).
-fn without_provider_before<'a>(said: &'a str, first: bool, why: &str) -> &'a str {
+/// begins it is no name where it goes on to another line, opens a `(` it does
+/// not close, or says a failure ([`begins_a_failure`]).
+fn without_provider_before(said: &str, first: bool) -> &str {
     let Some((name, rest)) = said.split_once(": ") else { return said };
+    if !first && (name.contains('\n') || still_open(name).is_some() || begins_a_failure(name)) { said } else { rest }
+}
+
+/// Whether what stands before a reason's first `": "` (`name`, as it was
+/// said) says a failure, so names no provider: a plugin's code, several words
+/// of a failure (`connection timed out`), a word of one after others (`TLS
+/// handshake timeout`), or a status with its `HTTP` (`HTTP 503`). All but the
+/// last only in lowercase, as a failure says them: a provider may be named
+/// `Busy`, `Rate limit` or `503`.
+fn begins_a_failure(name: &str) -> bool {
     let codes = [crate::sandboxes::NO_FAILOVER_CODES, crate::sandboxes::VM_CAPACITY_CODES, crate::sandboxes::BUSY_CODES, crate::sandboxes::UNRESPONSIVE_CODES, crate::sandboxes::PERMANENT_CODES];
-    let of_a_failure = |said: &str| codes.iter().any(|codes| codes.contains(&said)) || SANDBOX_START_PERMANENT.iter().chain(SANDBOX_START_TRANSIENT).any(|word| word.contains(' ') && said.contains(word));
-    let as_said = || why.match_indices("; ").filter_map(|(at, mark)| why[at + mark.len()..].split_once(": ")).map(|(as_said, _)| as_said.trim_start()).filter(|as_said| as_said.to_lowercase() == name);
-    let cut = || name.matches('(').count() > name.matches(')').count();
-    if !first && (as_said().any(of_a_failure) || cut()) { said } else { rest }
+    let of_a_failure = || SANDBOX_START_PERMANENT.iter().chain(SANDBOX_START_TRANSIENT);
+    let lower = name.to_ascii_lowercase();
+    let statuses = || SANDBOX_START_PERMANENT_STATUS.iter().chain(SANDBOX_START_TRANSIENT_STATUS);
+    let status = || lower.split("http ").skip(1).any(|said| statuses().any(|code| said.split(|c: char| !c.is_alphanumeric()).next() == Some(*code)));
+    codes.iter().any(|codes| codes.contains(&name))
+        || of_a_failure().any(|words| words.contains(' ') && name.contains(words))
+        || name.split_whitespace().skip(1).any(|word| of_a_failure().any(|said| *said == word))
+        || status()
 }
 
 /// Where the `)` closing a `(` just before `rest` is, if it is closed.
@@ -1213,8 +1266,8 @@ pub(crate) fn says_transient(said: &str) -> bool {
 }
 
 /// [`says_transient`] of a reason whose names are left out already
-/// ([`sandbox_start_reasons`]).
-fn words_say_transient(said: &str) -> bool {
+/// ([`sandbox_start_reasons`], [`sandbox_words`]).
+pub(crate) fn words_say_transient(said: &str) -> bool {
     SANDBOX_START_TRANSIENT.iter().any(|word| said.contains(word)) || SANDBOX_START_TRANSIENT_STATUS.iter().any(|code| has_status(said, code))
 }
 
@@ -4511,6 +4564,98 @@ mod tests {
         // No note's words, or a profile that is none of a forge's: read.
         assert_eq!(without_names("the aws profile billing is gone"), "the aws profile billing is gone");
         assert_eq!(without_names("git account octo@billing.example.com does not reach this project"), "git account  does not reach this project");
+    }
+
+    /// What Git says over several lines, a `"; "` in the first, is one reason:
+    /// its provider's alone, or another's after one that refused.
+    #[test]
+    fn a_reason_going_on_to_another_line_keeps_what_begins_it() {
+        let seeding = "https://github.com/acme/site.git could not be seeded: its clone failed: error: RPC failed";
+        for said in [
+            "curl 28 SSL connection timeout\nfatal: the remote end hung up unexpectedly",
+            "curl 28 Connection timeout after 300012 ms\nfatal: expected flush after ref listing",
+            "curl 28 Timeout was reached\nfatal: the remote end hung up unexpectedly",
+        ] {
+            for first in ["", "Home: create: no; "] {
+                let why = format!("{NO_PROVIDER_COULD}{first}Mock Cloud: {seeding}; {said}");
+                says_it_passes(&why);
+                assert!(crate::sandbox_links::transfer_wake_passes(&why), "a transfer waits it out too: {why}");
+            }
+            says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: unauthorized; Mock Cloud: {seeding}; {said}"));
+        }
+        // A word of the next provider's name, on a line of its own, is none.
+        says_neither(&format!("{NO_PROVIDER_COULD}Mock Cloud: {seeding}; curl 92 HTTP/2 stream 5 was not closed cleanly\nfatal: early EOF; Timeout: create: no"));
+    }
+
+    /// What begins a later reason is looked at as that reason says it, never
+    /// as another says the same word within parentheses.
+    #[test]
+    fn a_providers_name_is_told_by_its_own_reason_alone() {
+        let why = format!("{NO_PROVIDER_COULD}Home: create: unauthorized (detail; busy: retry); Busy: create: no");
+        assert!(!is_transient_sandbox_start_error(&why), "{why}");
+        assert_eq!(sandbox_words(&why), "create: unauthorized (detail; busy: retry); create: no");
+        // Each is found where it was said, whatever lowercases to more bytes.
+        assert_eq!(sandbox_words(&format!("  {NO_PROVIDER_COULD}\u{130}\u{130}: create: \u{130}; Busy: create: no; busy: Later ")), "create: i\u{307}; create: no; busy: later");
+    }
+
+    /// A status with its `HTTP`, or a word of a failure after others, begins
+    /// the rest of a reason; a status or such a word alone is a name.
+    #[test]
+    fn a_status_or_several_words_of_a_failure_begin_no_providers_name() {
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; HTTP 503: try later"));
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; http 429: try later"));
+        says_for_good(&format!("{NO_PROVIDER_COULD}Home: create: unauthorized; HTTP 401: bad key"));
+        says_it_passes(&format!("{NO_PROVIDER_COULD}Home: create: no; TLS handshake timeout: retry"));
+        for name in TELLING_NAMES.into_iter().chain(["Busy", "Service Unavailable", "Payment Required", "HTTP 5030", "Home Timeout"]) {
+            says_neither(&format!("{NO_PROVIDER_COULD}Home: create: no; {name}: create: no"));
+        }
+    }
+
+    /// A provider's name within parentheses goes no further back than them;
+    /// those in its name are its own.
+    #[test]
+    fn a_providers_name_in_parentheses_leaves_what_is_said_before_them() {
+        let why = "create: unauthorized (Home's sandbox did not run within 120 s)";
+        says_for_good(why);
+        assert_eq!(sandbox_words(why), "create: unauthorized ('s sandbox did not run within 120 s)");
+        assert_eq!(sandbox_words("Billing (US)'s sandbox did not run within 120 s"), "'s sandbox did not run within 120 s");
+        assert_eq!(sandbox_words("create: no (Billing (US)'s sandbox did not run within 120 s)"), "create: no ('s sandbox did not run within 120 s)");
+    }
+
+    /// A forge's port is its host's: the login said after it is left out too.
+    #[test]
+    fn a_forges_host_is_left_out_with_its_port_and_login() {
+        for host in ["git.corp.invalid", "git.corp.invalid:8443", "[2001:db8::1]:8443", "[::1]"] {
+            let note = |login: &str, error: &str| format!("gh on the laptop cannot sign in to {host} as {login} (error): {error}; sign in again there or switch this Git account to an app/token sign-in");
+            let why = |login: &str, error: &str| format!("https://git.corp.invalid:8443/acme/web.git could not be seeded: its clone failed ({}): fatal: could not read Username for 'https://git.corp.invalid:8443': terminal prompts disabled", note(login, error));
+            says_it_passes(&why("unauthorized", "connection reset"));
+            says_for_good(&why("eof", "keychain locked"));
+            assert_eq!(without_names(&format!("gh is signed in to {host} as billing, not timeout")), "gh is signed in to ");
+            assert_eq!(without_names(&format!("git account octo@{host} does not reach this project")), "git account  does not reach this project");
+        }
+        // No port: what is said after the host.
+        assert_eq!(without_names("could not resolve host: billing.example: 503"), "could not resolve host: : 503");
+        assert_eq!(without_names("connect to billing.example:x1"), "connect to :x1");
+        assert_eq!(without_names("connect to billing.example:80x"), "connect to :80x");
+    }
+
+    /// What a token is for is a forge's host only as the hub or its node says
+    /// so, never as a provider does.
+    #[test]
+    fn what_a_providers_token_is_for_is_read() {
+        says_for_good("create: invalid token for authentication");
+        says_for_good("create: no token for billing");
+        for said in ["gh on the laptop could not give a token for", "gh on the laptop gave no usable token for", "gh in this profile gave no token for"] {
+            assert_eq!(without_names(&format!("{said} billing.example.com:8443: no")), format!("{said} : no"));
+        }
+    }
+
+    /// A file's name whose quote never closes on its line is read, and takes
+    /// in nothing of the next; one after it is left out still.
+    #[test]
+    fn a_files_name_cut_short_takes_in_nothing_after_its_line() {
+        says_for_good("its checkout failed: fatal: cannot create directory at 'src/foo\nfatal: unauthorized 'bar'");
+        assert_eq!(without_names("fatal: cannot create directory at 'src/foo\nfatal: cannot create directory at 'src/billing': no"), "fatal: cannot create directory at 'src/foo\nfatal: cannot create directory at '': no");
     }
 
     /// A status said right after a path, in parentheses, is read.

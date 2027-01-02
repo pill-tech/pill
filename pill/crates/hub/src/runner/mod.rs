@@ -229,6 +229,7 @@ pub(crate) use compaction::Compactings;
 pub use dispatch::{LeaseHold, RunsRefusalKind, RunsRefused, WantHold};
 pub(crate) use recovery::says_transient as sandbox_says_transient;
 pub(crate) use recovery::sandbox_words;
+pub(crate) use recovery::words_say_transient as sandbox_words_say_transient;
 #[cfg(test)]
 pub(crate) use recovery::is_unplanned_crash;
 pub use lifecycle::{
