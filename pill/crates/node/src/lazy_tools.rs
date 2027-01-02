@@ -701,7 +701,7 @@ mod tests {
             assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
         }
         let worker = live_full(Core::Worker);
-        assert_eq!(pi_used(&worker, &pi_eager_tools(true, &worker)), 11_948);
+        assert_eq!(pi_used(&worker, &pi_eager_tools(true, &worker)), 11_898);
     }
 
     #[test]
