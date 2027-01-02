@@ -7,6 +7,7 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+import ts from "typescript";
 import { SYNC_FRAMES, load, loadMany } from "./ts.mjs";
 
 const J = JSON.stringify;
@@ -237,18 +238,155 @@ test("rows from a copy kept from before are whole at once, and loaded only when 
   gone();
 });
 
+/** What `SHARED_SPECS` is set to, as thread/sharedRows.ts writes it, and the kinds it names. */
+const SPECS = ts
+  .createSourceFile("sharedRows.ts", source("thread/sharedRows.ts"), ts.ScriptTarget.Latest, true)
+  .statements.filter(ts.isVariableStatement)
+  .flatMap((s) => [...s.declarationList.declarations])
+  .find((d) => d.name.text === "SHARED_SPECS").initializer.expression;
+const SHARED = SPECS.properties.map((p) => p.name.text);
+/** The hooks that watch rows of the kind given first, and those that watch the list whose spec is given first. */
+const BY_KIND = /^useRows(?:Loaded|In|Answered|Of|Settled)?$/;
+const BY_SPEC = /^use(?:List|Picks)(?:Loaded)?$/;
+
+/**
+ * The shared lists `code` watches on its own, each as `hook kind`. A kind or a spec is followed to where the file says it:
+ * through a name, each `return` of a function, a memo, both sides of a choice, a part of an object, and `SHARED_SPECS`.
+ * One that cannot be (a parameter's, another file's) is given as `hook ?`, since it may be any of them.
+ */
+function watchedAlone(code, name = "sample.tsx") {
+  const names = (n) => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((e) => (e.name ? names(e.name) : [])));
+  /** What the nearest scope that declares `id` sets it to: null if only running it tells, undefined if none declares it. */
+  const declared = (id) => {
+    for (let at = id.parent; at; at = at.parent) {
+      if (ts.isFunctionLike(at) && at.parameters.some((p) => names(p.name).includes(id.text))) return null;
+      for (const s of at.statements ?? []) {
+        if (ts.isFunctionDeclaration(s) && s.name?.text === id.text) return s;
+        const from = ts.isImportDeclaration(s) ? s.importClause?.namedBindings : undefined;
+        const imported = from && ts.isNamedImports(from) ? from.elements.find((e) => e.name.text === id.text) : undefined;
+        if (imported) return imported;
+        const set = ts.isVariableStatement(s) ? s.declarationList.declarations.find((d) => names(d.name).includes(id.text)) : undefined;
+        if (set) return ts.isIdentifier(set.name) && s.declarationList.flags & ts.NodeFlags.Const ? set.initializer : null;
+      }
+    }
+    return undefined;
+  };
+  /** What a name from another file is called there; its own text if nothing here declares it; null for one of this file's. */
+  const outside = (id) => {
+    const to = declared(id);
+    if (to === undefined) return id.text;
+    return to && ts.isImportSpecifier(to) ? (to.propertyName ?? to.name).text : null;
+  };
+  /** Every expression `n` may come to, null left out; what cannot be followed stays as it is. `seen`: those being followed. */
+  const ends = (n, seen = []) => {
+    if (seen.includes(n)) return [n];
+    const on = [...seen, n];
+    const go = (m) => ends(m, on);
+    if (n.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(n) && n.text === "undefined")) return [];
+    if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) return go(n.expression);
+    if (ts.isConditionalExpression(n)) return [n.whenTrue, n.whenFalse].flatMap(go);
+    if (ts.isBinaryExpression(n)) {
+      const op = n.operatorToken.kind;
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken) return go(n.right);
+      return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken ? [n.left, n.right].flatMap(go) : [n];
+    }
+    if (ts.isIdentifier(n)) {
+      if (outside(n) === "SHARED_SPECS") return [SPECS];
+      const to = declared(n);
+      return to ? go(to) : [n];
+    }
+    if (ts.isPropertyAccessExpression(n)) return go(n.expression).flatMap((o) => part(o, n.name.text, on));
+    if (ts.isElementAccessExpression(n)) {
+      const keys = go(n.argumentExpression);
+      return keys.every(ts.isStringLiteralLike) ? go(n.expression).flatMap((o) => keys.flatMap((k) => part(o, k.text, on))) : [n];
+    }
+    if (ts.isCallExpression(n)) {
+      if (ts.isIdentifier(n.expression) && outside(n.expression) === "createMemo") return go(n.arguments[0]);
+      return go(n.expression).flatMap((f) => returned(f, on));
+    }
+    return [n];
+  };
+  /** What calling `f` may give: from its body, or from each `return` of its own. */
+  const returned = (f, seen = []) => {
+    if (!ts.isFunctionLike(f) || !f.body) return [f];
+    if (!ts.isBlock(f.body)) return ends(f.body, seen);
+    const out = [];
+    const visit = (n) => {
+      if (ts.isReturnStatement(n)) out.push(...(n.expression ? ends(n.expression, seen) : []));
+      else if (!ts.isFunctionLike(n)) ts.forEachChild(n, visit);
+    };
+    visit(f.body);
+    return out;
+  };
+  /** What `key` of the object `o` may be: as it is given there, else by what is spread into it. */
+  const part = (o, key, seen = []) => {
+    if (!ts.isObjectLiteralExpression(o)) return [o];
+    const own = o.properties.find((p) => p.name?.text === key);
+    if (own) return ts.isPropertyAssignment(own) ? ends(own.initializer, seen) : ts.isShorthandPropertyAssignment(own) ? ends(own.name, seen) : [own];
+    return o.properties.filter(ts.isSpreadAssignment).flatMap((p) => ends(p.expression, seen)).flatMap((from) => part(from, key, seen));
+  };
+  const found = [];
+  const visit = (n) => {
+    ts.forEachChild(n, visit);
+    if (!ts.isCallExpression(n) || !n.arguments.length) return;
+    const to = n.expression;
+    const hook = (ts.isIdentifier(to) ? outside(to) : ts.isPropertyAccessExpression(to) ? to.name.text : null) ?? "";
+    const said = BY_KIND.test(hook)
+      ? ends(n.arguments[0])
+      : BY_SPEC.test(hook)
+        ? ends(n.arguments[0]).flatMap((f) => returned(f)).flatMap((spec) => part(spec, "kind"))
+        : [];
+    for (const kind of new Set(said.map((k) => (ts.isStringLiteralLike(k) ? k.text : "?")))) if (kind === "?" || SHARED.includes(kind)) found.push(`${hook} ${kind}`);
+  };
+  visit(ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true));
+  return found;
+}
+
+test("the guard below finds a shared list watched alone, however its kind or spec is given", () => {
+  assert.deepEqual(SHARED, ["role", "harness", "account", "compartment", "node"]);
+  const finds = (code, ...found) => assert.deepEqual(watchedAlone(code), found, code);
+  for (const kind of SHARED) {
+    for (const hook of ["useRows", "useRowsLoaded", "useRowsIn", "useRowsAnswered"]) finds(`const rows = ${hook}("${kind}", () => ({ kind: "${kind}" }));`, `${hook} ${kind}`);
+    for (const hook of ["useRowsOf", "useRowsSettled"]) finds(`const rows = ${hook}("${kind}", keys);`, `${hook} ${kind}`);
+    for (const hook of ["useList", "useListLoaded", "usePicks", "usePicksLoaded"]) {
+      finds(`const keys = ${hook}(() => ({ kind: "${kind}" }), ["name"]);`, `${hook} ${kind}`);
+      finds(`const keys = ${hook}(() => SHARED_SPECS.${kind}, ["name"]);`, `${hook} ${kind}`);
+    }
+  }
+  finds('const keys = useList(() =>\n  on() ? { order: [{ field: "name" }], kind: "node" } : null,\n);', "useList node");
+  // A body with statements before its `return`, and more than one of them.
+  finds('const keys = useList(() => { const on = open(); if (!on) return null; return { kind: "account" }; });', "useList account");
+  finds('const keys = useList(function () { if (a()) { return { kind: "role" }; } return { kind: "node" }; });', "useList role", "useList node");
+  // The spec by a name: a function's, a memo's, an object's, one it is spread into.
+  finds('const spec = () => ({ kind: "account" });\nconst keys = useList(spec);', "useList account");
+  finds('function spec() { const order = []; return { kind: "account", order }; }\nconst keys = useList(spec);', "useList account");
+  finds('const spec = createMemo(() => (on() ? { kind: "harness" } : null));\nconst keys = useListLoaded(spec), again = useList(() => spec());', "useListLoaded harness", "useList harness");
+  finds('const ACCOUNTS = { kind: "account" } satisfies ListSpec;\nconst keys = usePicks(() => on() && ACCOUNTS, ["name"]);', "usePicks account");
+  finds('const keys = useList(() => ({ ...SHARED_SPECS.node, limit: 1 }));', "useList node");
+  finds('const SPECS = { mine: { kind: "compartment" } };\nconst keys = useList(() => SPECS["mine"]);', "useList compartment");
+  // The kind by a name, and the hooks and specs by another.
+  finds('const kind = "role";\nconst rows = useRowsOf(kind, keys), list = useList(() => ({ kind }));', "useRowsOf role", "useList role");
+  finds('const rows = useRowsSettled(on() ? "thread" : "node", keys);', "useRowsSettled node");
+  finds('import { useList as listed } from "../sync";\nimport { SHARED_SPECS as S } from "./sharedRows";\nconst keys = listed(() => S.role);', "useList role");
+  finds('import * as sync from "../sync";\nconst rows = sync.useRowsOf("account", keys);', "useRowsOf account");
+  // One that only running it, or another file, can tell.
+  finds("const useOf = (kind) => useRowsOf(kind, keys);", "useRowsOf ?");
+  finds("const useOf = (kind: SharedKind) => useList(() => SHARED_SPECS[kind]);", "useList ?");
+  finds('import { spec } from "./specs";\nconst keys = useList(spec);', "useList ?");
+  finds('let spec = { kind: "thread" };\nspec = other();\nconst keys = useList(() => spec);', "useList ?");
+  finds("const spec = () => spec();\nconst keys = useList(spec);", "useList ?");
+  // Another list, a kind named beside one or within it, a name of another scope's, and the shared watch itself.
+  finds('const a = useList(() => ({ kind: "thread" }));\nconst b = { kind: "account" };');
+  finds('const a = useList(() => { const b = { kind: "account" }; const c = () => { return b; }; return { kind: "thread", where: { kind: "node" } }; });');
+  finds('const spec = () => ({ kind: "account" });\nfunction one() { const spec = () => ({ kind: "thread" }); return useList(spec); }');
+  finds('const a = useRowsOf("thread", keys), b = useRowsSettled("run", () => roles("role")), c = useRow("role", id);');
+  finds('const a = useSharedRows("account").rows;\n// useRowsOf("account", keys)\nconst b = \'useRows("role")\';');
+});
+
 test("no pane, composer or picker, nor a part a pane draws, watches one of those lists on its own", () => {
-  const kinds = '"(?:role|harness|account|compartment|node)"';
-  // By its kind (`useRows("role", …)`), or by its spec alone (`useList(() => ({ kind: "account" }))`).
-  const alone = new RegExp(`\\buseRows(?:Loaded|In|Answered)?\\(\\s*${kinds}|\\buse(?:List|Picks)(?:Loaded)?\\(\\s*\\(\\)\\s*=>[^;]*?\\bkind:\\s*${kinds}`);
-  for (const hook of ["useRows", "useRowsLoaded", "useRowsIn", "useRowsAnswered"]) assert.match(`const rows = ${hook}("harness", () => ({ kind: "harness" }));`, alone, hook);
-  for (const hook of ["useList", "useListLoaded", "usePicks", "usePicksLoaded"]) assert.match(`const keys = ${hook}(() => ({ kind: "account" }));`, alone, hook);
-  assert.match('const keys = useList(() =>\n  on() ? { order: [{ field: "name" }], kind: "node" } : null,\n);', alone, "over several lines, its kind last");
-  assert.doesNotMatch('const a = useList(() => ({ kind: "thread" }));\nconst b = { kind: "account" };', alone, "another list, and a kind named after it");
-  assert.doesNotMatch('const a = useSharedRows("account").rows;', alone);
   const own = ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts", "thread/ExecBadge.tsx", "thread/VerificationCard.tsx", "thread/MoveTo.tsx"];
   for (const file of [...own, "settings/useTargets.ts", "settings/reachRows.ts", "shell/hub.ts", "asks/ReviewBlocks.tsx", "asks/SecretPart.tsx", "attach/RefPicker.tsx"])
-    assert.doesNotMatch(source(file), alone, file);
+    assert.deepEqual(watchedAlone(source(file), file), [], `${file}: useSharedRows gives these; a kind it says as "?" is to be written where it is used`);
   // The parts drawn in a pane, each list they read: from the shared watch.
   const reads = (file) => [...source(file).matchAll(/useSharedRows\("(\w+)"\)/g)].map((m) => m[1]).sort();
   assert.deepEqual(reads("thread/ExecBadge.tsx"), ["node", "role"]);
