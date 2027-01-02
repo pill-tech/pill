@@ -385,11 +385,25 @@ async fn an_authenticated_hub_is_greeted_and_kept() {
 /// A hub that gives up while it is held for a node still starting is gone:
 /// the next one is greeted, and nothing of the first comes back to take its
 /// place once the node is ready.
+///
+/// The start is held where it reads what an earlier run's system jobs left,
+/// behind a named pipe nobody has written yet, so the node is never ready
+/// before the first hub has gone, however fast or slow the machine.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hub_that_gives_up_while_held_does_not_come_back_once_the_node_is_ready() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let scratch = Scratch::new("sandbox-held-gone");
-    let sandbox = Sandbox::spawn(&scratch, &[], &[("PILL_SANDBOX_SECRET", SECRET)]);
+    let left = scratch.dir.join("node").join(pill_node::ask::EPHEMERAL_DIR).join("held");
+    std::fs::create_dir_all(&left).unwrap();
+    let pipe = left.join(pill_node::ask::CHAT_FILE);
+    let path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is a C string that outlives the call, which keeps nothing of it.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+
+    let mut sandbox = Sandbox::spawn(&scratch, &[], &[("PILL_SANDBOX_SECRET", SECRET)]);
     let deadline = Instant::now() + SOON;
     let mut gone = loop {
         match tokio::net::TcpStream::connect(("127.0.0.1", sandbox.port)).await {
@@ -400,8 +414,23 @@ async fn a_hub_that_gives_up_while_held_does_not_come_back_once_the_node_is_read
     };
     let asked = format!("GET /ws HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {SECRET}\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
     gone.write_all(asked.as_bytes()).await.unwrap();
-    assert!(tokio::time::timeout(Duration::from_millis(20), gone.read(&mut [0; 1])).await.is_err(), "held while the node starts");
-    drop(gone);
+    // A pipe opens so only once its reader waits: the start has come to it.
+    let start = loop {
+        match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&pipe) {
+            Ok(start) => break start,
+            Err(err) => assert!(Instant::now() < deadline, "the start never came to the pipe: {err}"),
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    };
+    // The server answers, and not the hub it holds.
+    sandbox.wait_up().await;
+    assert!(tokio::time::timeout(Duration::from_millis(100), gone.read(&mut [0; 1])).await.is_err(), "held while the node starts");
+    // It goes, and the server lets go of its connection, all before the
+    // start goes on.
+    gone.shutdown().await.unwrap();
+    let last = tokio::time::timeout(SOON, gone.read(&mut [0; 1])).await.expect("the server lets go of it");
+    assert!(!last.is_ok_and(|read| read > 0), "it was answered");
+    drop(start);
 
     let mut hub = HubConn::connected(sandbox.port).await;
     for _ in 0..3 {

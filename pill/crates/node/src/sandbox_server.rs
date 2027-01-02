@@ -779,7 +779,15 @@ pub fn link_system_harnesses(system: &std::path::Path, root: &std::path::Path) -
         tracing::warn!(error = %err, "the image's Node.js could not be linked into the node's harnesses folder");
     }
     for pin in pins() {
-        let Some((from, digest)) = system_install(system, pin) else { continue };
+        let (from, digest) = match system_install(system, pin) {
+            Ok(found) => found,
+            Err(refused) => {
+                if let Some(why) = refused {
+                    tracing::warn!(harness = %pin.harness, dir = %system.join(&pin.harness).join(&pin.version).display(), "a system harness is not used: {why}");
+                }
+                continue;
+            }
+        };
         let parent = root.join(&pin.harness);
         let to = parent.join(&pin.version);
         if std::fs::symlink_metadata(&to).is_err() {
@@ -812,20 +820,21 @@ pub fn link_system_harnesses(system: &std::path::Path, root: &std::path::Path) -
 
 /// The install of `pin` in `system` and its digest, where a node may use it:
 /// its marker holds the digest this build pins, in a folder others may not
-/// write.
-fn system_install(system: &std::path::Path, pin: &crate::harness_install::Pin) -> Option<(std::path::PathBuf, String)> {
-    let digest = pin.digest()?;
+/// write. Else why the one there is refused, or nothing where none is there
+/// to use. Logs nothing: an install looks twice, and only
+/// [`link_system_harnesses`], which comes first, says what it refuses.
+fn system_install(system: &std::path::Path, pin: &crate::harness_install::Pin) -> Result<(std::path::PathBuf, String), Option<&'static str>> {
+    let Some(digest) = pin.digest() else { return Err(None) };
     let from = system.join(&pin.harness).join(&pin.version);
-    let marker = std::fs::read_to_string(from.join(crate::harness_install::INSTALL_MARKER)).ok()?;
+    let Ok(marker) = std::fs::read_to_string(from.join(crate::harness_install::INSTALL_MARKER)) else { return Err(None) };
     if marker.trim() != digest {
-        tracing::warn!(harness = %pin.harness, dir = %from.display(), "a system harness whose digest is not this build's pin is not used");
-        return None;
+        return Err(Some("its digest is not this build's pin"));
     }
-    if others_may_write(&from).ok()? {
-        tracing::warn!(dir = %from.display(), "a system harness others may write is not used");
-        return None;
+    match others_may_write(&from) {
+        Ok(false) => Ok((from, digest)),
+        Ok(true) => Err(Some("others may write it")),
+        Err(_) => Err(None),
     }
-    Some((from, digest))
 }
 
 /// `{root}/bin/<bin>`, which is to say `text`, made a link to the image's own
@@ -841,7 +850,7 @@ fn system_install(system: &std::path::Path, pin: &crate::harness_install::Pin) -
 pub(crate) fn share_command(system: &std::path::Path, root: &std::path::Path, pin: &crate::harness_install::Pin, text: &str) -> std::io::Result<bool> {
     let (bin, command) = (root.join("bin"), pin.command());
     let (ours, theirs) = (bin.join(&command), system.join("bin").join(&command));
-    if cfg!(windows) || !crate::setup::runnable(&theirs) || system_install(system, pin).is_none() {
+    if cfg!(windows) || !crate::setup::runnable(&theirs) || system_install(system, pin).is_err() {
         return Ok(false);
     }
     let (Some(from), Some(to)) = (root.to_str(), system.to_str()) else { return Ok(false) };
@@ -1306,39 +1315,45 @@ mod tests {
     async fn a_held_hub_that_goes_away_leaves_no_wait_behind() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+        // A connection holds a receiver of the node, and so does the request
+        // on it that waits for the node: until it is answered or let go.
+        const HELD: usize = 2;
         const SECRET: &str = "0123456789abcdef0123";
         let server = Server::bind(Options { listen: addr("127.0.0.1:0"), secret: Secret::new(SECRET).unwrap(), ready_file: None, early: None }).await.unwrap();
         let at = server.local_addr().unwrap();
         let Serving { task, give } = server.start();
-        let held = || async {
+        let ask = || async {
             let mut hub = tokio::net::TcpStream::connect(at).await.unwrap();
             let asked = format!("GET /ws HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {SECRET}\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
             hub.write_all(asked.as_bytes()).await.unwrap();
-            assert!(tokio::time::timeout(Duration::from_millis(100), hub.read(&mut [0; 1])).await.is_err(), "held, neither answered nor closed");
             hub
         };
-        // Each connection, and each wait on it, holds a receiver of the node.
-        let waiting = async |most: usize| {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while give.receiver_count() > most {
+        // Waited for, however long this machine takes: the limit is only for
+        // a count that never comes.
+        let idle = give.receiver_count();
+        let holds = async |hubs: usize| {
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while give.receiver_count() != idle + hubs * HELD {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
             .await
-            .unwrap_or_else(|_| panic!("{} still wait, not {most}", give.receiver_count()));
+            .unwrap_or_else(|_| panic!("{} receivers beside the server's {idle}, not {hubs} hubs held", give.receiver_count() - idle));
         };
-        let idle = give.receiver_count();
-        let (first, second, mut kept) = (held().await, held().await, held().await);
-        let all = give.receiver_count() - idle;
-        assert!(all >= 3 && all % 3 == 0, "{all}");
+        let (first, second, mut kept) = (ask().await, ask().await, ask().await);
+        holds(3).await;
         drop((first, second));
-        waiting(idle + all / 3).await;
+        holds(1).await;
+        let next = ask().await;
+        holds(2).await;
+        drop(next);
+        holds(1).await;
         assert!(!task.is_finished());
-        assert!(tokio::time::timeout(Duration::from_millis(100), kept.read(&mut [0; 1])).await.is_err(), "the one still there is held on");
-        drop(kept);
-        waiting(idle).await;
-        drop(held().await);
-        waiting(idle).await;
+        // The one that stayed was held all along: only now is it answered.
+        drop(give);
+        let mut head = [0; 12];
+        tokio::time::timeout(Duration::from_secs(60), kept.read_exact(&mut head)).await.expect("answered").unwrap();
+        assert_eq!(&head, b"HTTP/1.1 503");
         task.abort();
     }
 
@@ -1978,6 +1993,80 @@ mod tests {
         again();
         assert!(!is_link());
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), other, "never written through the link");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What this thread's log warned of.
+    #[cfg(unix)]
+    #[derive(Clone, Default)]
+    struct Warned(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[cfg(unix)]
+    impl tracing::Subscriber for Warned {
+        fn enabled(&self, of: &tracing::Metadata<'_>) -> bool {
+            *of.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0.lock().unwrap().push(message.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// An install looks at the image's harness twice, to link it and then to
+    /// share its command, and says once why it is refused.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_says_once_why_the_images_harness_is_refused() {
+        use crate::harness_install::{install, pin, write_wrapper, INSTALL_MARKER};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("install-refused");
+        let (system, root) = (dir.join("opt/managed"), dir.join("data/engine/harnesses"));
+        let pi = pin("pi").unwrap();
+        let digest = pi.digest().unwrap();
+        let mode = |path: &std::path::Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let bake = |root: &std::path::Path| {
+            let at = root.join("pi").join(&pi.version);
+            let entry = at.join(pi.entry());
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            crate::test_files::write_executable(&entry, format!("#!/bin/sh\necho {}\n", pi.version));
+            put(&at.join(INSTALL_MARKER), &digest);
+            mode(&at, 0o755);
+            write_wrapper(root, pi, &pi.version, &digest).unwrap();
+            at
+        };
+        // Installed here already, so its command is looked at too.
+        let (image, _) = (bake(&system), bake(&root));
+        mode(&system.join("bin"), 0o755);
+        let warned = Warned::default();
+        let _here = crate::test_log::listen(warned.clone());
+        let said = || {
+            assert!(!install("pi", &root, None, Some(&system)).unwrap().fetched);
+            let mut said = std::mem::take(&mut *warned.0.lock().unwrap());
+            said.retain(|what| what.starts_with("a system harness"));
+            said
+        };
+        assert_eq!(said(), [""; 0], "one a node may use is refused by nothing");
+        mode(&image, 0o777);
+        assert_eq!(said(), ["a system harness is not used: others may write it"]);
+        mode(&image, 0o755);
+        put(&image.join(INSTALL_MARKER), "sha512-not-the-pin");
+        assert_eq!(said(), ["a system harness is not used: its digest is not this build's pin"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

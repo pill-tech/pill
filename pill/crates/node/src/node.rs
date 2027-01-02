@@ -2737,14 +2737,25 @@ impl Node {
     /// harness is asked its version for it, nor is one being asked waited
     /// for: what they say follows the welcome
     /// ([`crate::harness_updates::carries_after_welcome`]).
+    ///
+    /// Never older than what was told while it was found, and in place of
+    /// every frame that still waits for the line: one said while it was down
+    /// would reach the hub after this hello, as if it were newer.
     pub async fn carries_for_hello(&self) -> Carries {
-        let (look, carries) = if self.shared.is_sandbox_server() {
+        let (look, mut carries) = if self.shared.is_sandbox_server() {
             (self.begin_look(), self.carries_at_once().await)
         } else {
             let _one = self.carries_finding.lock().await;
             self.look_at_carries().await
         };
-        self.carries_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(look, &carries);
+        let mut told = self.carries_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if told.take(look, &carries).is_none()
+            && let Some(later) = &told.carries
+        {
+            carries = later.clone();
+        }
+        // Under the lock: one said from here on is newer, and goes after it.
+        self.link.let_go_carries();
         carries
     }
 
@@ -2784,7 +2795,9 @@ impl Node {
     /// not what the hub was last told. False, with nothing told, where the
     /// hub was told what a later look found: this may lack an install that
     /// one has, and is to be found again. Kept and put on the line in one
-    /// step, so the hub's last word is the latest look's.
+    /// step, and one still waiting as a hello is made goes with that hello
+    /// ([`Self::carries_for_hello`]), so the hub's last word is the latest
+    /// look's.
     fn say_carries(&self, look: u64, carries: &Carries, always: bool) -> bool {
         let mut told = self.carries_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(news) = told.take(look, carries) else { return false };
@@ -5178,6 +5191,47 @@ mod tests {
         assert_eq!(node.carries_told.lock().unwrap().carries.as_ref(), Some(&told[0]));
         // Nor do the versions it found replace the later look's.
         assert!(node.versions_known.lock().unwrap().0 > older);
+    }
+
+    /// What was said while the line was down never follows the next hello,
+    /// which has what was found since: the hub's last word would be the older
+    /// one, with nothing to correct it. What is said after the hello does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_waits_for_the_line_never_follows_a_newer_hello() {
+        let place = test_node::Place::new("carries-hello");
+        let node = place.node().await;
+        let queued = || node.link.has_queued_carries();
+        // As found before a harness came: the hello finds it there.
+        let (older, mut stale) = node.look_at_carries().await;
+        stale.harnesses.clear();
+        assert!(node.say_carries(older, &stale, true) && queued());
+        node.link.send(pill_proto::wire::NodeFrame::Applied(pill_proto::wire::Applied { id: "x".into(), ok: true, error: None, stopped: false, rotated: false }));
+        let hello = node.carries_for_hello().await;
+        assert_ne!(hello, stale);
+        assert!(!queued(), "the older word is let go");
+        assert!(!node.link.loose_sent(), "and it alone");
+        node.tell_carries_if_changed().await;
+        assert!(!queued(), "the hello said it all");
+
+        node.tell_carries().await;
+        assert_eq!(carries_sent(&node), [hello], "one said after the hello goes after it");
+    }
+
+    /// A hello whose look began before an install ended says what the install
+    /// told meanwhile, never the older list it found itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hello_is_never_older_than_what_was_told_as_it_was_found() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let place = test_node::Place::new("carries-hello-late");
+        let node = place.node().await;
+        let mut later = node.carries().await;
+        later.tool_servers.push("put there meanwhile".into());
+        // As told by a look two numbers on, while the hello's runs.
+        let look = node.carries_looks.load(Relaxed) + 2;
+        assert!(node.say_carries(look, &later, true));
+        assert_eq!(node.carries_for_hello().await, later);
+        assert_eq!(carries_sent(&node), [], "the hello says it");
+        assert_eq!(node.carries_told.lock().unwrap().look, look);
     }
 
     /// A background look that finds a later one told looks again, until what

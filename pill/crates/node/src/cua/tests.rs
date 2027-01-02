@@ -574,22 +574,37 @@ async fn the_daemon_is_started_embedded_by_a_call_and_restarted_by_generation() 
 
 /// The settings a node starts with are in force at once, with no driver
 /// touched: computer use the member turned off stays off when the first hub
-/// comes, until the hub says otherwise.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// comes, until the hub says otherwise. Its driver is one that is not there:
+/// only the settings are looked at.
+#[tokio::test]
 async fn the_settings_a_node_starts_with_are_in_force_before_any_hub() {
-    let Some(mock) = Mock::new("start-with") else { return };
-    let runtime = CuaRuntime::with_waits(mock.config(), Arc::new(super::os_permissions::NoProbe), CallWaits::default());
+    let config = DriverConfig { binary: Some("/nowhere/cua-driver".into()), socket: "/nowhere/d.sock".into(), run_dir: "/nowhere".into(), host_bundle_id: None, home: "/nowhere/home".into() };
+    let runtime = CuaRuntime::with_waits(config, Arc::new(super::os_permissions::NoProbe), CallWaits::default());
     let off = ComputerUseSettings { enabled: false, cursor_highlight: false, ..ComputerUseSettings::default() };
     runtime.start_with(off);
     assert_eq!(runtime.settings(), off);
     assert_eq!(runtime.status().settings, off, "what the hello says");
     runtime.set_hub_speaks(true).await;
     assert!(!runtime.offered());
+    assert_eq!(runtime.supervisor.agent().await.err().as_deref(), Some("Computer use is turned off on this machine."));
+
+    runtime.apply_settings(ComputerUseSettings::default()).await;
+    assert_eq!(runtime.settings(), ComputerUseSettings::default());
+    assert!(runtime.offered(), "the hub's newer settings win");
+}
+
+/// The same with a driver there: none is started while the settings the node
+/// began with have it off, and one is once the hub turns it on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_off_as_the_node_starts_is_started_only_once_turned_on() {
+    let Some(mock) = Mock::new("start-with") else { return };
+    let runtime = CuaRuntime::with_waits(mock.config(), Arc::new(super::os_permissions::NoProbe), CallWaits::default());
+    runtime.start_with(ComputerUseSettings { enabled: false, ..ComputerUseSettings::default() });
+    runtime.set_hub_speaks(true).await;
     assert!(runtime.supervisor.agent().await.is_err());
     assert!(mock.serves().is_empty(), "no driver was started");
 
     runtime.apply_settings(ComputerUseSettings::default()).await;
-    assert!(runtime.offered(), "the hub's newer settings win");
     assert!(runtime.supervisor.agent().await.is_ok());
 }
 

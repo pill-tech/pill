@@ -1302,6 +1302,18 @@ impl Link {
         self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|frame| !matches!(frame, NodeFrame::VerificationRequired(_)));
     }
 
+    /// Lets go of every word of what this node carries not sent yet: the
+    /// hello being made says it ([`crate::node::Node::carries_for_hello`]).
+    pub(crate) fn let_go_carries(&self) {
+        self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|frame| !matches!(frame, NodeFrame::Carries(_)));
+    }
+
+    /// Whether a word of what this node carries waits for the line.
+    #[cfg(test)]
+    pub(crate) fn has_queued_carries(&self) -> bool {
+        self.loose.lock().unwrap().iter().any(|frame| matches!(frame, NodeFrame::Carries(_)))
+    }
+
     /// The line is down. Whether it was up.
     fn line_down(&self) -> bool {
         let was = self.connected.swap(false, Ordering::AcqRel);
