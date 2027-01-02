@@ -56,7 +56,9 @@
 //!   what changed since alone ([`delta_on_hub`], [`UPDATE`]), worked out on
 //!   the hub with nothing more asked of the forge where its mirror knows of
 //!   that commit; where that
-//!   cannot be, its whole clone, in place of the one there. One with
+//!   cannot be, its whole clone, in place of the one there. What changed in
+//!   several is sent together, and checked out in one call ([`Together`]).
+//!   One with
 //!   anything of anyone's own in it is never touched, and sent nothing.
 //!   One it cannot tell of in time is looked at again, longer
 //!   ([`look_again`]), and only then replaced.
@@ -397,7 +399,8 @@ impl Default for SeedLimits {
     }
 }
 
-/// How many repositories one seeding clones and sends at once.
+/// How many repositories one seeding clones and sends at once: one whose
+/// changes another sends with its own is none of them ([`Together`]).
 pub const SEED_CONCURRENCY: usize = 4;
 
 /// The most times one Git call is run when the forge fails it for a while
@@ -588,13 +591,18 @@ fi
 /// where Pill's own folder is, where there is something to seed and what it
 /// is sent can be received there (made as [`RECEIVE`] makes it, for an
 /// archive unpacked there: [`send_whole`]); and how each
-/// repository asked of (its folder and its address, by twos after `$2`)
+/// repository asked of (its folder, its address, and the person's name and
+/// email or two empty ones, by fours after `$2`)
 /// stands there. Nothing for one that is not there, else its commit (`-`
 /// where not known) and its folder, after:
 ///
 /// - `pill-have`, then the commit and `named`: seeded there before
 ///   ([`CHECKOUT`]'s mark, `.git/pill-seeded`), with nothing of anyone's own
-///   since. `named` is 1 where Git has a `user.name` and `user.email` for it.
+///   since. The person's identity is set here where Git has none for it, as
+///   [`CHECKOUT`] sets it, so one that is at the forge's commit already takes
+///   no call of its own. `named` is 0 where Git has no `user.name` and
+///   `user.email` for it all the same, 2 where the email was set here (taken
+///   from the commit it is at now: [`UPDATE`]'s `$9`), else 1.
 /// - `pill-kept`: not seeded there, or with something of someone's own.
 /// - `pill-unsure`: seeded there, and which of the two could not be told:
 ///   Git failed, or had no time left; its mark could not be read, or is
@@ -604,9 +612,29 @@ fi
 /// stash or worktree is there, its remote is the address asked of, and Git
 /// finds nothing changed nor untracked (what it ignores aside).
 ///
-/// All of that is given `$2` seconds together (by `timeout`, where the
-/// sandbox has it), so a slow disk never keeps the workspace from being said.
-pub const PREPARE: &str = r#"set -eu
+/// With `$2` after `sealed:` ([`look_within`]), they are in a sandbox just
+/// started from a base [`SEAL`] held to their commits, file by file, and no
+/// one has worked in it: neither its branches nor its files are gone through,
+/// which reads the whole of each from a disk with nothing of it in memory.
+/// All the rest is held to still: no checkout of it cut off, no worktree, its
+/// `HEAD` the commit seeded, its remote the address asked of.
+///
+/// Such a base holds its project's skills too, as they were when it was made
+/// ([`crate::sandbox_warm::bake_skills`]), and the thread may be given fewer:
+/// one was deleted, switched off or narrowed since, or its work reaches where
+/// some may not. So `sealed:` is followed by the names of those it is given
+/// now, with a space between each (empty: none), and every other bundle in the
+/// node's cache of them is removed before anything else is done, each said
+/// (`pill-pruned`, its name). One that cannot be removed fails all of this: no
+/// thread starts beside a skill it may not have. [`KEEP_SKILLS`] in their
+/// place leaves the cache alone.
+///
+/// All are looked at side by side, each saying its own line, and are given
+/// `$2` seconds together (by `timeout`, where the sandbox has it), so a slow
+/// disk never keeps the workspace from being said. Those are counted from when
+/// the skills are gone through: however long that takes, the looks have theirs.
+pub const PREPARE: &str = concat!(
+    r#"set -eu
 w="$1"; shift
 if ! mkdir -p "$w" 2>/dev/null || ! [ -w "$w" ]; then
   w="$HOME/workspace"
@@ -614,9 +642,27 @@ if ! mkdir -p "$w" 2>/dev/null || ! [ -w "$w" ]; then
 fi
 cd "$w"
 w="$(pwd -P)"
+for_s=0; sealed=0; skills=-
+if [ "$#" -gt 0 ]; then
+  case "$1" in sealed:*) sealed=1 ;; esac
+  for_s="${1#sealed:}"; shift
+  if [ "$sealed" -eq 1 ]; then skills="$1"; shift; fi
+fi
+if [ "$skills" != - ]; then
+  c="${PILL_NODE_DATA:-$HOME/.pill/node}/skill_cache"
+  for x in "$c"/sha256-* "$c"/.stage-warm-*; do
+    if [ ! -e "$x" ] && [ ! -L "$x" ]; then continue; fi
+    case " $skills " in *" ${x##*/} "*) continue ;; esac
+    rm -rf "$x" 2>/dev/null || { chmod -R u+rwX "$x" 2>/dev/null || true; rm -rf "$x" || true; }
+    if [ -e "$x" ] || [ -L "$x" ]; then
+      echo "a skill it may not have could not be removed" >&2
+      exit 1
+    fi
+    echo "pill-pruned ${x##*/}"
+  done
+fi
+end=$(($(date +%s) + for_s))
 if command -v zstd >/dev/null 2>&1; then echo "pill-zstd"; fi
-end="$(date +%s)"
-if [ "$#" -gt 0 ]; then end=$((end + $1)); shift; fi
 own="${PILL_SANDBOX_HOME:-${HOME:+$HOME/.pill}}"
 if [ "$#" -gt 0 ] && [ -n "$own" ] && (umask 077; mkdir -p "$own/seed") 2>/dev/null; then echo "pill-home $own"; fi
 bound=0
@@ -643,23 +689,39 @@ look() {
   rc=0; url="$(g config --get remote.origin.url)" || rc=$?
   if [ "$rc" -gt 1 ]; then is=unsure; return 0; fi
   if [ "$url" != "$1" ]; then return 0; fi
-  refs="$(g for-each-ref --format='%(objectname)' refs/heads refs/stash)" || { is=unsure; return 0; }
-  if printf '%s\n' "$refs" | grep -v '^$' | grep -qvx "$h"; then return 0; fi
-  changed="$(g status --porcelain)" || { is=unsure; return 0; }
-  if [ -n "$changed" ]; then return 0; fi
-  is=have; named=0
-  if g config --get user.name >/dev/null && g config --get user.email >/dev/null; then named=1; fi
+  if [ "$sealed" -ne 1 ]; then
+    refs="$(g for-each-ref --format='%(objectname)' refs/heads refs/stash)" || { is=unsure; return 0; }
+    if printf '%s\n' "$refs" | grep -v '^$' | grep -qvx "$h"; then return 0; fi
+    changed="$(g status --porcelain)" || { is=unsure; return 0; }
+    if [ -n "$changed" ]; then return 0; fi
+  fi
+  is=have; named=1; gname="$2"; gmail="$3"
+  if ! g config --get user.email >/dev/null; then named=2; elif g config --get user.name >/dev/null; then return 0; fi
+"#,
+    identity!(),
+    r#"  if ! g config --get user.name >/dev/null || ! g config --get user.email >/dev/null; then named=0; fi
 }
-while [ "$#" -ge 2 ]; do
+# One that could not be looked at at all is said as one that could not be
+# told of: never as one that is not there.
+pids=""
+while [ "$#" -ge 4 ]; do
   if [ "$1" = "." ]; then d="$w"; else d="$w/$1"; fi
   if [ -e "$d/.git" ]; then
-    look "$2"
-    if [ "$is" = have ]; then echo "pill-have $h $named $1"; else echo "pill-$is $h $1"; fi
+    {
+      (
+        look "$2" "$3" "$4"
+        if [ "$is" = have ]; then echo "pill-have $h $named $1"; else echo "pill-$is $h $1"; fi
+      ) || echo "pill-unsure - $1"
+    } &
+    pids="$pids $!"
   fi
-  shift 2
+  shift 4
 done
+# One killed says nothing, and costs the others nothing.
+for pid in $pids; do wait "$pid" || true; done
 echo "$w"
-"#;
+"#
+);
 
 /// Writes what is on stdin (base64) as `$1`, in a folder only the sandbox
 /// user reads: a whole clone, or one piece of it (`<clone>.p000000` and on,
@@ -846,7 +908,9 @@ ok=1
 /// at `$4` with nothing of anyone's own, to `$5` on the branch `$6` (none:
 /// detached), from what changed since, received as `$3` (a Git bundle, as
 /// [`CHECKOUT`] finds a clone). Without `$3` it is there already. Then the person's
-/// identity (`$7`, `$8`) is set as [`CHECKOUT`] sets it.
+/// identity (`$7`, `$8`) is set as [`CHECKOUT`] sets it. With `$9` 1, the email
+/// Git has for it is the one [`PREPARE`] set a moment ago, by the commit it was
+/// at: set again, by the one it is at now.
 ///
 /// It is marked as being made while it is changed, as [`CHECKOUT`]'s is:
 /// one that fails takes its mark back; one killed leaves it, and is never
@@ -899,14 +963,75 @@ if [ -n "$name" ]; then
     g config "branch.$br.merge" "refs/heads/$br"
   fi
   echo "$head" > "$dest/.git/pill-seeded"
-  rm -f "$mark"
-  made=0
+  if [ "${9:-}" = 1 ]; then g config --local --unset user.email || true; fi
 fi
 "#,
     identity!(),
-    r#"echo "updated"
+    r#"if [ "$made" -eq 1 ]; then rm -f "$mark"; made=0; fi
+echo "updated"
 "#
 );
+
+/// Brings several checkouts forward in one call, from what changed in each
+/// sent as one archive, received as `$2` ([`CHECKOUT`] says how one is found
+/// and unpacked): what changed in the first of them under the name `0`, in the
+/// second `1`, and on. `$3` is [`UPDATE`], run for each of them at once, in a
+/// shell of its own, as it would be alone: its mark, what it leaves when it
+/// fails or is killed, and how one that still runs is known and ended
+/// ([`CHECKOUT`]) are the same, what it was sent being named `$2.d/<n>`. After
+/// `$3`, what `UPDATE` takes for each, by sevens: its folder, the commit it is
+/// at, the one it is brought to, its branch, the name, the email, and whether
+/// that is set again.
+///
+/// Each says how it ended, as it does: `pill-update`, its number, its exit,
+/// and for one that failed the end of what it said. One that says nothing was
+/// not brought forward. That one fails is nothing to the others, nor to the
+/// exit of this. What was received is removed on any exit.
+const UPDATE_ALL: &str = r#"set -eu
+w="$1"; name="$2"; update="$3"; shift 3
+b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$name"; all="$b.d"
+finish() { rm -rf "$b" "$b".p* "$all" || true; }
+trap finish EXIT
+trap 'exit 129
+)' HUP 2>/dev/null || trap 'exit 129' HUP
+trap 'exit 130
+)' INT 2>/dev/null || trap 'exit 130' INT
+trap 'exit 143
+)' TERM 2>/dev/null || trap 'exit 143' TERM
+mask="$(umask)"
+umask 077
+rm -rf "$all"
+mkdir -p "$all"
+unpack() {
+  case "$name" in
+    *.tgz) tar -xozf "$1" -C "$all" ;;
+    *.tar.zst) zstd -dcq "$1" | tar -xof - -C "$all" ;;
+    *) tar -xof "$1" -C "$all" ;;
+  esac
+}
+if [ -d "$b" ]; then
+  unpack "$b/clone"
+elif [ -f "$b" ]; then
+  unpack "$b"
+else
+  cat "$b".p* | unpack -
+fi
+rm -rf "$b" "$b".p*
+umask "$mask"
+n=0
+while [ "$#" -ge 7 ]; do
+  (
+    c=0
+    sh -c "$update" pill "$w" "$1" "$name.d/$n" "$2" "$3" "$4" "$5" "$6" "$7" > "$all/$n.said" 2>&1 || c=$?
+    said=""
+    if [ "$c" -ne 0 ]; then said="$(tail -c 600 "$all/$n.said" 2>/dev/null | tr '\n\r' '  ' || true)"; fi
+    printf '%s\n' "pill-update $n $c $said"
+  ) < /dev/null &
+  n=$((n + 1))
+  shift 7
+done
+wait
+"#;
 
 /// Takes the checkout `$2` the sandbox came with out of the workspace `$1`:
 /// moved aside whole first, so none is left in part.
@@ -931,10 +1056,10 @@ fi
 ///
 /// Each one's files are held against its commit by their contents, through an
 /// index made anew: the checkout's own knows them by their times, which a disk
-/// saved and started again may not keep. One that differs is written again;
+/// saved and started again may not keep. One that differs is written again:
 /// one that differs still is as its commit and its attributes have it (a file
-/// kept with line ends they say to change), and is said (`pill-differs`, its
-/// folder): it is kept, and sent whole to each sandbox ([`SeedInto::RepoBase`]).
+/// kept with line ends they say to change), so as whole as any. This is what
+/// lets a sandbox made from it take them as they are, unread ([`PREPARE`]).
 ///
 /// One that need not be there, and has no commit yet, is said too
 /// (`pill-empty`, its folder): there is nothing of it to hold whole, but it is
@@ -981,8 +1106,6 @@ while [ "$#" -ge 3 ]; do
     rm -f "$d/.git/index"
     g reset --hard -q
     g clean -fdq
-    now="$(differs)"
-    if [ -n "$now" ]; then echo "pill-differs $1"; fi
   fi
   rm -f "$d/.git/pill-index"
   shift 3
@@ -1002,8 +1125,8 @@ const SEAL_WITHIN: Duration = Duration::from_secs(110);
 const STILL_MADE: &str = "an earlier checkout of it is still being made";
 
 /// Removes a clone received as `$1`, however it was, when it is not to
-/// be checked out.
-const DISCARD: &str = r#"b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$1"; rm -rf "$b" "$b".p*"#;
+/// be checked out, and what [`UPDATE_ALL`] unpacked of it.
+const DISCARD: &str = r#"b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$1"; rm -rf "$b" "$b".p* "$b".d"#;
 
 /// Answers Git's questions on the hub, for the forge `$PILL_GIT_ORIGIN`
 /// alone: its user, and the key read from its file. Any other question,
@@ -3796,7 +3919,13 @@ pub struct SeedTimes {
     pub delta_bytes: std::sync::atomic::AtomicU64,
     /// Whether one it came with, or was to come with, was sent whole.
     pub sent_whole: std::sync::atomic::AtomicBool,
+    /// The skills it came with that its thread may not have, by the names of
+    /// their folders, removed before anything else ([`PREPARE`]).
+    pub pruned: std::sync::Mutex<Vec<String>>,
 }
+
+/// [`PREPARE`]'s skills, where what a sandbox came with is left alone.
+const KEEP_SKILLS: &str = "-";
 
 /// How many bytes a folder's files hold.
 fn size_of(dir: &Path) -> u64 {
@@ -3891,11 +4020,18 @@ pub struct SendRetry<'a> {
     /// together as its workspace is made ([`PREPARE`]), then again one that
     /// could not be told of ([`look_again`]). In whole seconds.
     pub looks: [Duration; 2],
+    /// How long what changed in one repository waits, once it is ready, for
+    /// what changed in the others, to be sent with it ([`Together`]).
+    pub together: Duration,
 }
 
 impl SendRetry<'static> {
-    pub const PROD: SendRetry<'static> = SendRetry { backoffs: &SEND_BACKOFFS, piece_backoffs: &PIECE_BACKOFFS, looks: LOOKS };
+    pub const PROD: SendRetry<'static> = SendRetry { backoffs: &SEND_BACKOFFS, piece_backoffs: &PIECE_BACKOFFS, looks: LOOKS, together: TOGETHER };
 }
+
+/// [`SendRetry::together`]: under what one call to a sandbox takes, so a forge
+/// slow with one repository never costs the others more than it spares them.
+const TOGETHER: Duration = Duration::from_millis(400);
 
 /// How long what a sandbox came with is looked at ([`SendRetry::PROD`]):
 /// each well within the time its call is given ([`PREPARE_WITHIN`],
@@ -4057,14 +4193,22 @@ async fn send_whole(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: 
 /// Makes `to` an archive of the file `from` alone, as [`STAGED`], for its
 /// owner alone to read. Its size.
 fn pack_alone(from: &Path, to: &Path) -> std::io::Result<u64> {
+    pack_files([(STAGED.to_owned(), from)], to)
+}
+
+/// Makes `to` an archive of `files`, each under the name beside it, for its
+/// owner alone to read. Its size.
+fn pack_files<'a>(files: impl IntoIterator<Item = (String, &'a Path)>, to: &Path) -> std::io::Result<u64> {
     use std::io::Write;
-    let from = std::fs::File::open(from)?;
-    let mut header = tar::Header::new_gnu();
-    header.set_entry_type(tar::EntryType::Regular);
-    header.set_mode(0o600);
-    header.set_size(from.metadata()?.len());
     let mut archive = tar::Builder::new(std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(to)?));
-    archive.append_data(&mut header, STAGED, from)?;
+    for (name, from) in files {
+        let from = std::fs::File::open(from)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o600);
+        header.set_size(from.metadata()?.len());
+        archive.append_data(&mut header, name, from)?;
+    }
     archive.into_inner()?.flush()?;
     Ok(std::fs::metadata(to)?.len())
 }
@@ -4250,9 +4394,13 @@ async fn send_in_pieces(sandboxes: &Sandboxes, provider: &SandboxProvider, sandb
 /// too, once no required one has failed, so a thread never starts without a
 /// repository that is there to be had. A workspace that cannot be
 /// made is the sandbox's failure. `times` is told how long each step took.
+/// `skills`: the skills the thread is given now, each by the name of its folder
+/// in a node's cache. In a sandbox from a warm base with its project's
+/// repositories ([`SeedInto::RepoBase`]), those alone are left ([`PREPARE`]);
+/// of no matter in any other.
 #[allow(clippy::too_many_arguments)]
-pub async fn seed(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits, times: &SeedTimes, into: SeedInto) -> Result<String, SeedError> {
-    seed_with(sandboxes, provider, sandbox, workspace, seeds, limits, SendRetry::PROD, times, into).await
+pub async fn seed(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], skills: &[String], limits: &SeedLimits, times: &SeedTimes, into: SeedInto) -> Result<String, SeedError> {
+    seed_with(sandboxes, provider, sandbox, workspace, seeds, skills, limits, SendRetry::PROD, times, into).await
 }
 
 /// What the sandbox being seeded is, as its seeding needs to know it.
@@ -4261,10 +4409,11 @@ pub enum SeedInto {
     /// A thread's, which may hold anything already.
     Thread,
     /// A thread's, just started from a warm base this hub seeded
-    /// ([`seed_warm_base`]): no one has worked in it. So a checkout in it that
-    /// reads as changed is no one's own ([`Found::Own`]): never left as it
-    /// came, at an old commit and with its forge not asked, but replaced. And
-    /// a repository not in it is one the base lacks.
+    /// ([`seed_warm_base`]): no one has worked in it. So its files are not gone
+    /// through for anyone's changes ([`look_within`]), and a checkout that is
+    /// not as it was seeded all the same is no one's own ([`Found::Own`]):
+    /// never left as it came, at an old commit and with its forge not asked,
+    /// but replaced. And a repository not in it is one the base lacks.
     RepoBase,
     /// The staging sandbox of a warm base: nothing its forge or the hub only
     /// failed for a while is left out of it, as each sandbox after would be
@@ -4327,12 +4476,12 @@ pub fn repo_scope(project: &ProjectId, seeds: &[Seed]) -> Option<RepoScope> {
 /// ([`SeedLimits::for_warm_base`]).
 pub async fn seed_warm_base(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits) -> Result<(), String> {
     let nobodys: Vec<Seed> = seeds.iter().map(|seed| Seed { identity: None, ..seed.clone() }).collect();
-    let at = seed(sandboxes, provider, sandbox, workspace, &nobodys, limits, &SeedTimes::default(), SeedInto::Staging).await.map_err(|fail| without_url_userinfo(&redact_token(&fail.why)))?;
+    let at = seed(sandboxes, provider, sandbox, workspace, &nobodys, &[], limits, &SeedTimes::default(), SeedInto::Staging).await.map_err(|fail| without_url_userinfo(&redact_token(&fail.why)))?;
     seal(sandboxes, provider, sandbox, &at, &nobodys).await
 }
 
 /// Runs [`SEAL`] for `seeds` in the workspace `at`. Err([`NOTHING_SPARED`])
-/// where each of them is there and would be sent whole all the same; another
+/// where each of them is there and has nothing to spare a sandbox; another
 /// error where that is so but for those left out, which may be had again soon.
 async fn seal(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seeds: &[Seed]) -> Result<(), String> {
     let mut command = vec!["sh", "-c", SEAL, "pill", at];
@@ -4341,11 +4490,8 @@ async fn seal(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, 
         (Some(0), out, _) => {
             let said = |what: &str, seed: &Seed| out.lines().any(|line| line.strip_prefix(what) == Some(seed.dir.as_str()));
             let absent = |seed: &Seed| said("pill-absent ", seed);
-            if seeds.iter().all(|seed| said("pill-differs ", seed) || said("pill-empty ", seed) || absent(seed)) {
+            if seeds.iter().all(|seed| said("pill-empty ", seed) || absent(seed)) {
                 return Err(if seeds.iter().any(absent) { "none of its repositories that could be had would be spared a sandbox made from it".into() } else { NOTHING_SPARED.into() });
-            }
-            for seed in seeds.iter().filter(|seed| said("pill-differs ", seed)) {
-                eprintln!("pill-hub: {} never reads as unchanged once checked out (its attributes change files its commit holds), so all of it is sent to each sandbox made from its warm base", seed.url);
             }
             Ok(())
         }
@@ -4366,6 +4512,10 @@ struct Guest<'a> {
     found: std::collections::HashMap<String, Found>,
     times: &'a SeedTimes,
     into: SeedInto,
+    /// The places its repositories are seeded in, a few at a time.
+    places: tokio::sync::Semaphore,
+    /// What changed in those to be brought forward.
+    together: Together,
 }
 
 /// How a checkout a sandbox came with stands ([`PREPARE`]).
@@ -4385,6 +4535,105 @@ struct Have {
     oid: String,
     /// Whether Git has a name and an email for it.
     named: bool,
+    /// Whether that email was set as it was looked at, by the commit it was
+    /// at then: to be set again by the one it is brought to.
+    mailed: bool,
+}
+
+/// Where what changed in each of a sandbox's repositories is waited for, to be
+/// sent in one call and checked out in one more, all side by side
+/// ([`send_together`]), rather than in two calls each.
+///
+/// The first one ready waits ([`SendRetry::together`]) for those that may
+/// still come, and sends all that came; one ready after that is the first of
+/// the next. One that came alone is sent as it always was. What is sent at
+/// once is never more than one call carries ([`in_calls`]), so it waits for no
+/// place among the hub's bulk uploads; one that is more by itself is sent
+/// alone from the start, and neither waits for the others nor keeps them. So none waits for
+/// long for another, and none is held to another's failure: each is told how
+/// its own ended.
+#[derive(Default)]
+struct Together {
+    waiting: std::sync::Mutex<Waiting>,
+    /// Told whenever one that was to come came, or never will.
+    woken: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct Waiting {
+    /// How many may come still ([`Coming`]).
+    coming: usize,
+    ready: Vec<(Delta, tokio::sync::oneshot::Sender<Result<(), Attempt>>)>,
+}
+
+impl Together {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits until none is to come any more, or `within` is over.
+    async fn all_came(&self, within: Duration) {
+        let until = tokio::time::Instant::now() + within;
+        while self.waiting().coming > 0 {
+            if tokio::time::timeout_at(until, self.woken.notified()).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// That what changed in one repository may still come ([`Waiting::coming`]),
+/// until this is dropped.
+struct Coming<'a>(&'a Together);
+
+impl Drop for Coming<'_> {
+    fn drop(&mut self) {
+        self.0.waiting().coming -= 1;
+        self.0.woken.notify_one();
+    }
+}
+
+/// What changed in one repository, ready to be sent, and what its [`UPDATE`]
+/// takes.
+struct Delta {
+    seed: Seed,
+    /// Its place among the seeds.
+    n: usize,
+    cloned: Cloned,
+    /// The commit the sandbox has, and the one it is brought to.
+    base: String,
+    head: String,
+    /// Empty: none, its `HEAD` is a commit alone.
+    branch: String,
+    /// [`Have::mailed`].
+    mailed: bool,
+}
+
+impl Delta {
+    /// What [`UPDATE`] takes after its folder and the name it was received by.
+    fn to(&self) -> [&str; 6] {
+        let (name, mail) = identity_args(&self.seed);
+        [&self.base, &self.head, &self.branch, name, mail, if self.mailed { "1" } else { "0" }]
+    }
+}
+
+/// The name and the email `seed`'s checkout is given where Git has none for
+/// it: two empty ones where no one's are.
+fn identity_args(seed: &Seed) -> (&str, &str) {
+    seed.identity.as_ref().map_or(("", ""), |who| (who.name.as_str(), who.email.as_str()))
+}
+
+/// How long what a sandbox came with is looked at, as [`PREPARE`] takes it:
+/// one just started from a warm base with its repositories is as that was
+/// sealed ([`SEAL`]), so only what tells it was not seeded whole is.
+fn look_within(look: Duration, into: SeedInto) -> String {
+    format!("{}{}", if into == SeedInto::RepoBase { "sealed:" } else { "" }, look.as_secs())
+}
+
+/// What [`PREPARE`] takes for `seed`.
+fn look_args(seed: &Seed) -> [&str; 4] {
+    let (name, mail) = identity_args(seed);
+    [&seed.dir, &seed.url, name, mail]
 }
 
 impl<'a> Guest<'a> {
@@ -4400,7 +4649,7 @@ impl<'a> Guest<'a> {
                 match is {
                     "have" => {
                         let (named, dir) = rest.split_once(' ')?;
-                        Some((dir.to_owned(), Found::Clean(Have { oid: oid(at)?, named: named == "1" })))
+                        Some((dir.to_owned(), Found::Clean(Have { oid: oid(at)?, named: matches!(named, "1" | "2"), mailed: named == "2" })))
                     }
                     "kept" => Some((rest.to_owned(), Found::Own(oid(at)))),
                     "unsure" => Some((rest.to_owned(), Found::Unsure(oid(at)))),
@@ -4410,24 +4659,28 @@ impl<'a> Guest<'a> {
             .collect();
         // As it was printed: an archive is unpacked there and nowhere else.
         let home = out.lines().find_map(|line| line.strip_prefix("pill-home ")).map(|home| home.trim_end_matches('/')).filter(|home| !home.is_empty() && crate::sandboxes::tar_dest_ok(home));
-        Some(Guest { at, zstd: lines().any(|line| line == "pill-zstd"), home: home.map(str::to_owned), found, times, into })
+        let (places, together) = (tokio::sync::Semaphore::new(SEED_CONCURRENCY), Together::default());
+        Some(Guest { at, zstd: lines().any(|line| line == "pill-zstd"), home: home.map(str::to_owned), found, times, into, places, together })
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits, retry: SendRetry<'_>, times: &SeedTimes, into: SeedInto) -> Result<String, SeedError> {
+async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], skills: &[String], limits: &SeedLimits, retry: SendRetry<'_>, times: &SeedTimes, into: SeedInto) -> Result<String, SeedError> {
     let until = tokio::time::Instant::now() + limits.total;
-    let look = retry.looks[0].as_secs().to_string();
+    let (look, skills) = (look_within(retry.looks[0], into), skills.join(" "));
     let mut prepare = vec!["sh", "-c", PREPARE, "pill", workspace];
-    if !seeds.is_empty() {
+    if into == SeedInto::RepoBase {
+        prepare.extend([look.as_str(), skills.as_str()]);
+    } else if !seeds.is_empty() {
         prepare.push(&look);
     }
-    prepare.extend(seeds.iter().flat_map(|seed| [seed.dir.as_str(), seed.url.as_str()]));
+    prepare.extend(seeds.iter().flat_map(look_args));
     let made = {
         let _timed = times.prepare.begin();
         sandboxes.exec_in(provider, sandbox, &prepare, None, PREPARE_WITHIN).await
     };
     let (code, out, err) = made.map_err(|why| SeedError::sandbox(format!("its workspace could not be made: {why}")))?;
+    times.pruned.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(out.lines().filter_map(|line| line.trim().strip_prefix("pill-pruned ")).map(str::to_owned));
     let mut guest = match (code, Guest::said(&out, times, into)) {
         (Some(0), Some(guest)) => guest,
         (Some(0), None) => {
@@ -4445,21 +4698,27 @@ async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &
     }
     use futures_util::StreamExt;
     // Each under its own name in the sandbox (its place in `seeds`), all by
-    // the one deadline. The required ones begun first.
+    // the one deadline. The required ones begun first; all are here at once,
+    // but only a few at work ([`Guest::places`]): one that waits for others'
+    // changes has given its place up.
     let (required, optional): (Vec<_>, Vec<_>) = seeds.iter().enumerate().partition(|(_, seed)| seed.required);
+    guest.together.waiting().coming = seeds.iter().filter(|seed| matches!(guest.found.get(&seed.dir), Some(Found::Clean(_)))).count();
     let guest = &guest;
-    let each: Vec<_> = required
+    let mut each: futures_util::stream::FuturesUnordered<_> = required
         .into_iter()
         .chain(optional)
-        .map(|(n, seed)| async move {
+        .map(|(n, seed)| {
+            let coming = matches!(guest.found.get(&seed.dir), Some(Found::Clean(_))).then(|| Coming(&guest.together));
+            (n, seed, coming)
+        })
+        .map(|(n, seed, coming)| async move {
             let done = match seed.required {
-                true => seed_one(sandboxes, provider, sandbox, guest, seed, n, limits, until, retry).await.map_err(|fail| not_seeded(seed, &fail.error)),
-                false => seed_or_leave_out(sandboxes, provider, sandbox, guest, seed, n, limits, until, retry).await,
+                true => seed_one(sandboxes, provider, sandbox, guest, seed, n, coming, limits, until, retry).await.map_err(|fail| not_seeded(seed, &fail.error)),
+                false => seed_or_leave_out(sandboxes, provider, sandbox, guest, seed, n, coming, limits, until, retry).await,
             };
             (seed.required, done)
         })
         .collect();
-    let mut each = futures_util::stream::iter(each).buffer_unordered(SEED_CONCURRENCY);
     let mut failed = None;
     while let Some((required, done)) = each.next().await {
         match done {
@@ -4495,8 +4754,8 @@ fn not_seeded(seed: &Seed, fail: &SeedError) -> SeedError {
 /// that waited for its place to be sent until then is said as that, for what
 /// decides what to blame ([`SeedFailKind::HubBusy`]).
 #[allow(clippy::too_many_arguments)]
-async fn seed_or_leave_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedError> {
-    let Err(fail) = seed_one(sandboxes, provider, sandbox, guest, seed, n, limits, until, retry).await else { return Ok(()) };
+async fn seed_or_leave_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, coming: Option<Coming<'_>>, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedError> {
+    let Err(fail) = seed_one(sandboxes, provider, sandbox, guest, seed, n, coming, limits, until, retry).await else { return Ok(()) };
     if fail.error.kind.is_busy() {
         return Err(not_seeded(seed, &fail.error));
     }
@@ -4580,10 +4839,15 @@ impl From<SeedError> for SeedOneFail {
 /// place, said too: a fresh sandbox is never left at an old commit unsaid.
 /// In a sandbox started from a warm base with its repositories, nothing is
 /// anyone's own ([`SeedInto::RepoBase`]): what reads so is replaced too. That
-/// is not noted as the base being behind ([`SeedTimes::sent_whole`]): it would
-/// read so in a newer one as well.
+/// is not noted as the base being behind ([`SeedTimes::sent_whole`]), which a
+/// newer one would be no help for.
+///
+/// `coming`: it was counted among those whose changes may be sent together
+/// ([`Together`]), until it is known whether it has any.
 #[allow(clippy::too_many_arguments)]
-async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedOneFail> {
+async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, coming: Option<Coming<'_>>, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedOneFail> {
+    // Never closed.
+    let mut place = guest.places.acquire().await.ok();
     let left = until.saturating_duration_since(tokio::time::Instant::now());
     if left.is_zero() {
         return Err(SeedError::hub(SEEDING_TIMED_OUT.into()).into());
@@ -4618,7 +4882,7 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
     };
     let mut cut_off: Option<SeedError> = None;
     if let Some(Found::Clean(have)) = &found {
-        let fail = match bring_forward(sandboxes, provider, sandbox, guest, have, seed, n, limits, &cloned, until, retry.piece_backoffs).await {
+        let fail = match bring_forward(sandboxes, provider, sandbox, guest, have, seed, n, coming, &mut place, limits, &cloned, until, retry).await {
             Ok(()) => {
                 guest.times.delta_hit.store(true, std::sync::atomic::Ordering::Relaxed);
                 return Ok(());
@@ -4647,13 +4911,13 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
         guest.times.sent_whole.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     cloned = packed_whole(seed, limits, guest.times, cloned, until).await?;
-    let (gname, gmail) = seed.identity.as_ref().map_or(("", ""), |who| (who.name.as_str(), who.email.as_str()));
+    let (gname, gmail) = identity_args(seed);
     let mut attempt = 0;
     let mut reached_checkout = false;
     loop {
         // What this try hit, where an earlier one's cut is said instead.
         let mut hit: Option<SeedError> = None;
-        let fail = match send_and_check_out(sandboxes, provider, sandbox, guest, seed, n, &cloned, (gname, gmail), until, retry.piece_backoffs, attempt == 0, found.is_some(), &mut reached_checkout).await {
+        let fail = match send_and_check_out(sandboxes, provider, sandbox, guest, seed, n, &cloned, (gname, gmail), until, retry.piece_backoffs, attempt == 0, found.is_some() || nobodys, &mut reached_checkout).await {
             Ok(()) => break,
             Err(Attempt::Final(fail)) => return Err(fail.into()),
             Err(Attempt::Refused(error)) => return Err(SeedOneFail { error, permanent_checkout: true }),
@@ -4703,51 +4967,230 @@ async fn packed_whole(seed: &Seed, limits: &SeedLimits, times: &SeedTimes, clone
 }
 
 /// Brings the checkout of `seed` the sandbox came with to `cloned`'s `HEAD`:
-/// nothing is sent where it is there already, else only what changed since
-/// ([`delta_on_hub`]). Err: why not, with nothing half received left;
-/// [`Attempt::CutOff`] where its [`UPDATE`] was cut off, which may have left
-/// part of itself or still run, for what comes after to say so;
+/// nothing is sent where it is there already, nor asked of the sandbox, which
+/// was given the person's identity as it was looked at ([`PREPARE`]); else
+/// only what changed since ([`delta_on_hub`]), with what changed in the others
+/// where that is ready too ([`send_together`]). Err: why not, with nothing half
+/// received left; [`Attempt::CutOff`] where its [`UPDATE`] was cut off, which
+/// may have left part of itself or still run, for what comes after to say so;
 /// [`Attempt::Final`] where all of it could not be sent there either.
 #[allow(clippy::too_many_arguments)]
-async fn bring_forward(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, have: &Have, seed: &Seed, n: usize, limits: &SeedLimits, cloned: &Cloned, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<(), Attempt> {
+async fn bring_forward<'a>(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &'a Guest<'_>, have: &Have, seed: &Seed, n: usize, coming: Option<Coming<'_>>, place: &mut Option<tokio::sync::SemaphorePermit<'a>>, limits: &SeedLimits, cloned: &Cloned, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), Attempt> {
     let not = |why: String| Attempt::Again(SeedError::sandbox(why));
     let head = cloned.head.get().ok_or_else(|| not("its HEAD is not known".into()))?;
-    let (gname, gmail) = seed.identity.as_ref().map_or(("", ""), |who| (who.name.as_str(), who.email.as_str()));
-    let mut name = String::new();
+    let branch = head.symref.as_deref().and_then(|name| name.strip_prefix("refs/heads/")).unwrap_or_default();
     if head.oid != have.oid {
-        let delta = {
+        let cloned = {
             let _timed = (guest.times.clone.begin(), guest.times.delta.begin());
             delta_on_hub(seed, limits, cloned, head, &have.oid, until).await.map_err(not)?
         };
-        let bytes = std::fs::metadata(&delta.packed).map_or(0, |m| m.len());
+        let bytes = std::fs::metadata(&cloned.packed).map_or(0, |m| m.len());
         guest.times.delta_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
-        let _timed = guest.times.send.begin();
-        // One piece is one call either way.
-        let home = guest.home.as_deref().filter(|_| bytes > PIECE as u64);
-        name = send(sandboxes, provider, sandbox, seed, &delta.packed, n, ".bundle", home, until, piece_backoffs).await.map_err(|fail| match fail {
-            // What changed alone could not be read here: all of it may be.
-            Attempt::Final(fail) if fail.kind == SeedFailKind::Hub => Attempt::Again(fail),
-            fail => fail,
-        })?;
-    } else if have.named || gname.is_empty() {
+        let delta = Delta { seed: seed.clone(), n, cloned, base: have.oid.clone(), head: head.oid.clone(), branch: branch.to_owned(), mailed: have.mailed };
+        return send_together(sandboxes, provider, sandbox, guest, delta, coming, place, until, retry).await;
+    }
+    let (gname, gmail) = identity_args(seed);
+    if have.named || gname.is_empty() {
         return Ok(());
     }
+    // It could not be set as it was looked at: once more.
+    drop(coming);
     let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
-    let branch = head.symref.as_deref().and_then(|name| name.strip_prefix("refs/heads/")).unwrap_or_default();
     let _timed = guest.times.checkout.begin();
-    let why = match sandboxes.exec_in(provider, sandbox, &["sh", "-c", UPDATE, "pill", &guest.at, &seed.dir, &name, &have.oid, &head.oid, branch, gname, gmail], None, left.min(Duration::from_secs(115))).await {
+    let why = match sandboxes.exec_in(provider, sandbox, &["sh", "-c", UPDATE, "pill", &guest.at, &seed.dir, "", &have.oid, &head.oid, branch, gname, gmail], None, left.min(Duration::from_secs(115))).await {
         Ok((Some(0), _, _)) => return Ok(()),
         Ok((code, out, err)) => with_cut_exit(format!("its update failed: {}", exec_failed(code, &out, &err)).chars().take(300).collect(), code, &out),
         Err(why) => format!("its update could not be run: {why}"),
     };
-    if name.is_empty() {
-        // It is at `HEAD` all the same: only its identity was not set.
-        eprintln!("pill-hub: {} in a thread's sandbox was given no identity: {why}", seed.url);
-        return Ok(());
+    // It is at `HEAD` all the same: only its identity was not set.
+    eprintln!("pill-hub: {} in a thread's sandbox was given no identity: {why}", seed.url);
+    Ok(())
+}
+
+/// Sends `delta` and brings its checkout forward, with those of the sandbox's
+/// other repositories that are ready by then ([`Together`]): how its own went.
+/// `place`, its place among those being seeded, is given up while another sends
+/// it, and is had again where it failed, for all of it to be sent.
+#[allow(clippy::too_many_arguments)]
+async fn send_together<'a>(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &'a Guest<'_>, delta: Delta, coming: Option<Coming<'_>>, place: &mut Option<tokio::sync::SemaphorePermit<'a>>, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), Attempt> {
+    use futures_util::StreamExt;
+    if in_archive(&delta) + ARCHIVE_END > PIECE as u64 {
+        drop(coming);
+        return update_alone(sandboxes, provider, sandbox, guest, &delta, until, retry.piece_backoffs).await;
     }
+    let together = &guest.together;
+    let (tell, mut told) = tokio::sync::oneshot::channel();
+    let first = {
+        let mut waiting = together.waiting();
+        waiting.ready.push((delta, tell));
+        waiting.ready.len() == 1
+    };
+    drop(coming);
+    let lost = || Err(Attempt::Again(SeedError::sandbox("what changed in it was not sent".into())));
+    if !first {
+        *place = None;
+        let done = told.await.unwrap_or_else(|_| lost());
+        if done.is_err() {
+            *place = guest.places.acquire().await.ok();
+        }
+        return done;
+    }
+    together.all_came(retry.together.min(until.saturating_duration_since(tokio::time::Instant::now()))).await;
+    let calls = in_calls(std::mem::take(&mut together.waiting().ready), |(delta, _)| in_archive(delta));
+    // Each told as its own call ends, whatever the others take.
+    futures_util::stream::iter(calls)
+        .for_each_concurrent(SEED_CONCURRENCY, |call| async move {
+            let (deltas, tell): (Vec<Delta>, Vec<_>) = call.into_iter().unzip();
+            let done = match deltas.as_slice() {
+                [alone] => vec![update_alone(sandboxes, provider, sandbox, guest, alone, until, retry.piece_backoffs).await],
+                all => update_all(sandboxes, provider, sandbox, guest, all, until, retry.piece_backoffs).await,
+            };
+            for (tell, done) in tell.into_iter().zip(done) {
+                // One let go of meanwhile listens no more.
+                let _ = tell.send(done);
+            }
+        })
+        .await;
+    told.try_recv().unwrap_or_else(|_| lost())
+}
+
+/// What ends an archive ([`pack_files`]), in bytes.
+const ARCHIVE_END: u64 = 1024;
+
+/// What `delta` takes of an archive of several ([`pack_together`]): a header,
+/// and its bytes, to a whole block.
+fn in_archive(delta: &Delta) -> u64 {
+    let bytes = std::fs::metadata(&delta.cloned.packed).map_or(0, |m| m.len());
+    512 + bytes.div_ceil(512) * 512
+}
+
+/// `ready`, each of `size` in an archive, as the calls they are sent in: the
+/// small ones first, as many in each as make an archive no larger than
+/// [`PIECE`]. So what is sent of several is one piece, which takes no place
+/// among the hub's bulk uploads ([`send_in_pieces`]), and none of the small
+/// ones waits, or fails, for what a large one takes.
+fn in_calls<T>(ready: Vec<T>, size: impl Fn(&T) -> u64) -> Vec<Vec<T>> {
+    let mut sized: Vec<(u64, T)> = ready.into_iter().map(|one| (size(&one), one)).collect();
+    sized.sort_by_key(|(size, _)| *size);
+    let (mut calls, mut held) = (Vec::<Vec<T>>::new(), 0);
+    for (size, one) in sized {
+        match calls.last_mut() {
+            Some(call) if held + size + ARCHIVE_END <= PIECE as u64 => {
+                call.push(one);
+                held += size;
+            }
+            _ => {
+                calls.push(vec![one]);
+                held = size;
+            }
+        }
+    }
+    calls
+}
+
+/// Sends what changed in one repository alone, and checks it out ([`UPDATE`]).
+async fn update_alone(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, delta: &Delta, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<(), Attempt> {
+    let name = send_changes(sandboxes, provider, sandbox, guest, &delta.seed, &delta.cloned.packed, delta.n, ".bundle", until, piece_backoffs).await?;
+    let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
+    let _timed = guest.times.checkout.begin();
+    let mut command = vec!["sh", "-c", UPDATE, "pill", &guest.at, &delta.seed.dir, &name];
+    command.extend(delta.to());
+    let why = match sandboxes.exec_in(provider, sandbox, &command, None, left.min(Duration::from_secs(115))).await {
+        Ok((Some(0), _, _)) => return Ok(()),
+        Ok((code, out, err)) => with_cut_exit(format!("its update failed: {}", exec_failed(code, &out, &err)).chars().take(300).collect(), code, &out),
+        Err(why) => format!("its update could not be run: {why}"),
+    };
     discard(sandboxes, provider, sandbox, &name).await;
+    Err(not_updated(why))
+}
+
+/// Sends what changed in several repositories as one archive, and checks all
+/// of it out in one call ([`UPDATE_ALL`]): how each went, in the same order.
+async fn update_all(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, deltas: &[Delta], until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Vec<Result<(), Attempt>> {
+    let all = |fail: Attempt| vec![Err(fail); deltas.len()];
+    let Some(first) = deltas.first() else { return Vec::new() };
+    let (archive, ending) = match pack_together(deltas, guest.zstd, until).await {
+        Ok(packed) => packed,
+        Err(why) => return all(Attempt::Again(SeedError::hub(format!("what changed could not be made an archive: {why}")))),
+    };
+    // What is said of it names them all; a key is never in what is sent.
+    let named = Seed { url: format!("what changed in {}", deltas.iter().map(|delta| delta.seed.url.as_str()).collect::<Vec<_>>().join(", ")), ..first.seed.clone() };
+    let name = match send_changes(sandboxes, provider, sandbox, guest, &named, &archive, first.n, ending, until, piece_backoffs).await {
+        Ok(name) => name,
+        Err(fail) => return all(fail),
+    };
+    let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
+    let _timed = guest.times.checkout.begin();
+    let mut command = vec!["sh", "-c", UPDATE_ALL, "pill", &guest.at, &name, UPDATE];
+    for delta in deltas {
+        command.push(&delta.seed.dir);
+        command.extend(delta.to());
+    }
+    let (out, why) = match sandboxes.exec_in(provider, sandbox, &command, None, left.min(Duration::from_secs(115))).await {
+        Ok((Some(0), out, _)) => (out, "its update said nothing of how it went".to_owned()),
+        Ok((code, out, err)) => {
+            // What those that ended said of themselves is not why.
+            let rest: String = out.lines().filter(|line| !line.starts_with("pill-update ")).collect::<Vec<_>>().join("\n");
+            let why = with_cut_exit(format!("its update failed: {}", exec_failed(code, &rest, &err)).chars().take(300).collect(), code, &rest);
+            (out, why)
+        }
+        Err(why) => (String::new(), format!("its update could not be run: {why}")),
+    };
+    let done: Vec<Result<(), Attempt>> = (0..deltas.len()).map(|n| updated(&out, n).unwrap_or_else(|| Err(why.clone())).map_err(not_updated)).collect();
+    // Removed by the update itself; again, where it was cut off.
+    if done.iter().any(Result::is_err) {
+        discard(sandboxes, provider, sandbox, &name).await;
+    }
+    done
+}
+
+/// What [`UPDATE_ALL`] said of its `n`th; None where it said nothing of it.
+fn updated(out: &str, n: usize) -> Option<Result<(), String>> {
+    let said = out.lines().find_map(|line| line.trim_end_matches('\r').strip_prefix("pill-update ")?.strip_prefix(&format!("{n} ")))?;
+    let (code, why) = said.split_once(' ').unwrap_or((said, ""));
+    let code: i32 = code.parse().ok()?;
+    Some(if code == 0 { Ok(()) } else { Err(with_cut_exit(format!("its update failed: {}", exec_failed(Some(code), "", why)).chars().take(300).collect(), Some(code), "")) })
+}
+
+/// Why a checkout was not brought forward ([`UPDATE`]), as what comes after
+/// takes it.
+fn not_updated(why: String) -> Attempt {
     let cut_off = crate::runner::sandbox_says_transient(&why.to_lowercase());
-    Err(if cut_off { Attempt::CutOff(SeedError::sandbox(why)) } else { not(why) })
+    let fail = SeedError::sandbox(why);
+    if cut_off { Attempt::CutOff(fail) } else { Attempt::Again(fail) }
+}
+
+/// Sends `packed`, what changed in one repository or in several ([`send`]).
+#[allow(clippy::too_many_arguments)]
+async fn send_changes(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, packed: &Path, n: usize, ending: &str, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<String, Attempt> {
+    let _timed = guest.times.send.begin();
+    // One piece is one call either way.
+    let large = std::fs::metadata(packed).is_ok_and(|m| m.len() > PIECE as u64);
+    let home = guest.home.as_deref().filter(|_| large);
+    send(sandboxes, provider, sandbox, seed, packed, n, ending, home, until, piece_backoffs).await.map_err(|fail| match fail {
+        // What changed alone could not be read here: all of it may be.
+        Attempt::Final(fail) if fail.kind == SeedFailKind::Hub => Attempt::Again(fail),
+        fail => fail,
+    })
+}
+
+/// `deltas` as one archive, each named by its place among them, as
+/// [`UPDATE_ALL`] finds them, and the ending its name takes: compressed
+/// ([`compress`]) where that is in time and any smaller. In the first one's own
+/// folder, removed with it whatever becomes of this.
+async fn pack_together(deltas: &[Delta], zstd: bool, until: tokio::time::Instant) -> Result<(PathBuf, &'static str), String> {
+    let first = deltas.first().ok_or("there is nothing to send")?;
+    let plain = first.cloned.dir.join(format!("together-{}", crate::keys::random_hex(6)?));
+    let (from, to) = (deltas.iter().map(|delta| delta.cloned.packed.clone()).collect::<Vec<_>>(), plain.clone());
+    let made = tokio::task::spawn_blocking(move || pack_files(from.iter().enumerate().map(|(n, from)| (n.to_string(), from.as_path())), &to)).await;
+    let len = made.unwrap_or_else(|e| Err(std::io::Error::other(e))).map_err(|e| e.to_string())?;
+    let small = plain.with_extension("sent");
+    let left = until.saturating_duration_since(tokio::time::Instant::now());
+    let ending = compress(&plain, &small, zstd, std::time::Instant::now() + left).await;
+    match ending {
+        Some(ending) if std::fs::metadata(&small).is_ok_and(|m| m.len() < len) => Ok((small, ending)),
+        _ => Ok((plain, ".tar")),
+    }
 }
 
 /// The checkout of `seed` the sandbox came with, which [`PREPARE`] had no
@@ -4755,8 +5198,12 @@ async fn bring_forward(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbo
 /// within `left`. None where that said nothing of it.
 async fn look_again(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, look: Duration, left: Duration) -> Option<Found> {
     let _timed = guest.times.prepare.begin();
-    let look = look.min(left).as_secs().to_string();
-    let command = ["sh", "-c", PREPARE, "pill", &guest.at, &look, &seed.dir, &seed.url];
+    let look = look_within(look.min(left), guest.into);
+    let mut command = vec!["sh", "-c", PREPARE, "pill", &guest.at, &look];
+    if guest.into == SeedInto::RepoBase {
+        command.push(KEEP_SKILLS);
+    }
+    command.extend(look_args(seed));
     let (_, out, _) = sandboxes.exec_in(provider, sandbox, &command, None, LOOK_WITHIN.min(left)).await.ok().filter(|(code, _, _)| *code == Some(0))?;
     Guest::said(&out, guest.times, guest.into)?.found.remove(&seed.dir)
 }
@@ -4775,6 +5222,7 @@ fn not_put(seed: &Seed, fail: &SeedError, hit: Option<&SeedError>) -> String {
 
 /// One attempt's failure ([`seed_one`]): worth another, not, or its
 /// checkout refused for good (never another either).
+#[derive(Clone)]
 enum Attempt {
     Again(SeedError),
     /// Another: its checkout was cut off (stopped past its time, ended by a
@@ -4793,7 +5241,8 @@ enum Attempt {
 /// `first`: it may be sent compressed ([`compressed`]), and in one call
 /// ([`send_whole`]); a try after one that failed never is, so what the sandbox
 /// cannot unpack, or did not get as its plugin said, is sent as it is.
-/// `again`: it takes the place of the checkout the sandbox came with.
+/// `again`: it takes the place of the checkout the sandbox came with, or may
+/// have: one in a warm base of which nothing was said.
 #[allow(clippy::too_many_arguments)]
 async fn send_and_check_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, cloned: &Cloned, (gname, gmail): (&str, &str), until: tokio::time::Instant, piece_backoffs: &[Duration], first: bool, again: bool, reached_checkout: &mut bool) -> Result<(), Attempt> {
     let sending = guest.times.send.begin();
@@ -4951,7 +5400,7 @@ pub(crate) mod tests {
         assert!(format!("{seed:?}").contains("[redacted]"));
         assert_eq!(redact_secret("fatal: ghp_secretvalue at https://x/?_token=abc", &["ghp_secretvalue"]), "fatal: [redacted] at https://x/?_token=[redacted]");
         // What the sandbox runs names no key, no askpass and no store.
-        for script in [PREPARE, RECEIVE, CHECKOUT] {
+        for script in [PREPARE, RECEIVE, CHECKOUT, UPDATE, UPDATE_ALL] {
             for word in ["ASKPASS", "KEY", "credential", ".netrc", "git-credentials", "token"] {
                 assert!(!script.contains(word), "{word}");
             }
@@ -8069,6 +8518,8 @@ exit $rc
     /// code.
     const SEEDING_PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); c="$1"; shift
+# This machine's own node's, never a sandbox's.
+unset PILL_NODE_DATA
 case "$c" in
 exec) shift; id="$1"; shift
   box="$here/boxes/$id"; mkdir -p "$box/home"
@@ -8159,6 +8610,9 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         provider: SandboxProvider,
         /// How long what the sandbox came with is looked at.
         looks: std::cell::Cell<[Duration; 2]>,
+        /// How long what changed in one repository waits for the others': long
+        /// enough that none is ever sent without them for being slow.
+        together: std::cell::Cell<Duration>,
     }
 
     impl Seeding {
@@ -8175,7 +8629,7 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
             exec_ready_script(&program, SEEDING_PLUGIN);
             let keys = std::sync::Arc::new(Keys::open(&forge.root.join("keys.db"), &forge.root.join("local.key")).unwrap());
             let provider = mock_provider(&program);
-            Seeding { forge, here, sandboxes: Sandboxes::with_bulk_uploads(keys, crate::sandboxes::BulkUploadLimiter::new(bulk)), provider, looks: LOOKS.into() }
+            Seeding { forge, here, sandboxes: Sandboxes::with_bulk_uploads(keys, crate::sandboxes::BulkUploadLimiter::new(bulk)), provider, looks: LOOKS.into(), together: Duration::from_secs(30).into() }
         }
 
         fn fail(&self, kind: &str, times: u32) {
@@ -8247,9 +8701,9 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         /// [`Seeding::seed`], with `total` for all of it and `clone` for
         /// each clone on the hub.
         async fn seed_within(&self, seeds: &[Seed], total: Duration, clone: Duration) -> Result<String, SeedError> {
-            let fast = SendRetry { backoffs: &[Duration::ZERO; 2], piece_backoffs: &[Duration::ZERO; 3], looks: self.looks.get() };
+            let fast = SendRetry { backoffs: &[Duration::ZERO; 2], piece_backoffs: &[Duration::ZERO; 3], looks: self.looks.get(), together: self.together.get() };
             let limits = SeedLimits { total, clone, ..self.forge.limits.clone() };
-            seed_with(&self.sandboxes, &self.provider, "sb-1", &self.workspace().display().to_string(), seeds, &limits, fast, &SeedTimes::default(), SeedInto::Thread).await
+            seed_with(&self.sandboxes, &self.provider, "sb-1", &self.workspace().display().to_string(), seeds, &[], &limits, fast, &SeedTimes::default(), SeedInto::Thread).await
         }
 
         /// Seeds `seed` alone: whether what the sandbox had was brought
@@ -8263,10 +8717,15 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         /// [`Seeding::again`], of such a sandbox: and whether one it came with,
         /// or was to, was sent whole.
         async fn started(&self, seed: &Seed, into: SeedInto) -> (bool, bool, [usize; 3]) {
+            self.started_with(std::slice::from_ref(seed), into).await
+        }
+
+        /// [`Seeding::started`], of several repositories at once.
+        async fn started_with(&self, seeds: &[Seed], into: SeedInto) -> (bool, bool, [usize; 3]) {
             let counts = || ["receive", "checkout", "update"].map(|kind| self.execs(kind));
             let (before, times) = (counts(), SeedTimes::default());
-            let fast = SendRetry { backoffs: &[Duration::ZERO; 2], piece_backoffs: &[Duration::ZERO; 3], looks: self.looks.get() };
-            seed_with(&self.sandboxes, &self.provider, "sb-1", &self.workspace().display().to_string(), std::slice::from_ref(seed), &self.forge.limits, fast, &times, into).await.unwrap();
+            let fast = SendRetry { backoffs: &[Duration::ZERO; 2], piece_backoffs: &[Duration::ZERO; 3], looks: self.looks.get(), together: self.together.get() };
+            seed_with(&self.sandboxes, &self.provider, "sb-1", &self.workspace().display().to_string(), seeds, &[], &self.forge.limits, fast, &times, into).await.unwrap();
             assert_eq!(self.received(), Vec::<String>::new());
             let after = counts();
             (times.delta_hit.load(std::sync::atomic::Ordering::Relaxed), times.sent_whole.load(std::sync::atomic::Ordering::Relaxed), std::array::from_fn(|n| after[n] - before[n]))
@@ -8843,7 +9302,7 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         };
         let s = Seeding::new("seed-out-of-time");
         let limits = SeedLimits { total: Duration::ZERO, ..s.forge.limits.clone() };
-        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &limits, SendRetry::PROD, &SeedTimes::default(), SeedInto::Thread).await.unwrap_err();
+        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &[], &limits, SendRetry::PROD, &SeedTimes::default(), SeedInto::Thread).await.unwrap_err();
         assert!(fail.why.ends_with(SEEDING_TIMED_OUT), "{}", fail.why);
         timed_out(&fail.why);
 
@@ -8873,7 +9332,7 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         s.forge.commit("again\n");
         std::fs::write(s.forge.ctl.join("fetch.sleep"), "30").unwrap();
         let limits = SeedLimits { clone: Duration::from_secs(3), ..s.forge.limits.clone() };
-        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &limits, SendRetry::PROD, &SeedTimes::default(), SeedInto::Thread).await.unwrap_err();
+        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &[], &limits, SendRetry::PROD, &SeedTimes::default(), SeedInto::Thread).await.unwrap_err();
         assert_eq!(fail.kind, SeedFailKind::Hub);
         assert!(fail.why.contains("its fetch took longer than") && fail.why.ends_with("s (timed out)"), "{}", fail.why);
         assert!(crate::runner::sandbox_says_transient(&fail.why), "{}", fail.why);
@@ -9339,20 +9798,436 @@ PATH="$CUT_PATH" exec rm "$@"
     }
 
     /// One brought forward, or there already, is given the person's identity
-    /// where Git has none for it, never over one set.
+    /// where Git has none for it, never over one set; one there already, in
+    /// the call it is looked at in, and no other. Where its forge writes their
+    /// email another way, that is the newest commit's, not the one it came at.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_checkout_the_sandbox_came_with_is_given_the_persons_identity() {
         let s = Seeding::new("seed-delta-identity");
         s.again(&seed_of(None)).await;
         let who = |name: &str| Seed { identity: Some(GitIdentity { name: name.into(), email: format!("{name}@users.noreply.github.com") }), ..seed_of(None) };
         let named = || ok(git(&s.workspace(), &["config", "--local", "--get", "user.name"]));
-        assert_eq!(s.again(&who("ada")).await, (true, [0, 0, 1]), "nothing sent");
+        assert_eq!(s.again(&who("ada")).await, (true, [0, 0, 0]), "nothing sent, nor asked");
         assert_eq!(named(), "ada");
         assert_eq!(s.again(&who("grace")).await, (true, [0, 0, 0]));
         s.forge.commit("two\n");
         assert_eq!(s.again(&who("grace")).await, (true, [1, 0, 1]));
         assert_eq!(named(), "ada", "never over one set");
         s.current(".");
+
+        for seeds in [1, 2] {
+            let s = Seeding::new("seed-delta-email");
+            let seeds: Vec<Seed> = ["a", "b"][..seeds].iter().map(|dir| Seed { dir: (*dir).into(), ..who("ada") }).collect();
+            let nobodys: Vec<Seed> = seeds.iter().map(|seed| Seed { identity: None, ..seed.clone() }).collect();
+            s.seed(&nobodys).await.unwrap();
+            ok(git(&s.forge.src, &["-c", "user.email=7+ada@users.noreply.github.com", "commit", "-q", "--allow-empty", "-m", "mine"]));
+            // Cut off as it is set, it is marked still: never taken for done.
+            let marks = s.here.join("marks");
+            s.tool("git", &format!("#!/bin/sh\ncase \"$*\" in *' --unset user.email'|*' config user.email 7+'*) if [ -e \"$4/.git/.pill-seeding\" ]; then echo marked; else echo unmarked; fi >> '{}' ;; esac\nPATH=\"${{PATH#*:}}\" exec git \"$@\"\n", marks.display()));
+            assert_eq!(s.started_with(&seeds, SeedInto::Thread).await, (true, false, [1, 0, 1]));
+            assert_eq!(std::fs::read_to_string(&marks).unwrap().lines().collect::<Vec<_>>(), vec!["marked"; 2 * seeds.len()]);
+            for seed in &seeds {
+                s.current(&seed.dir);
+                assert_eq!(ok(git(&s.workspace().join(&seed.dir), &["config", "--local", "--get", "user.email"])), "7+ada@users.noreply.github.com");
+            }
+        }
+    }
+
+    /// What changed in several repositories goes to the sandbox as one
+    /// archive, in one call, and is checked out in one more, however many
+    /// there are; where nothing changed in any, there is no call at all but
+    /// the one they are looked at in. Compressed as the sandbox can unpack it.
+    /// What is more than one call carries by itself is sent alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_changed_in_several_repositories_is_sent_and_checked_out_in_one_call_each() {
+        let hub_has = std::process::Command::new("zstd").arg("--version").output().is_ok_and(|out| out.status.success());
+        let dirs = ["a", "b", "c d", "e", "f", "g"];
+        assert!(dirs.len() > SEED_CONCURRENCY, "more than are at work at once");
+        for (takes, into) in [(false, SeedInto::Thread), (true, SeedInto::Thread), (true, SeedInto::RepoBase)] {
+            let s = Seeding::new("seed-together");
+            let seeds = dirs.map(|dir| Seed { identity: Some(GitIdentity { name: "ada".into(), email: "ada@example.com".into() }), required: dir == "b", ..required(URL, dir, None) });
+            if takes {
+                // More than what changes below, and nothing like it.
+                std::fs::write(s.forge.src.join("blob"), noise(2 * PIECE).into_iter().rev().collect::<Vec<u8>>()).unwrap();
+                ok(git(&s.forge.src, &["add", "blob"]));
+                s.forge.commit("one\n");
+            }
+            s.seed(&seeds.clone().map(|seed| Seed { identity: None, ..seed })).await.unwrap();
+            assert_eq!(s.started_with(&seeds, into).await, (true, false, [0, 0, 0]), "{into:?}: nothing new");
+            for dir in dirs {
+                assert_eq!(ok(git(&s.workspace().join(dir), &["config", "--local", "--get", "user.email"])), "ada@example.com", "{dir}: in the call it was looked at in");
+            }
+            s.forge.commit("two\n");
+            if takes {
+                std::fs::write(s.here.join("tar.takes"), "").unwrap();
+                s.forge.commit_noise(PIECE + 1);
+            }
+            std::fs::write(s.here.join("pieces"), "").unwrap();
+            let prepared = s.execs("prepare");
+            assert_eq!(s.started_with(&seeds, into).await, (true, false, if takes { [0, 0, dirs.len()] } else { [1, 0, 1] }), "{takes}, {into:?}");
+            assert_eq!(s.execs("prepare"), prepared + 1);
+            let sent = std::fs::read_to_string(s.here.join(if takes { "tars" } else { "pieces" })).unwrap();
+            assert_eq!(sent.lines().count(), if takes { dirs.len() } else { 1 }, "{sent}");
+            assert!(takes || sent.contains(if hub_has { ".tar.zst" } else { ".tgz" }), "{sent}");
+            for dir in dirs {
+                s.current(dir);
+            }
+            assert_eq!(s.started_with(&seeds, into).await, (true, false, [0, 0, 0]));
+        }
+    }
+
+    /// What changed in several that is more than one call carries together
+    /// goes in as few calls as carry it, none of which waits for a place among
+    /// the hub's bulk uploads: with every one of those taken, each repository
+    /// is brought forward all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_changed_in_several_repositories_waits_for_no_bulk_upload() {
+        let dirs = ["a", "b", "c", "d", "e"];
+        let s = Seeding::bounded("seed-together-bulk", 1);
+        // More than what changes below, and nothing like it.
+        std::fs::write(s.forge.src.join("blob"), noise(2 * PIECE).into_iter().rev().collect::<Vec<u8>>()).unwrap();
+        ok(git(&s.forge.src, &["add", "blob"]));
+        s.forge.commit("one\n");
+        let seeds = dirs.map(|dir| required(URL, dir, None));
+        s.seed(&seeds).await.unwrap();
+        // A sandbox that takes an archive whole, as a large one would be sent.
+        std::fs::write(s.here.join("tar.takes"), "").unwrap();
+        // Two of them fit in one call, and three do not.
+        s.forge.commit_noise(PIECE * 2 / 5);
+        let _ = std::fs::remove_file(s.here.join("tars"));
+        let held = s.sandboxes.bulk_uploads().try_acquire("another").expect("the only one");
+        assert_eq!(s.sandboxes.bulk_uploads().available(), 0);
+        let (hit, whole, [receive, checkout, update]) = tokio::time::timeout(Duration::from_secs(60), s.started_with(&seeds, SeedInto::Thread)).await.expect("none waits for a bulk upload");
+        assert_eq!((hit, whole, receive, checkout, update), (true, false, 3, 0, 3));
+        assert!(!s.here.join("tars").exists(), "none sent as a bulk upload is");
+        drop(held);
+        for dir in dirs {
+            s.current(dir);
+        }
+    }
+
+    /// Several are split into calls that each carry no more than one may, the
+    /// small ones first; one over that is alone.
+    #[test]
+    fn several_changes_are_split_into_calls_that_carry_them() {
+        let most = PIECE as u64 - ARCHIVE_END;
+        let split = |sizes: &[u64]| in_calls(sizes.to_vec(), |size| *size);
+        assert_eq!(split(&[]), Vec::<Vec<u64>>::new());
+        assert_eq!(split(&[1024, 512, 2048]), [vec![512, 1024, 2048]]);
+        assert_eq!(split(&[most / 2, most / 2]), [vec![most / 2, most / 2]], "all one call carries");
+        assert_eq!(split(&[most / 2, most / 2 + 1]), [vec![most / 2], vec![most / 2 + 1]]);
+        assert_eq!(split(&[most * 2, 512, most, 512]), [vec![512, 512], vec![most], vec![most * 2]], "no small one is kept by a large one");
+    }
+
+    /// In a sandbox from a base with its project's repositories, the skills
+    /// its thread may not have are gone before all else, and said; those it
+    /// has, and the rest of the node's cache, are as they were. Nothing is
+    /// removed from one a thread has worked in, nor as one is looked at again.
+    #[tokio::test]
+    async fn skills_a_thread_may_not_have_are_gone_before_it_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Seeding::new("prune-skills");
+        let (cache, at) = (s.here.join("boxes/sb-1/home/.pill/node/skill_cache"), s.workspace().display().to_string());
+        let name = |c: char| format!("sha256-{}", c.to_string().repeat(64));
+        let lay = || {
+            for dir in [name('a'), name('b'), name('c'), ".stage-warm-7".into(), "blobs".into()] {
+                let dir = cache.join(dir).join("references");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("x.md"), "x").unwrap();
+            }
+            std::fs::write(cache.join("mine"), "x").unwrap();
+            // As a skill's own archive may have left one.
+            std::fs::set_permissions(cache.join(name('b')).join("references"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        };
+        let held = || {
+            let mut held: Vec<String> = std::fs::read_dir(&cache).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            held.sort();
+            held
+        };
+        let all = [".stage-warm-7".to_owned(), "blobs".into(), "mine".into(), name('a'), name('b'), name('c')];
+        let fast = || SendRetry { backoffs: &[], piece_backoffs: &[], looks: LOOKS, together: TOGETHER };
+        lay();
+        for (skills, into, left, gone) in [
+            (vec![], SeedInto::Thread, all.to_vec(), vec![]),
+            (vec![name('a'), name('c'), name('d')], SeedInto::RepoBase, vec!["blobs".into(), "mine".into(), name('a'), name('c')], vec![".stage-warm-7".to_owned(), name('b')]),
+            (vec![name('a'), name('c')], SeedInto::RepoBase, vec!["blobs".into(), "mine".into(), name('a'), name('c')], vec![]),
+            (vec![], SeedInto::RepoBase, vec!["blobs".into(), "mine".into()], vec![name('a'), name('c')]),
+        ] {
+            let times = SeedTimes::default();
+            // With nothing to seed too.
+            seed_with(&s.sandboxes, &s.provider, "sb-1", &at, &[], &skills, &s.forge.limits, fast(), &times, into).await.unwrap();
+            let mut pruned = times.pruned.into_inner().unwrap();
+            pruned.sort();
+            assert_eq!((held(), pruned), (left, gone), "{skills:?}, {into:?}");
+        }
+        lay();
+        let prepare = ["sh", "-c", PREPARE, "pill", &at, "sealed:5", KEEP_SKILLS];
+        let (code, out, err) = s.sandboxes.exec_in(&s.provider, "sb-1", &prepare, None, Duration::from_secs(20)).await.unwrap();
+        assert!(code == Some(0) && !out.contains("pill-pruned"), "{out}{err}");
+        assert_eq!(held(), all);
+        // Where one cannot be removed, no thread starts beside it.
+        s.tool("rm", "#!/bin/sh\nexit 1\n");
+        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &at, &[], &[name('a')], &s.forge.limits, fast(), &SeedTimes::default(), SeedInto::RepoBase).await.unwrap_err();
+        assert!(fail.why.contains("a skill it may not have could not be removed"), "{}", fail.why);
+
+        // However long that takes, its checkouts are looked at all the same:
+        // none is taken for one that is not there.
+        s.tool("rm", "#!/bin/sh\nPATH=\"${PATH#*:}\" exec rm \"$@\"\n");
+        s.seed(&[required(URL, "site", None)]).await.unwrap();
+        s.tool("rm", "#!/bin/sh\nsleep 6\nPATH=\"${PATH#*:}\" exec rm \"$@\"\n");
+        let prepare = ["sh", "-c", PREPARE, "pill", &at, "sealed:5", &[name('a'), name('c'), ".stage-warm-7".into()].join(" "), "site", URL, "", ""];
+        let (code, out, err) = s.sandboxes.exec_in(&s.provider, "sb-1", &prepare, None, Duration::from_secs(60)).await.unwrap();
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert!(out.contains(&format!("pill-pruned {}\n", name('b'))), "{out}{err}");
+        // Whether this machine's Git has a name of its own is no matter.
+        let have = format!("pill-have {} ", s.forge.head());
+        assert!(out.lines().any(|line| line.starts_with(&have) && line.ends_with(" site")), "{out}{err}");
+    }
+
+    /// One of several whose update fails is sent whole, and no other: theirs
+    /// are kept. Where all of it is cut off, each is, over what that left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_repository_not_brought_forward_with_the_others_is_sent_whole_alone() {
+        let dirs = ["a", "b", "c"];
+        for (what, took) in [("fails", [2, 1, 1]), ("killed", [4, 3, 1]), ("said nothing of", [4, 3, 1])] {
+            let s = Seeding::new("seed-together-fails");
+            let seeds = dirs.map(|dir| required(URL, dir, None));
+            s.seed(&seeds).await.unwrap();
+            s.forge.commit("two\n");
+            match what {
+                "fails" => s.tool("git", "#!/bin/sh\ncase \"$*\" in *\"/b reset --hard\"*) if mkdir \"$HOME/once\" 2>/dev/null; then echo 'no space left on b' >&2; exit 1; fi ;; esac\nPATH=\"${PATH#*:}\" exec git \"$@\"\n"),
+                "killed" => {
+                    s.cut(&[], None);
+                    std::fs::write(s.here.join("update.cut"), "KILL\n").unwrap();
+                }
+                _ => s.answer("update", 1, 0, ""),
+            }
+            assert_eq!(s.started_with(&seeds, SeedInto::Thread).await, (what == "fails", true, took), "{what}");
+            for dir in dirs {
+                s.current(dir);
+            }
+            assert_eq!(s.started_with(&seeds, SeedInto::Thread).await, (true, false, [0, 0, 0]), "{what}");
+        }
+    }
+
+    /// What ran on once its call was given up on changes nothing after the
+    /// whole clones took its place, in any of them.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_update_of_several_still_running_is_taken_over_by_their_whole_clones() {
+        let s = Seeding::new("seed-together-lost");
+        let seeds = ["a", "b"].map(|dir| required(URL, dir, None));
+        s.seed(&seeds).await.unwrap();
+        s.forge.commit("two\n");
+        // Both are fetching as the call is given up on.
+        s.tool("git", &format!("#!/bin/sh\ncase \"$*\" in *\" fetch \"*) if ! mkdir '{0}.one' 2>/dev/null; then : > '{0}'; fi; sleep 3 ;; esac\nPATH=\"${{PATH#*:}}\" exec git \"$@\"\n", s.here.join("update.lost.at").display()));
+        std::fs::write(s.here.join("update.lost"), RAN_PAST).unwrap();
+        assert_eq!(s.started_with(&seeds, SeedInto::Thread).await, (false, true, [3, 2, 1]));
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        for dir in ["a", "b"] {
+            s.current(dir);
+        }
+    }
+
+    /// One ready waits for those still to come, but no longer than it is
+    /// given: not at all once none is.
+    #[tokio::test(start_paused = true)]
+    async fn what_changed_waits_no_longer_than_it_may_for_the_others() {
+        let together = Together::default();
+        let wait = Duration::from_millis(400);
+        let began = tokio::time::Instant::now();
+        together.all_came(wait).await;
+        assert_eq!(began.elapsed(), Duration::ZERO, "none to come");
+        together.waiting().coming = 2;
+        let (one, other) = (Coming(&together), Coming(&together));
+        let began = tokio::time::Instant::now();
+        together.all_came(wait).await;
+        assert!(began.elapsed() >= wait && began.elapsed() < wait * 2, "{:?}", began.elapsed());
+        let began = tokio::time::Instant::now();
+        let gone = async {
+            drop(one);
+            tokio::time::sleep(wait / 4).await;
+            drop(other);
+        };
+        tokio::join!(together.all_came(wait), gone);
+        assert!(began.elapsed() < wait / 2, "{:?}", began.elapsed());
+        assert!(TOGETHER <= Duration::from_millis(500));
+    }
+
+    /// Nor does one that is late keep the others: each is brought forward,
+    /// with whichever it came with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn repositories_ready_at_different_times_are_all_brought_forward() {
+        let s = Seeding::new("seed-together-apart");
+        s.together.set(Duration::ZERO);
+        let seeds = ["a", "b", "c", "d", "e"].map(|dir| required(URL, dir, None));
+        s.seed(&seeds).await.unwrap();
+        s.forge.commit("two\n");
+        let (hit, whole, [receive, checkout, update]) = s.started_with(&seeds, SeedInto::Thread).await;
+        assert!(hit && !whole && receive == update && (1..=seeds.len()).contains(&update) && checkout == 0, "{receive} {checkout} {update}");
+        for seed in &seeds {
+            s.current(&seed.dir);
+        }
+    }
+
+    /// What is said of each is read by its number, whatever else is said.
+    #[test]
+    fn how_each_of_several_updates_went_is_read_by_its_number() {
+        let out = "motd\npill-update 1 0 \npill-update 10 1 not this one\r\npill-update 2 128 fatal: bad object\npill-update 3 x\npill-update 0 0\n";
+        assert_eq!((updated(out, 0), updated(out, 1)), (Some(Ok(())), Some(Ok(()))));
+        assert!(updated(out, 2).unwrap().unwrap_err().contains("fatal: bad object"));
+        assert!(updated(out, 10).unwrap().unwrap_err().ends_with("not this one"));
+        assert_eq!((updated(out, 3), updated(out, 4)), (None, None));
+        assert!(matches!(not_updated(updated("pill-update 0 137 \n", 0).unwrap().unwrap_err()), Attempt::CutOff(_)), "one killed may have left part of itself");
+    }
+
+    /// In a sandbox just started from a warm base, what tells a checkout was
+    /// not seeded whole, or is another's, is still looked at; its files and
+    /// its branches are not gone through. In any other they are.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_from_a_warm_base_is_told_without_going_through_its_files() {
+        let s = Seeding::new("seed-sealed-look");
+        let dirs = ["whole", "cut", "worktree", "moved", "elsewhere", "unmarked", "emptied", "changed", "branched"];
+        s.seed(&dirs.map(|dir| required(URL, dir, None))).await.unwrap();
+        let base = s.forge.head();
+        let w = |dir: &str| s.workspace().join(dir);
+        std::fs::write(w("cut").join(".git").join(".pill-seeding"), "update:1:x").unwrap();
+        std::fs::create_dir(w("worktree").join(".git").join("worktrees")).unwrap();
+        ok(git(&w("moved"), &["commit", "-q", "--allow-empty", "-m", "theirs"]));
+        ok(git(&w("elsewhere"), &["remote", "set-url", "origin", "https://elsewhere.invalid/x.git"]));
+        std::fs::remove_file(w("unmarked").join(".git").join("pill-seeded")).unwrap();
+        std::fs::write(w("emptied").join(".git").join("pill-seeded"), "").unwrap();
+        std::fs::write(w("changed").join("README.md"), "changed\n").unwrap();
+        let tree = ok(git(&w("branched"), &["rev-parse", "HEAD^{tree}"]));
+        let other = ok(git(&w("branched"), &["commit-tree", &tree, "-m", "theirs"]));
+        ok(git(&w("branched"), &["branch", "theirs", &other]));
+        let asked = s.here.join("asked");
+        s.tool("git", &format!("#!/bin/sh\necho \"$*\" >> '{}'\nPATH=\"${{PATH#*:}}\" exec git \"$@\"\n", asked.display()));
+        let have = || Found::Clean(Have { oid: base.clone(), named: false, mailed: false });
+        let moved = ok(git(&w("moved"), &["rev-parse", "HEAD"]));
+        for into in [SeedInto::RepoBase, SeedInto::Thread] {
+            let _ = std::fs::remove_file(&asked);
+            let (at, look) = (s.workspace().display().to_string(), look_within(Duration::from_secs(20), into));
+            let mut command = vec!["sh", "-c", PREPARE, "pill", &at, &look];
+            if into == SeedInto::RepoBase {
+                command.push(KEEP_SKILLS);
+            }
+            command.extend(dirs.iter().flat_map(|dir| [*dir, URL, "", ""]));
+            let (code, out, err) = s.sandboxes.exec_in(&s.provider, "sb-1", &command, None, Duration::from_secs(30)).await.unwrap();
+            assert_eq!(code, Some(0), "{err}");
+            let times = SeedTimes::default();
+            let found = Guest::said(&out, &times, into).unwrap().found;
+            let gone_through = into == SeedInto::Thread;
+            for (dir, is) in [
+                ("whole", have()),
+                ("cut", Found::Unsure(None)),
+                ("worktree", Found::Own(Some(base.clone()))),
+                ("moved", Found::Own(Some(moved.clone()))),
+                ("elsewhere", Found::Own(Some(base.clone()))),
+                ("unmarked", Found::Own(Some(base.clone()))),
+                ("emptied", Found::Unsure(Some(base.clone()))),
+                ("changed", if gone_through { Found::Own(Some(base.clone())) } else { have() }),
+                ("branched", if gone_through { Found::Own(Some(base.clone())) } else { have() }),
+            ] {
+                assert_eq!(found.get(dir), Some(&is), "{into:?}: {dir}");
+            }
+            let asked = std::fs::read_to_string(&asked).unwrap();
+            for walk in [" status ", " for-each-ref "] {
+                assert_eq!(asked.contains(walk), gone_through, "{into:?}: {walk}");
+            }
+        }
+        // One not as it was seeded is never left so: all of it is sent.
+        for dir in ["cut", "moved", "worktree", "elsewhere", "unmarked"] {
+            let (hit, _, took) = s.started(&required(URL, dir, None), SeedInto::RepoBase).await;
+            assert_eq!((hit, took), (false, [1, 1, 0]), "{dir}");
+            s.current(dir);
+        }
+    }
+
+    /// A look killed part way (out of memory, as it may be) says nothing of
+    /// its own checkout, and costs the others, and the workspace, nothing.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_look_that_is_killed_keeps_nothing_else_from_being_said() {
+        let s = Seeding::new("seed-look-killed");
+        s.seed(&["a", "b", "c"].map(|dir| required(URL, dir, None))).await.unwrap();
+        // Every shell above it that runs the script, but the first.
+        s.tool(
+            "git",
+            r#"#!/bin/sh
+case "$*" in *"/b rev-parse "*)
+  p=$PPID; top=""; kids=""
+  while [ "$p" -gt 1 ]; do
+    case "$(tr '\0' ' ' < "/proc/$p/cmdline")" in "sh -c set -eu"*) kids="$kids $top"; top="$p" ;; esac
+    p="$(sed -n 's/^PPid:[^0-9]*//p' "/proc/$p/status")"
+  done
+  kill -s KILL $kids; exit 1 ;;
+esac
+PATH="${PATH#*:}" exec git "$@"
+"#,
+        );
+        let at = s.workspace().display().to_string();
+        let mut command = vec!["sh", "-c", PREPARE, "pill", &at, "20"];
+        command.extend(["a", "b", "c"].iter().flat_map(|dir| [*dir, URL, "", ""]));
+        let (code, out, err) = s.sandboxes.exec_in(&s.provider, "sb-1", &command, None, Duration::from_secs(30)).await.unwrap();
+        assert_eq!(code, Some(0), "{out}{err}");
+        let times = SeedTimes::default();
+        let guest = Guest::said(&out, &times, SeedInto::Thread).unwrap();
+        assert_eq!(guest.at, std::fs::canonicalize(s.workspace()).unwrap().display().to_string());
+        let mut found: Vec<&String> = guest.found.iter().filter(|(_, is)| matches!(is, Found::Clean(_))).map(|(dir, _)| dir).collect();
+        found.sort();
+        assert!(found == ["a", "c"] && guest.found.len() == 2, "{out}");
+    }
+
+    /// In a sandbox from a base with its project's repositories, one whose
+    /// look was killed is no one's own, and is replaced: never taken for made
+    /// already, at the base's commit and with no one's identity.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_from_a_base_whose_look_is_killed_is_replaced() {
+        let s = Seeding::new("seed-base-look-killed");
+        let seeds = ["a", "b", "c"].map(|dir| required(URL, dir, None));
+        s.seed(&seeds).await.unwrap();
+        s.forge.commit("two\n");
+        // As above, once.
+        s.tool(
+            "git",
+            r#"#!/bin/sh
+case "$*" in *"/b rev-parse "*) if mkdir "$HOME/killed" 2>/dev/null; then
+  p=$PPID; top=""; kids=""
+  while [ "$p" -gt 1 ]; do
+    case "$(tr '\0' ' ' < "/proc/$p/cmdline")" in "sh -c set -eu"*) kids="$kids $top"; top="$p" ;; esac
+    p="$(sed -n 's/^PPid:[^0-9]*//p' "/proc/$p/status")"
+  done
+  kill -s KILL $kids; exit 1
+fi ;; esac
+PATH="${PATH#*:}" exec git "$@"
+"#,
+        );
+        let seeds = seeds.map(|seed| Seed { identity: Some(GitIdentity { name: "ada".into(), email: "ada@example.com".into() }), ..seed });
+        let (hit, whole, [_, checkout, _]) = s.started_with(&seeds, SeedInto::RepoBase).await;
+        assert!(s.here.join("boxes/sb-1/home/killed").exists(), "the premise");
+        assert_eq!((hit, whole, checkout), (true, true, 1), "the others brought forward");
+        for dir in ["a", "b", "c"] {
+            s.current(dir);
+            assert_eq!(ok(git(&s.workspace().join(dir), &["config", "--local", "--get", "user.email"])), "ada@example.com", "{dir}");
+        }
+    }
+
+    /// Checkouts anyone may have worked in are gone through side by side: a
+    /// slow disk costs one's time, not all of theirs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn checkouts_are_looked_at_side_by_side() {
+        let s = Seeding::new("seed-side-by-side");
+        let seeds = ["a", "b", "c", "d", "e", "f"].map(|dir| required(URL, dir, None));
+        s.seed(&seeds).await.unwrap();
+        s.tool("git", &slow_status(3));
+        let began = std::time::Instant::now();
+        assert_eq!(s.started_with(&seeds, SeedInto::Thread).await, (true, false, [0, 0, 0]));
+        assert!(began.elapsed() < Duration::from_secs(14), "{:?}", began.elapsed());
+        let began = std::time::Instant::now();
+        assert_eq!(s.started_with(&seeds, SeedInto::RepoBase).await, (true, false, [0, 0, 0]));
+        assert!(began.elapsed() < Duration::from_secs(3), "none gone through: {:?}", began.elapsed());
     }
 
     /// What a sandbox says it has is read as it is said, and nothing else.
@@ -9360,7 +10235,7 @@ PATH="$CUT_PATH" exec rm "$@"
     fn what_a_sandbox_came_with_is_read_from_its_prepare() {
         let times = SeedTimes::default();
         let oid = "0123456789abcdef0123456789abcdef01234567";
-        let said = format!("motd\npill-zstd\npill-have {oid} 1 site\npill-have {oid} 0 a b\npill-have --upload-pack=x 1 evil\npill-have {oid}\npill-kept {oid} mine\npill-kept - new\npill-unsure {oid} c d\npill-unsure - .\npill-other {oid} x\n/workspace\n");
+        let said = format!("motd\npill-zstd\npill-have {oid} 1 site\npill-have {oid} 0 a b\npill-have {oid} 2 api\npill-have --upload-pack=x 1 evil\npill-have {oid}\npill-kept {oid} mine\npill-kept - new\npill-unsure {oid} c d\npill-unsure - .\npill-other {oid} x\n/workspace\n");
         let guest = Guest::said(&said, &times, SeedInto::Thread).unwrap();
         assert_eq!((guest.at.as_str(), guest.zstd), ("/workspace", true));
         let mut found: Vec<_> = guest.found.into_iter().collect();
@@ -9368,11 +10243,12 @@ PATH="$CUT_PATH" exec rm "$@"
         let at = Some(oid.to_owned());
         let want = [
             (".", Found::Unsure(None)),
-            ("a b", Found::Clean(Have { oid: oid.into(), named: false })),
+            ("a b", Found::Clean(Have { oid: oid.into(), named: false, mailed: false })),
+            ("api", Found::Clean(Have { oid: oid.into(), named: true, mailed: true })),
             ("c d", Found::Unsure(at.clone())),
             ("mine", Found::Own(at)),
             ("new", Found::Own(None)),
-            ("site", Found::Clean(Have { oid: oid.into(), named: true })),
+            ("site", Found::Clean(Have { oid: oid.into(), named: true, mailed: false })),
         ];
         assert_eq!(found, want.map(|(dir, is)| (dir.to_owned(), is)));
         let guest = Guest::said("/w\n", &times, SeedInto::Thread).unwrap();
@@ -9582,7 +10458,7 @@ PATH="$CUT_PATH" exec rm "$@"
         }
         exec_ready_script(&tools.join("git"), &slow_status(60));
         let mut args = vec!["-c", PREPARE, "pill", w.to_str().unwrap(), "2"];
-        args.extend(dirs.iter().flat_map(|dir| [*dir, URL]));
+        args.extend(dirs.iter().flat_map(|dir| [*dir, URL, "", ""]));
         let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
         let began = std::time::Instant::now();
         let ran = std::process::Command::new("sh").args(&args).env("HOME", &home).env("PATH", path).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
@@ -9736,7 +10612,7 @@ PATH="$CUT_PATH" exec rm "$@"
                 std::fs::write(&unread, "").unwrap();
             }
             let times = SeedTimes::default();
-            let (_, out, _) = s.sandboxes.exec_in(&s.provider, "sb-1", &["sh", "-c", PREPARE, "pill", &s.workspace().display().to_string(), "20", "site", URL], None, Duration::from_secs(30)).await.unwrap();
+            let (_, out, _) = s.sandboxes.exec_in(&s.provider, "sb-1", &["sh", "-c", PREPARE, "pill", &s.workspace().display().to_string(), "20", "site", URL, "", ""], None, Duration::from_secs(30)).await.unwrap();
             assert!(matches!(Guest::said(&out, &times, SeedInto::Thread).expect("its workspace").found.get("site"), Some(Found::Unsure(Some(_)))), "{out}");
             assert_eq!(s.again(&seed).await, (false, [1, 1, 0]), "empty: {empty}");
             let _ = std::fs::remove_file(&unread);
@@ -9867,7 +10743,7 @@ PATH="$CUT_PATH" exec rm "$@"
         std::fs::create_dir_all(home.join(".pill").join("seed")).unwrap();
         s.forge.calls();
         let threads = seeds[0].clone();
-        assert_eq!(s.again(&threads).await, (true, [0, 0, 1]), "nothing sent: its identity alone is set");
+        assert_eq!(s.again(&threads).await, (true, [0, 0, 0]), "nothing sent, and its identity set as it is looked at");
         s.forge.commit("two\n");
         assert_eq!(s.again(&threads).await, (true, [1, 0, 1]));
         assert_eq!(s.forge.calls(), ["ls-remote", "ls-remote", "fetch"], "what changed worked out on the hub");
@@ -9987,8 +10863,7 @@ PATH="$CUT_PATH" exec rm "$@"
             s.forge.commit("attributes\n");
             let seed = required(URL, dir, None);
             let at = s.workspace().display().to_string();
-            // Of no use where it is the only one, though it is as ready as any.
-            assert_eq!(seed_warm_base(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed), &s.forge.limits).await, Err(NOTHING_SPARED.into()));
+            assert_eq!(seed_warm_base(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed), &s.forge.limits).await, Ok(()), "{dir}: as ready as any");
             std::fs::create_dir_all(s.here.join("boxes").join("sb-1").join("home").join(".pill").join("seed")).unwrap();
             let restored = || {
                 let copy = s.forge.root.join("copy");
@@ -10008,7 +10883,7 @@ PATH="$CUT_PATH" exec rm "$@"
             assert_eq!(s.again(&seed).await, (false, [0, 0, 0]), "{dir}: the premise: it reads as someone's own");
             assert_eq!((ok(git(&w, &["rev-parse", "HEAD"])), s.forge.calls()), (base, Vec::new()));
 
-            assert_eq!(s.started(&seed, SeedInto::RepoBase).await, (false, false, [1, 1, 0]), "{dir}: replaced, and the base no more behind for it");
+            assert_eq!(s.started(&seed, SeedInto::RepoBase).await, (true, false, [1, 0, 1]), "{dir}: sent what changed alone, its files not gone through");
             assert_eq!(ok(git(&w, &["rev-parse", "HEAD"])), s.forge.head(), "{dir}");
             assert_eq!(std::fs::read_to_string(w.join("new")).unwrap(), "new\n");
             assert!(s.forge.calls().contains(&"ls-remote".to_owned()), "{dir}: its forge was asked");
@@ -10026,11 +10901,11 @@ PATH="$CUT_PATH" exec rm "$@"
             s.again(&seed).await;
             // As it would read whatever made it so: with no mark of its seeding.
             let w = s.workspace().join("site");
-            std::fs::write(w.join("README.md"), "reads as changed\n").unwrap();
+            std::fs::remove_file(w.join(".git").join("pill-seeded")).unwrap();
             s.forge.fail("ls-remote", "403", None);
-            let fast = SendRetry { backoffs: &[], piece_backoffs: &[], looks: LOOKS };
+            let fast = SendRetry { backoffs: &[], piece_backoffs: &[], looks: LOOKS, together: TOGETHER };
             let at = s.workspace().display().to_string();
-            let seeded = seed_with(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed), &s.forge.limits, fast, &SeedTimes::default(), SeedInto::RepoBase).await;
+            let seeded = seed_with(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed), &[], &s.forge.limits, fast, &SeedTimes::default(), SeedInto::RepoBase).await;
             assert_eq!(seeded.is_err(), needed, "{seeded:?}");
             assert_eq!(w.exists(), needed, "taken out, or its sandbox let go");
         }
@@ -10256,7 +11131,7 @@ PATH="$CUT_PATH" exec rm "$@"
         }
         let s = Seeding::new("seed-home");
         let at = s.workspace().display().to_string();
-        for (seeds, says) in [(&["5", "site", URL][..], true), (&[], false)] {
+        for (seeds, says) in [(&["5", "site", URL, "", ""][..], true), (&[], false)] {
             let command: Vec<&str> = ["sh", "-c", PREPARE, "pill", &at].into_iter().chain(seeds.iter().copied()).collect();
             let (code, out, err) = s.sandboxes.exec_in(&s.provider, "sb-1", &command, None, Duration::from_secs(20)).await.unwrap();
             assert_eq!((code, out.contains("pill-home /")), (Some(0), says), "{err}");

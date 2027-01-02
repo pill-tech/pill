@@ -1588,9 +1588,21 @@ const RESTORED_ON_DEMAND: &str = "Nothing needs it now: loopback access is resto
 /// `pill-node` it would run (the one put in, else the first on its `PATH`)
 /// must be of it: one of another release exits 2, saying which
 /// ([`NOT_RELEASE`]), before any server is started or restarted, and the
-/// hub puts that release's in and runs this again. One killed (137) as it
-/// says its release exits 137 instead ([`killed_at_start`]): which it is of
-/// is not known, and another put in would be killed the same.
+/// hub puts that release's in and runs this again. One killed (137) as it says
+/// its release exits 137 instead ([`killed_at_start`]): which it is of is not
+/// known, and another put in would be killed the same. It is not run to be
+/// asked where the warm base's staging stamped it
+/// ([`crate::sandbox_warm::STAGING`]: `.pill-node-release`, beside the image's
+/// harnesses): for that release, at that path, of its size and time still. Nor
+/// is systemd asked what its unit runs, where the stamp says staging wrote it
+/// for that very `pill-node`, on the port asked for, and nothing was added to
+/// it since: it is restarted at once. A stamp that says anything else, or a
+/// restart that fails, leaves all of it to be looked at as without one.
+/// A server systemd was asked to start is looked at until it listens (by the
+/// kernel's own table, `/proc/net/tcp`), about 2 s at the most: systemd says it
+/// is started as soon as it runs, stamped or not, whatever becomes of it. One
+/// killed meanwhile, for memory as it may be, exits 137 as well, before systemd
+/// starts it over; any other way it ends is systemd's to mend, and 0.
 /// A sandbox server already running is ended by a pattern held to the start
 /// of a command line (`pill-node`, or a path to it): this script's own shell
 /// (`sh -c`, the script's text in its command line) never matches it, so it
@@ -1610,20 +1622,49 @@ const RESTORED_ON_DEMAND: &str = "Nothing needs it now: loopback access is resto
 /// is not a stop: the server tries it again itself (75 s).
 const BOOTSTRAP: &str = r#"set -e
 umask 077
+# The unit was restarted: nothing of this script runs after it.
+started() {
+  tcp="${PILL_SANDBOX_PROC_TCP:-/proc/net/tcp}"
+  at="$(printf '%04X' "$1")"
+  n=0
+  # With no table to see it listen in, only long enough to see it killed.
+  if [ -r "$tcp" ]; then most=40; else most=5; fi
+  while [ "$n" -lt "$most" ]; do
+    if grep -Eq "^ *[0-9]+: [0-9A-F]+:$at 0+:0+ 0A " "$tcp" 2>/dev/null; then exit 0; fi
+    is="$(systemctl show -p Result -p ExecMainStatus pill-sandboxd 2>/dev/null || true)"
+    case "$is" in
+      *Result=oom-kill*|*Result=signal*ExecMainStatus=9*|*ExecMainStatus=9*Result=signal*)
+        echo "the sandbox server was killed as it started" >&2
+        exit 137 ;;
+    esac
+    sleep 0.05 2>/dev/null || exit 0
+    n=$((n + 1))
+  done
+  exit 0
+}
 d="${PILL_SANDBOX_HOME:-$HOME/.pill}"
 h="${3:-127.0.0.1}"
 PATH="$d/bin:$PATH"
 mkdir -p "$d"
 cat > "$d/sandbox-secret"
 chmod 600 "$d/sandbox-secret"
+sysd="${PILL_SANDBOX_SYSTEMD_DIR:-/etc/systemd/system}"
+unit=""
 if [ -n "${2:-}" ]; then
   if [ -x "$d/bin/pill-node" ]; then n="$d/bin/pill-node"; else n="$(command -v pill-node 2>/dev/null || true)"; fi
   if [ -n "$n" ]; then
-    v="$("$n" --version 2>/dev/null)" || if [ "$?" = 137 ]; then exit 137; fi
-    case " $v " in
-      *" $2 "*|*" $2+"*) ;;
-      *) echo "this sandbox's pill-node is \"$v\", not release $2" >&2; exit 2 ;;
-    esac
+    m="${PILL_SYSTEM_HARNESSES_DIR:-/opt/pill-harnesses/managed}"
+    p="${m%/*}/.pill-node-release"
+    sr=""; ss=""; st=""; sp=""
+    if [ -r "$p" ]; then read -r sr ss st unit sp < "$p" || true; fi
+    if [ "$sr" != "$2" ] || [ "$sp" != "$n" ] || [ "$(stat -L -c '%s %Y' "$n" 2>/dev/null)" != "$ss $st" ]; then
+      unit=""
+      v="$("$n" --version 2>/dev/null)" || if [ "$?" = 137 ]; then exit 137; fi
+      case " $v " in
+        *" $2 "*|*" $2+"*) ;;
+        *) echo "this sandbox's pill-node is \"$v\", not release $2" >&2; exit 2 ;;
+      esac
+    fi
   fi
 fi
 rp="${PILL_SANDBOX_RESERVED_PORTS:-/proc/sys/net/ipv4/ip_local_reserved_ports}"
@@ -1634,13 +1675,13 @@ if [ -w "$rp" ]; then
     *) echo "${rc:+$rc,}$1" > "$rp" 2>/dev/null || true ;;
   esac
 fi
+if [ "$unit" = "$1" ] && [ "$h" = 127.0.0.1 ] && [ -f "$sysd/pill-sandboxd.service" ] && [ ! -e "$sysd/pill-sandboxd.service.d" ] && systemctl restart pill-sandboxd 2>/dev/null; then started "$1"; fi
 if command -v systemctl >/dev/null 2>&1 && systemctl cat pill-sandboxd >/dev/null 2>&1; then
   if [ "$h" = 127.0.0.1 ] && { [ ! -x "$d/bin/pill-node" ] || systemctl show -p ExecStart --value pill-sandboxd 2>/dev/null | grep -Fq "$d/bin/pill-node"; }; then
     systemctl restart pill-sandboxd
-    exit 0
+    started "$1"
   fi
   if [ -x "$d/bin/pill-node" ]; then sn="$d/bin/pill-node"; else sn="$(command -v pill-node 2>/dev/null || true)"; fi
-  sysd="${PILL_SANDBOX_SYSTEMD_DIR:-/etc/systemd/system}"
   if [ -n "$sn" ] && [ -d "$sysd" ] && [ -w "$sysd" ]; then
     mkdir -p "$sysd/pill-sandboxd.service.d"
     chmod 755 "$sysd/pill-sandboxd.service.d"
@@ -1648,7 +1689,7 @@ if command -v systemctl >/dev/null 2>&1 && systemctl cat pill-sandboxd >/dev/nul
     chmod 644 "$sysd/pill-sandboxd.service.d/override.conf"
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl restart pill-sandboxd
-    exit 0
+    started "$1"
   fi
   systemctl stop pill-sandboxd >/dev/null 2>&1 || true
   systemctl disable pill-sandboxd >/dev/null 2>&1 || true
@@ -1826,6 +1867,24 @@ struct Making {
     unseeded: AtomicBool,
     /// It is started from a warm base with its project's repositories.
     on_repos: bool,
+    /// That base holds a skill its project is given no more.
+    revoked: AtomicBool,
+}
+
+/// The skills `project`'s work is given at `runtime`, whichever thread does
+/// it: every one that is on and whose access allows that project itself there,
+/// as the record says now. Never one for another project's work, and of a
+/// project in a sealed compartment, only those its compartment is given. None
+/// for a project, or a runtime, the record does not know.
+fn project_skills(store: &pill_record::SqliteStore, project: &pill_proto::ProjectId, runtime: &pill_proto::EffectiveRuntime) -> Result<Vec<pill_proto::ResolvedSkill>, pill_record::StoreError> {
+    use crate::access_policy::{Audience, allows, known_runtime};
+    let Some(runtime) = known_runtime(store, runtime)? else { return Ok(Vec::new()) };
+    if store.find::<pill_proto::Project>(project.as_str())?.is_none() {
+        return Ok(Vec::new());
+    }
+    let work = Audience::Work(Box::new(crate::reach::of_work(store, Some(project))?));
+    let given = store.all::<pill_proto::SkillRow>()?.into_iter().filter(|skill| allows(skill.on, &skill.access, &work, Some(&runtime)));
+    Ok(given.map(|skill| pill_proto::ResolvedSkill { id: skill.id, slug: skill.slug, bundle_hash: skill.bundle_hash, files: skill.files }).collect())
 }
 
 /// A sandbox's repositories readied while it is made
@@ -5042,8 +5101,9 @@ impl SandboxLinks {
 
     /// Reaches a thread's sandbox at its own provider: connected again,
     /// woken (its room asked for as `line` says), found gone (its binding
-    /// let go), or, with `allow_wedged_expire`, found wedged (let go too:
-    /// see [`SandboxLinks::wedged_or`]). Err says whether why it could not
+    /// let go), found left part made by a hub that stopped (let go too), or,
+    /// with `allow_wedged_expire`, found wedged (the same: see
+    /// [`SandboxLinks::wedged_or`]). Err says whether why it could not
     /// is passing ([`Unwoken::transient`]: its provider out of room or busy
     /// for now).
     fn reach_said<'a>(self: &'a Arc<Self>, b: &'a Binding, provider: &'a SandboxProvider, allow_wedged_expire: bool, line: InLine) -> OnHeap<'a, Result<Reached, Unwoken>> {
@@ -5054,7 +5114,7 @@ impl SandboxLinks {
     async fn reach_said_unboxed(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
         let was_member_stopped = self.is_member_stopped(&b.thread);
         match b.state {
-            BindingState::Running | BindingState::Creating => {
+            BindingState::Running => {
                 let release = crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id);
                 let mut tried = Tried::default();
                 let why = match self.connect_for(b, provider, self.start_of(b), &release, &mut tried).await {
@@ -5079,7 +5139,7 @@ impl SandboxLinks {
                         Cycled::Stopped => return self.resume(b, provider, allow_wedged_expire, line).await,
                     }
                 }
-                match self.on_connect_failed(b, provider, why, allow_wedged_expire, b.state == BindingState::Creating).await {
+                match self.on_connect_failed(b, provider, why, allow_wedged_expire, false).await {
                     ConnectFailed::Settled(reached) => reached.map_err(Unwoken::failed),
                     ConnectFailed::Stopped(_) if stopped_meanwhile() => {
                         self.store.set_state(&b.thread, BindingState::Sleeping);
@@ -5090,7 +5150,11 @@ impl SandboxLinks {
                 }
             }
             BindingState::Sleeping | BindingState::Waking => self.resume(b, provider, allow_wedged_expire, line).await,
-            BindingState::Destroying | BindingState::Expired => {
+            // One still being made is its maker's, which holds the thread's
+            // lock: here, its hub stopped before its workspace was said to be
+            // ready. Nothing of its thread's is in it, and its warm base's
+            // skills may not have been gone through: never connected as it is.
+            BindingState::Creating | BindingState::Destroying | BindingState::Expired => {
                 self.expire(b, Some(provider)).await;
                 Ok(Reached::Gone)
             }
@@ -5860,7 +5924,7 @@ impl SandboxLinks {
                     let renew = match &repos {
                         Some(base) => {
                             let seeding = &making.times.seed;
-                            let lag = crate::sandbox_warm::RepoLag { delta_bytes: seeding.delta_bytes.load(Ordering::Relaxed), sent_whole: seeding.sent_whole.load(Ordering::Relaxed) };
+                            let lag = crate::sandbox_warm::RepoLag { delta_bytes: seeding.delta_bytes.load(Ordering::Relaxed), sent_whole: seeding.sent_whole.load(Ordering::Relaxed), revoked: making.revoked.load(Ordering::Relaxed) };
                             self.warm.repo_base_used(&provider.id, base, lag)
                         }
                         None => {
@@ -5959,12 +6023,55 @@ impl SandboxLinks {
                     return Err("the project's repositories, or what they are reached with, changed meanwhile".into());
                 }
                 let limits = links.with_keys(&mut seeds).await.for_warm_base();
-                crate::sandbox_git::seed_warm_base(links.sandboxes(), &provider, &sandbox, &links.config.workspace, &seeds, &limits).await
+                crate::sandbox_git::seed_warm_base(links.sandboxes(), &provider, &sandbox, &links.config.workspace, &seeds, &limits).await?;
+                // At best: a sandbox without them fetches them.
+                if let Err(why) = links.bake_skills(&opts, &provider, &sandbox).await {
+                    eprintln!("pill-hub: {}'s warm base of a project's repositories is made without some of the project's skills: {why}", provider.name);
+                }
+                Ok(())
             }
             .boxed()
         };
         let work = crate::sandbox_warm::RepoWork { provider: provider.id.clone(), release: release.to_owned(), scope: scope.clone(), instead_of, look: Box::new(look), seed: Box::new(seed) };
         self.warm.ensure_repos_in_background(&self.places, work);
+    }
+
+    /// Puts the skills of the base's own project at `provider` into its staging
+    /// `sandbox` ([`crate::sandbox_warm::bake_skills`]): those the record gives
+    /// that project's work now ([`project_skills`]), whichever thread the base
+    /// is made for, and wherever that thread's work is by then.
+    async fn bake_skills(&self, opts: &EnsureOpts, provider: &SandboxProvider, sandbox: &str) -> Result<usize, String> {
+        let Some(project) = opts.owners_project() else { return Ok(0) };
+        let runtime = pill_proto::EffectiveRuntime::Sandbox { provider: provider.id.clone() };
+        let given = self.record.read(move |store| project_skills(store, &project, &runtime)).await.map_err(|err| err.to_string())?;
+        // Read alone, each checked against its hash: no write is raced.
+        let blobs = crate::skill_blobs::SkillBlobs::new(self.data.join("skill_blobs"));
+        crate::sandbox_warm::bake_skills(self.sandboxes(), provider, sandbox, blobs, given).await
+    }
+
+    /// The skills a sandbox from its project's own warm base may keep, by the
+    /// names of their folders in a node's cache: what `thread` is given at
+    /// `provider` as the record says now, by every side of its work (none where
+    /// it could not say); and what `project` is, for a base that holds others
+    /// to be made anew (None: not known).
+    async fn skills_kept(&self, thread: &ThreadId, provider: &SandboxProvider, project: Option<pill_proto::ProjectId>) -> (Vec<String>, Option<HashSet<String>>) {
+        let (id, runtime) = (thread.clone(), pill_proto::EffectiveRuntime::Sandbox { provider: provider.id.clone() });
+        let read = self.record.read(move |store| {
+            let own = match store.find::<pill_proto::Thread>(id.as_str())? {
+                Some(row) => crate::hub_skills::resolve(store, &row, Some(&runtime))?,
+                None => Vec::new(),
+            };
+            let projects = project.map(|project| project_skills(store, &project, &runtime)).transpose()?;
+            Ok::<_, pill_record::StoreError>((own, projects))
+        });
+        let named = |skills: Vec<pill_proto::ResolvedSkill>| skills.into_iter().filter_map(|skill| pill_proto::skill_cache_name(&skill.bundle_hash));
+        match read.await {
+            Ok((own, projects)) => (named(own).collect(), projects.map(|skills| named(skills).collect())),
+            Err(why) => {
+                eprintln!("pill-hub: thread {thread}'s skills could not be read from the record ({why}): its sandbox keeps none of its warm base's");
+                (Vec::new(), None)
+            }
+        }
     }
 
     /// Has `provider`'s warm base, just found gone, looked for again and made
@@ -6205,7 +6312,7 @@ impl SandboxLinks {
         let mut tried = Tried { making: Some(making.clone()), ..Tried::default() };
         let (seeded, reached) = {
             let seeding = async {
-                let at = self.seed_workspace(provider, &b.sandbox_id, readied, &making).await?;
+                let at = self.seed_workspace(thread, provider, opts, &b.sandbox_id, readied, &making).await?;
                 self.store.set_workspace(&b, &at);
                 making.seeded.send_replace(true);
                 Ok::<_, crate::sandbox_git::SeedError>(())
@@ -6340,21 +6447,33 @@ impl SandboxLinks {
     /// A required one that cannot be seeded is an error, never a workspace
     /// without it. With none required, a workspace that could not be made
     /// is empty, and the thread works in a folder of its own.
-    fn seed_workspace<'a>(&'a self, provider: &'a SandboxProvider, sandbox: &'a str, readied: Readied, making: &'a Making) -> OnHeap<'a, Result<String, crate::sandbox_git::SeedError>> {
-        Box::pin(self.seed_workspace_unboxed(provider, sandbox, readied, making))
+    ///
+    /// From its project's own warm base, it is left none of that base's skills
+    /// that `thread` is not given now, and one that cannot be rid of them is an
+    /// error too, whatever is required: [`Making::seeded`] is never said of it,
+    /// so no turn runs there.
+    fn seed_workspace<'a>(&'a self, thread: &'a ThreadId, provider: &'a SandboxProvider, opts: &'a EnsureOpts, sandbox: &'a str, readied: Readied, making: &'a Making) -> OnHeap<'a, Result<String, crate::sandbox_git::SeedError>> {
+        Box::pin(self.seed_workspace_unboxed(thread, provider, opts, sandbox, readied, making))
     }
 
     /// [`SandboxLinks::seed_workspace`], on the heap.
-    async fn seed_workspace_unboxed(&self, provider: &SandboxProvider, sandbox: &str, mut readied: Readied, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
+    async fn seed_workspace_unboxed(&self, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, sandbox: &str, mut readied: Readied, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
         let (seeds, limits) = (&mut readied.keyed).await.map_err(|_| crate::sandbox_git::SeedError::hub("its repositories' keys could not be asked for: the hub is stopping".into()))?;
         let needs = seeds.iter().any(|seed| seed.required);
         let into = if making.on_repos { crate::sandbox_git::SeedInto::RepoBase } else { crate::sandbox_git::SeedInto::Thread };
-        let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &limits, &making.times.seed, into).await;
+        let (skills, projects) = if making.on_repos { self.skills_kept(thread, provider, opts.owners_project()).await } else { Default::default() };
+        let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &skills, &limits, &making.times.seed, into).await;
+        // One its project is given still, and this thread is not, is no fault
+        // of the base's.
+        if let Some(projects) = projects {
+            let pruned = making.times.seed.pruned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            making.revoked.store(pruned.iter().any(|name| name.starts_with("sha256-") && !projects.contains(name)), Ordering::Relaxed);
+        }
         // Every key goes as soon as seeding is done.
         drop((seeds, readied));
         match seeded {
             Ok(at) => Ok(at),
-            Err(fail) if !needs => {
+            Err(fail) if !needs && !making.on_repos => {
                 eprintln!("pill-hub: a thread's sandbox at {} has no workspace: {}", provider.name, fail.why);
                 Ok(String::new())
             }
@@ -9607,19 +9726,35 @@ impl From<&str> for DialError {
     }
 }
 
+/// For how long a sandbox server is dialled as often as it may be: one that
+/// starts at all does so within it.
+const DIALLED_OFTEN: Duration = Duration::from_secs(30);
+
+/// How long to wait for the next dial, the last waited for `every` and the
+/// first made `since` ago: a server just started answers in well under a
+/// second, so little is slept past it; one that has not by
+/// [`DIALLED_OFTEN`] is asked once a second.
+fn dial_again(every: Duration, since: Duration) -> Duration {
+    if since >= DIALLED_OFTEN {
+        return Duration::from_secs(1);
+    }
+    (every + Duration::from_millis(50)).min(Duration::from_millis(200))
+}
+
 /// Dials the sandbox server again and again until it answers or `within`
-/// passes: it may still be starting. An address that refuses its key
+/// passes: it may still be starting ([`dial_again`]). An address that refuses its key
 /// ([`ENDPOINT_REFUSED`]) is not dialled again: it would refuse it each time.
 async fn dial_until_classified(endpoint: &SandboxEndpoint, secret: &str, within: Duration) -> Result<(Socket, StreamProgress), DialError> {
-    let until = tokio::time::Instant::now() + within;
-    let mut every = Duration::from_millis(100);
+    let began = tokio::time::Instant::now();
+    let until = began + within;
+    let mut every = dial_again(Duration::ZERO, Duration::ZERO);
     loop {
         match dial_classified(endpoint, secret).await {
             Ok(dialled) => return Ok(dialled),
             Err(err) if err.status == Some(ENDPOINT_REFUSED) || tokio::time::Instant::now() + every > until => return Err(err),
             Err(_) => {
                 tokio::time::sleep(every).await;
-                every = (every * 2).min(Duration::from_secs(2));
+                every = dial_again(every, began.elapsed());
             }
         }
     }
@@ -10132,6 +10267,8 @@ pub(crate) mod tests {
             .env("PILL_SANDBOX_SYSTEMD_DIR", sysd)
             // Never this machine's own reserved ports.
             .env("PILL_SANDBOX_RESERVED_PORTS", dir.join("reserved-ports"))
+            // Nor what listens on it.
+            .env("PILL_SANDBOX_PROC_TCP", dir.join("proc-tcp"))
             .env("SYSTEMCTL_LOG", dir.join("systemctl-log"))
             .env("EXEC_START", dir.join("exec-start"))
             .stdin(std::process::Stdio::piped())
@@ -10215,6 +10352,156 @@ pub(crate) mod tests {
             assert_eq!(dial(&endpoint, "the-hub-secret").await.err(), Some(err.why));
             server.abort();
         }
+    }
+
+    /// A server that may still be starting is dialled every 200 ms at the
+    /// least often, sooner at first; one that has not answered for long, once
+    /// a second.
+    #[test]
+    fn a_starting_server_is_dialled_often_and_one_that_never_comes_less() {
+        let mut waits = vec![dial_again(Duration::ZERO, Duration::ZERO)];
+        for _ in 0..5 {
+            waits.push(dial_again(waits[waits.len() - 1], waits.iter().sum()));
+        }
+        assert_eq!(waits.iter().map(Duration::as_millis).collect::<Vec<_>>(), [50, 100, 150, 200, 200, 200]);
+        assert_eq!(dial_again(Duration::from_millis(200), DIALLED_OFTEN - Duration::from_millis(1)), Duration::from_millis(200));
+        assert_eq!(dial_again(Duration::from_millis(200), DIALLED_OFTEN), Duration::from_secs(1));
+    }
+
+    /// A server that starts late is reached within a dial's wait of it.
+    #[tokio::test]
+    async fn a_server_that_starts_late_is_reached_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dials = Arc::new(AtomicU64::new(0));
+        let counted = dials.clone();
+        let server = tokio::spawn(async move {
+            // Not there yet for the first six: 1,050 ms of waits, where
+            // doubled ones would have slept 3.1 s.
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                if counted.fetch_add(1, Ordering::AcqRel) >= 6 {
+                    return tokio_tungstenite::accept_async(tcp).await.is_ok();
+                }
+            }
+        });
+        let endpoint = SandboxEndpoint { url: format!("http://127.0.0.1:{port}/"), headers: Default::default(), expires_at: None, lifetime: None };
+        let began = std::time::Instant::now();
+        assert!(dial_until_classified(&endpoint, "the-hub-secret", Duration::from_secs(20)).await.is_ok());
+        assert!(server.await.unwrap());
+        assert_eq!(dials.load(Ordering::Acquire), 7);
+        assert!(began.elapsed() >= Duration::from_millis(900), "{:?}", began.elapsed());
+    }
+
+    /// A `pill-node` the base's staging stamped is not run to be asked its
+    /// release, and its unit is restarted with nothing asked of systemd before;
+    /// one the stamp does not say, in any part, is asked, and a unit that is
+    /// not as staging left it is looked at. Stamped or not, one killed as it
+    /// starts is said to be.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_bootstrap_takes_the_stamped_pill_node_at_its_word_while_it_is_that_one() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = BootstrapDir::new("stamp");
+        let tools = tools_only(&dir, &["sh", "mkdir", "cat", "chmod", "grep", "stat"]);
+        let (home, image, systemd, sysd) = (dir.join("home"), dir.join("image"), dir.join("systemd"), dir.join("sysd"));
+        let (node, asked, log) = (image.join("pill-node"), dir.join("asked"), dir.join("systemctl-log"));
+        let put = |path: &Path, version: &str| {
+            program(path, &format!("#!{sh}\necho \"$1\" >> \"{asked}\"\necho \"pill-node {version}\"\n", sh = tools.join("sh").display(), asked = asked.display()));
+        };
+        put(&node, "0.1.1-redpill.13");
+        program(
+            &systemd.join("systemctl"),
+            &format!("#!{}\necho \"$*\" >> \"$SYSTEMCTL_LOG\"\ncase \"$1\" in show) cat \"$EXEC_START\" ;; restart) [ ! -e \"$HOME/refuses\" ] || exit 1 ;; esac\nexit 0\n", tools.join("sh").display()),
+        );
+        std::fs::write(dir.join("exec-start"), format!("{} sandbox-server\n", node.display())).unwrap();
+        std::fs::create_dir_all(&sysd).unwrap();
+        std::fs::write(sysd.join("pill-sandboxd.service"), "[Service]\n").unwrap();
+        let managed = dir.join("opt/managed");
+        std::fs::create_dir_all(&managed).unwrap();
+        let path = format!("{}:{}:{}", systemd.display(), image.display(), tools.display());
+        let meta = || std::fs::metadata(&node).unwrap();
+        // What a run asked of the `pill-node` and of systemd, by the stamp
+        // `says`.
+        let run = |says: Option<String>, release: &str, host: &str| {
+            for file in [&asked, &log, &dir.join("opt/.pill-node-release")] {
+                let _ = std::fs::remove_file(file);
+            }
+            if let Some(says) = says {
+                std::fs::write(dir.join("opt/.pill-node-release"), says).unwrap();
+            }
+            let (code, said) = bootstrap_on(&dir, &path, &home, &sysd, &[("PILL_SYSTEM_HARNESSES_DIR", &managed)], release, host);
+            let lines = |file: &Path| std::fs::read_to_string(file).unwrap_or_default().lines().map(|line| line.split(' ').next().unwrap().to_owned()).collect::<Vec<_>>();
+            (code, lines(&asked), lines(&log), said)
+        };
+        let stamp = |release: &str, size: u64, mtime: i64, unit: &str, at: &Path| Some(format!("{release} {size} {mtime} {unit} {}\n", at.display()));
+        let (release, size, mtime) = ("0.1.1-redpill.13", meta().size(), meta().mtime());
+        let none: [&str; 0] = [];
+
+        let (code, asked_of, of_systemd, said) = run(stamp(release, size, mtime, "41932", &node), release, "");
+        assert_eq!((code, said.as_str()), (Some(0), ""));
+        assert_eq!((asked_of.as_slice(), of_systemd.as_slice()), (none.map(str::to_owned).as_slice(), ["restart".to_owned(), "show".to_owned()].as_slice()));
+        assert_eq!(std::fs::read_to_string(home.join("sandbox-secret")).unwrap(), "s3cret", "its secret is there before it starts");
+
+        // Killed as it starts, which systemd's restart says nothing of: said,
+        // whether the stamp was taken or all was looked at. Ended any other
+        // way, or killed once and listening by then: systemd's to mend.
+        let exec_start = std::fs::read_to_string(dir.join("exec-start")).unwrap();
+        let listening = "  sl  local_address rem_address   st\n   0: 0100007F:A3CC 00000000:0000 0A 00000000:00000000\n";
+        for (ended, listens, want) in [
+            ("Result=signal\nExecMainStatus=9\n", "", 137),
+            ("ExecMainStatus=9\nResult=signal\n", "", 137),
+            ("Result=oom-kill\nExecMainStatus=9\n", listening.replace(" 0A ", " 01 ").as_str(), 137),
+            ("Result=oom-kill\nExecMainStatus=15\n", listening.replace(":A3CC", ":A3CD").as_str(), 137),
+            ("Result=signal\nExecMainStatus=9\n", listening, 0),
+            ("Result=signal\nExecMainStatus=15\n", "", 0),
+            ("Result=exit-code\nExecMainStatus=9\n", "", 0),
+            ("Result=success\nExecMainStatus=0\n", "", 0),
+        ] {
+            std::fs::write(dir.join("exec-start"), ended).unwrap();
+            std::fs::write(dir.join("proc-tcp"), listens).unwrap();
+            for (says, first) in [(stamp(release, size, mtime, "41932", &node), "restart"), (None, "cat")] {
+                let (code, _, of_systemd, said) = run(says, release, "");
+                assert_eq!((code, of_systemd.first().map(String::as_str)), (Some(want), Some(first)), "{ended:?} {listens:?}: {said}");
+                assert_eq!(killed_at_start(code, "", &said), want == 137, "{ended:?} {listens:?}: {said}");
+            }
+        }
+        std::fs::remove_file(dir.join("proc-tcp")).unwrap();
+        std::fs::write(dir.join("exec-start"), exec_start).unwrap();
+
+        // No unit of staging's for this port: the release taken, systemd asked.
+        for unit in ["-", "41933"] {
+            let (code, asked_of, of_systemd, said) = run(stamp(release, size, mtime, unit, &node), release, "");
+            assert_eq!((code, asked_of.len(), of_systemd.first().map(String::as_str)), (Some(0), 0, Some("cat")), "{unit}: {said}");
+        }
+        // Any other word of the stamp: asked, as with none.
+        let elsewhere = image.join("another");
+        let others = [None, Some(String::new()), Some("half a st".to_owned()), stamp("0.1.1-redpill.12", size, mtime, "41932", &node), stamp(release, size + 1, mtime, "41932", &node), stamp(release, size, mtime - 1, "41932", &node), stamp(release, size, mtime, "41932", &elsewhere)];
+        for says in others {
+            let (code, asked_of, of_systemd, said) = run(says.clone(), release, "");
+            assert_eq!((code, asked_of, of_systemd.first().map(String::as_str)), (Some(0), vec!["--version".to_owned()], Some("cat")), "{says:?}: {said}");
+        }
+        // The release asked for is another than the one stamped and there.
+        let (code, _, of_systemd, said) = run(stamp(release, size, mtime, "41932", &node), "0.1.1-redpill.14", "");
+        assert_eq!((code, of_systemd.len()), (Some(2), 0), "{said}");
+        // A restart that fails is not taken for a start.
+        std::fs::write(dir.join("refuses"), "").unwrap();
+        let (_, _, of_systemd, said) = run(stamp(release, size, mtime, "41932", &node), release, "");
+        assert_eq!(of_systemd.first().map(String::as_str), Some("restart"), "{said}");
+        assert!(of_systemd.contains(&"cat".to_owned()), "looked at after all: {of_systemd:?}");
+        std::fs::remove_file(dir.join("refuses")).unwrap();
+        // Every interface asked for, which staging's unit does not listen on;
+        // and the drop-in that gives it them, for the next time.
+        for host in ["0.0.0.0", ""] {
+            let (_, asked_of, of_systemd, said) = run(stamp(release, size, mtime, "41932", &node), release, host);
+            assert_eq!((asked_of.len(), of_systemd.first().map(String::as_str)), (0, Some("cat")), "{host:?}: {said}");
+            assert!(sysd.join("pill-sandboxd.service.d/override.conf").exists());
+        }
+        std::fs::remove_dir_all(sysd.join("pill-sandboxd.service.d")).unwrap();
+        // One the hub put in: another path, asked, and run in the unit's place.
+        put(&home.join("bin/pill-node"), "0.1.1-redpill.13");
+        let (_, asked_of, of_systemd, said) = run(stamp(release, size, mtime, "41932", &node), release, "");
+        assert_eq!((asked_of.as_slice(), of_systemd.first().map(String::as_str)), (["--version".to_owned()].as_slice(), Some("cat")), "{said}");
     }
 
     /// A provider whose edge reaches no loopback listener (Blaxel, Modal)
@@ -13517,6 +13804,42 @@ esac
             reaping.abort();
         }
 
+        /// One whose hub stopped before its workspace was said to be ready,
+        /// its server up already, is never connected to again as it is by the
+        /// next hub: a turn there is given a fresh one, made ready first.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_a_stopped_hub_left_part_made_is_let_go_and_a_fresh_one_made_ready() {
+            let mut w = World::start("left-part-made").await;
+            w.tell("workspace", "/work/here\n");
+            w.tell("prepare-held", "");
+            let thread = w.thread("Build").await;
+            let (links, provider) = (w.links().clone(), w.provider.clone());
+            let making = tokio::spawn({
+                let thread = thread.clone();
+                async move { links.ensure_ready(&thread, std::slice::from_ref(&provider), EnsureOpts::default()).await }
+            });
+            let welcomed = w.welcomed.clone();
+            until("welcomed, its workspace asked for", || welcomed.load(Ordering::Acquire) == 1 && w.noted("prepares").len() == 1).await;
+            making.abort();
+            assert!(making.await.unwrap_err().is_cancelled());
+            std::fs::remove_file(w.here.join("prepare-held")).unwrap();
+
+            let (links, _told) = w.links_again(w.links().config.clone());
+            let half = links.binding(&thread).unwrap();
+            assert_eq!((half.state, half.workspace.as_str()), (BindingState::Creating, ""), "the premise: part made");
+            assert_eq!((w.noted("created"), w.noted("destroyed").len()), (vec![half.sandbox_id.clone()], 0), "the premise: there still");
+            let asked = |file: &str| w.noted(file).iter().filter(|id| **id == half.sandbox_id).count();
+            let before = (asked("endpoints"), asked("bootstraps"));
+
+            let link = links.ensure_ready(&thread, std::slice::from_ref(&w.provider), EnsureOpts::default()).await.unwrap();
+            let now = links.binding(&thread).unwrap();
+            assert_ne!((&now.sandbox_id, &now.link), (&half.sandbox_id, &half.link));
+            assert_eq!((now.link, now.state, now.workspace.as_str()), (link, BindingState::Running, "/work/here"));
+            assert_eq!(w.noted("destroyed"), [half.sandbox_id.as_str()], "let go");
+            assert_eq!((asked("endpoints"), asked("bootstraps")), before, "never reached again");
+            assert_eq!(w.noted("prepares"), [half.sandbox_id.clone(), now.sandbox_id], "made ready first");
+        }
+
         /// The last [`TIMINGS_KEPT`] alone are kept, a making given up part
         /// way among them.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -13546,15 +13869,15 @@ esac
             let base = w.links().warm().base().to_owned();
             w.links().sandboxes().push_limiter().set_permit_wait(Duration::from_millis(100));
             w.tell("node-missing", "");
+            // Nothing dialled answers before a bootstrap, as in a real one.
+            w.tell("deaf", "");
             let held = w.rollout(&warm).await;
             let alone = w.thread("Alone").await;
             for _ in 0..3 {
                 let why = w.links().ensure_ready(&alone, std::slice::from_ref(&warm), EnsureOpts::default()).await.unwrap_err();
                 assert!(is_push_limiter_wait(&why), "{why}");
-                // Nothing dialled answers before a bootstrap, as in a real one.
-                w.links().store.set_state(&alone, BindingState::Creating);
+                assert_eq!(w.state(&alone), BindingState::Running, "seeded: kept as one that runs");
             }
-            w.links().store.set_state(&alone, BindingState::Running);
             assert_eq!((w.noted("created").len(), w.noted("from-base").len(), w.noted("destroyed").len()), (1, 1, 0), "one sandbox, kept through it all");
             assert_eq!(w.links().warm().ready_base(&w.hub.places, &warm).await.as_deref(), Some(base.as_str()));
 
@@ -13570,8 +13893,10 @@ esac
             let kept = w.links().binding(&alone).unwrap().sandbox_id;
             drop(held);
             // No server runs in it yet: dialled briefly, then bootstrapped.
+            w.tell("deaf", "");
             assert_eq!(w.links().start_of(&w.links().binding(&alone).unwrap()), Start::Woken);
             w.ready(&alone, std::slice::from_ref(&warm)).await.expect("reached at the next try");
+            assert_eq!(w.noted("started").last(), Some(&kept), "its server started");
             assert_eq!(w.links().binding(&alone).unwrap().sandbox_id, kept);
             assert_eq!(w.noted("created").len(), 3, "never made again");
             assert_eq!(w.links().start_of(&w.links().binding(&alone).unwrap()), Start::Running, "welcomed since");

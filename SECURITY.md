@@ -629,9 +629,22 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   handed to a thread as it is: the forge is asked first, and one it refuses by then is not. While the
   machine that holds the project's key is away, the hub's own cached clone stands in for the forge's
   answer, as above and for no longer; with none, the forge is asked with no key. It holds
-  the repositories at one commit each, their plain addresses, and no key and no person's name or
-  email: before it is saved the hub checks that Git keeps none for them there, and one that does is
-  not saved. The disk is kept by that provider, as a stopped sandbox's is. The hub gives it only to
+  the repositories at one commit each, their plain addresses, the skill bundles allowed for that
+  project at that provider (workspace-wide ones included, capped at 16 MiB in all and 2 MiB each,
+  packed), and no key and no person's name or email: before it is saved the hub checks that Git
+  keeps none for them there, and one that does is not saved. A skill's own files are put in as they
+  were given to Pill, and are not looked through for a key written in them.
+  Which skills those are is read from the record for that project itself, never for the thread
+  the base is made for, which may have moved. On every boot of a sandbox from such a base, before
+  the thread's first turn there, the hub removes from its disk (the node's `skill_cache`) each
+  skill that thread is not given by the record then: one switched off, deleted or narrowed since,
+  and one kept from it by its own place, as under a thread of a sealed compartment or of another
+  project. One that cannot be removed fails that sandbox, and no turn runs there. Where a skill
+  removed is one the project itself is given no more, the hub also starts making another base
+  without it, which takes this one's place. Until that, or until the base is deleted, a revoked
+  skill's files stay at rest on the base's disk at the provider, where no thread is given them;
+  nothing is made anew before the project's next thread starts from it.
+  The disk is kept by that provider, as a stopped sandbox's is. The hub gives it only to
   threads of the same project, at the same provider, with the same repositories reached through the
   same accounts, by its own note of it (`<data>/sandbox-repo-bases.json`, which holds digests of
   these, never a key), never by its name or what the provider lists; never to a contact's

@@ -60,11 +60,16 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// there, for 20 s at most (`create-gave-up`);
 /// `create-as`: a sandbox made with `--ttl 7201` is given the id it holds,
 /// another's though it be;
+/// `prepare-hangs`: the workspace of the sandbox of the thread it names is
+/// never made ready, nor its skills gone through: that `exec` runs nothing and
+/// does not answer, once, until `prepare-held`, which takes that file's place,
+/// is gone (for 60 s at most), then fails;
 /// `tools-only`: `exec`'s `PATH` is this folder's `bin` and `tools` alone
 /// ([`tools_only`]). Each sandbox made is noted with what it was made for
 /// in `created-ids`.
 const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root" "$here/bases"
+unset PILL_NODE_DATA
 c="$1"; shift
 gone() { echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1; }
 case "$c" in
@@ -101,6 +106,9 @@ endpoint-revoke) shift; id="$1"; shift; echo "$id $*" >> "$here/revokes"
 exec) shift; id="$1"; shift; [ -d "$root/$id" ] || exit 1
   input="$(mktemp)"; cat > "$input"
   { echo "ARGS $*"; cat "$input"; echo; } >> "$here/exec-log"
+  case "$*" in *pill-pruned*) if [ -f "$here/prepare-hangs" ] && grep "^$id " "$here/created-ids" | grep -qF -- "$(cat "$here/prepare-hangs")"; then
+    mv "$here/prepare-hangs" "$here/prepare-held"
+    i=0; while [ -f "$here/prepare-held" ] && [ "$i" -lt 1200 ]; do i=$((i + 1)); sleep 0.05; done; rm -f "$input"; exit 1; fi ;; esac
   case "$*" in *'cat > "$d/sandbox-secret"'*) cp "$input" "$root/$id/secret"; rm -f "$input"; exit 0 ;; esac
   if [ -f "$here/tools-only" ]; then p="$here/bin:$here/tools"; else p="$here/bin:$PATH"; fi
   cd "$root/$id/work" && HOME="$root/$id/home" TMPDIR="$root/$id/tmp" PILL_SANDBOX_NO_LINK=1 PATH="$p" "$@" < "$input"
@@ -359,8 +367,11 @@ fn node_version(here: &Path, sandbox: &str) -> String {
 
 struct S3 {
     _scratch: Scratch,
+    config: Config,
+    owner: String,
     here: PathBuf,
     hub: Hub,
+    clock: Arc<ManualClock>,
     member: Client,
     conns: mpsc::UnboundedReceiver<Conn>,
     provider: SandboxProvider,
@@ -394,12 +405,12 @@ async fn setup_with(name: &str, tweak: impl FnOnce(&mut Config)) -> S3 {
     config.sandbox_seed.git = here.join("hub-bin").join("git").display().to_string();
     tweak(&mut config);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
-    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
     member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": program.display().to_string(), "name": "Lab Sandbox" }));
     let provider = hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Lab Sandbox").unwrap();
-    S3 { _scratch: scratch, here, hub, member, conns, provider }
+    S3 { _scratch: scratch, config, owner, here, hub, clock, member, conns, provider }
 }
 
 /// [`setup`] with no warm bases, for a test that counts what seeding its
@@ -411,6 +422,16 @@ async fn setup_seeding_alone(name: &str) -> S3 {
 }
 
 impl S3 {
+    /// The hub stopped, and started again on what it kept.
+    async fn restarted(self) -> S3 {
+        let S3 { _scratch, config, owner, here, hub, clock, member, conns, provider } = self;
+        drop(member);
+        hub.stop().await;
+        let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+        let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        S3 { _scratch, config, owner, here, hub, clock, member, conns, provider }
+    }
+
     fn thread(&mut self, title: &str, project: Option<&str>) -> ThreadId {
         let mut made = json!({ "title": title, "harness": "a-harness" });
         if let Some(project) = project {
@@ -799,6 +820,189 @@ async fn a_projects_threads_boot_from_a_base_with_its_repositories_and_no_others
     assert!(timing.repo_delta_hit && from.is_some_and(|from| now.contains(&from)));
 }
 
+/// The skills kept under `home`, as a node there keeps them: the title of
+/// each one's text.
+fn skills_in(home: &Path) -> Vec<String> {
+    let kept = std::fs::read_dir(home.join(".pill").join("node").join("skill_cache")).into_iter().flatten().map(|entry| entry.unwrap().path());
+    let mut titles: Vec<String> = kept.map(|at| text(&at.join("SKILL.md")).trim_start_matches("# ").trim_end().to_owned()).collect();
+    titles.sort();
+    titles
+}
+
+impl S3 {
+    /// A project working in the repository `acme/site`.
+    fn on_site(&mut self, name: &str) -> String {
+        let account = self.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:none" } }));
+        let project = self.member.created("project.create", json!({ "name": name }));
+        self.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+        project
+    }
+
+    /// A skill whose text is its name, for the work `access` says: its id.
+    fn skill(&mut self, name: &str, access: serde_json::Value) -> String {
+        self.member.created("skill.create", json!({ "slug": name, "name": name, "access": access, "files": [{ "path": "SKILL.md", "utf8": format!("# {name}\n") }] }))
+    }
+
+    /// Makes `thread`'s sandbox, asked for as one of `project`'s: the base it
+    /// was asked for from, and the skills its disk holds before any turn.
+    async fn booted(&mut self, thread: &ThreadId, project: &str) -> (Option<String>, Vec<String>) {
+        let _conn = self.made(thread, EnsureOpts { contact: false, project: Some(project.to_owned()), image: None }).await;
+        let from = lines(&self.here.join("created-ids")).into_iter().rfind(|line| line.contains(thread.as_str())).and_then(|line| line.split_once("--from ").map(|(_, rest)| rest.split(' ').next().unwrap().to_owned()));
+        (from, skills_in(&self.box_of(thread).join("home")))
+    }
+}
+
+/// A policy for the work of `project` alone.
+fn only_for(project: &str) -> serde_json::Value {
+    json!({ "audience": { "kind": "scoped", "projects": [project] } })
+}
+
+/// A project's base holds the skills that project is given, whichever thread
+/// it is made for: one moved to another project since it was asked for puts
+/// none of the other's in it. Each thread that boots from it starts with those
+/// it is given itself, by every side of its work as the record says then: one
+/// moved away, one under a thread of another project, and one under a thread
+/// in a sealed compartment are left no other. None of these is a reason to
+/// make the base anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_base_holds_its_own_skills_and_each_thread_starts_with_those_it_is_given() {
+    let mut s = setup("s3-repo-base-skills").await;
+    s.real_git();
+    s.commit("site", "one\n");
+    let ours = s.on_site("Ours");
+    let theirs = s.member.created("project.create", json!({ "name": "Theirs" }));
+    let closed = s.member.created("project.create", json!({ "name": "Closed" }));
+    let wall = s.member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    s.member.done("project.set_compartment", json!({ "project": closed, "compartment": wall }));
+    s.skill("everyones", json!({}));
+    s.skill("ours", only_for(&ours));
+    s.skill("theirs", only_for(&theirs));
+    s.skill("closeds", only_for(&closed));
+    let release = s.base_ready().await.expect("the release's base");
+
+    // Theirs by the record, as its sandbox is asked for as one of ours.
+    let moved = |s: &mut S3| {
+        let thread = s.thread("Moved", Some(&ours));
+        s.member.done("thread.move", json!({ "thread": thread, "project": theirs }));
+        thread
+    };
+    let first = moved(&mut s);
+    assert_eq!(s.booted(&first, &ours).await, (Some(release), Vec::new()));
+    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    let in_base = |s: &S3| skills_in(&s.here.join("bases").join(&base));
+    assert_eq!(in_base(&s), ["everyones", "ours"], "never another project's");
+
+    let under = |s: &mut S3, project: &str| {
+        let parent = s.thread("Parent", Some(project));
+        let child = s.member.created("thread.create", json!({ "title": "Child", "harness": "a-harness", "project": ours, "parent": { "thread": parent, "as": "helper" } }));
+        s.member.done("thread.set_target", json!({ "thread": child, "target": format!("sandbox:{}", s.provider.id) }));
+        ThreadId::parse(&child).unwrap()
+    };
+    let (own, away, across, sealed) = (s.thread("Ours", Some(&ours)), moved(&mut s), under(&mut s, &theirs), under(&mut s, &closed));
+    for (thread, given) in [(&own, vec!["everyones", "ours"]), (&away, vec!["everyones"]), (&across, vec!["everyones"]), (&sealed, Vec::new())] {
+        let (from, held) = s.booted(thread, &ours).await;
+        assert_eq!(from.as_deref(), Some(base.as_str()), "{given:?}");
+        assert_eq!(held, given);
+    }
+    assert_eq!(s.repo_bases().await, std::slice::from_ref(&base), "its project is given them still: never made anew for these");
+    assert_eq!(in_base(&s), ["everyones", "ours"]);
+}
+
+/// A skill switched off, deleted or given to other work alone since a
+/// project's base was made is on no disk a thread starts with, from the very
+/// next one; and that base is made anew without it, at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skill_revoked_since_a_projects_base_was_made_is_gone_before_its_next_thread_starts() {
+    let mut s = setup("s3-repo-base-revoked").await;
+    s.real_git();
+    s.commit("site", "one\n");
+    let ours = s.on_site("Ours");
+    let theirs = s.member.created("project.create", json!({ "name": "Theirs" }));
+    s.skill("kept", json!({}));
+    let (off, deleted, narrowed) = (s.skill("off", json!({})), s.skill("deleted", only_for(&ours)), s.skill("narrowed", json!({})));
+    s.base_ready().await.expect("the release's base");
+    let thread = s.thread("First", Some(&ours));
+    s.booted(&thread, &ours).await;
+    let [mut base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    let mut given = vec!["deleted", "kept", "narrowed", "off"];
+    assert_eq!(skills_in(&s.here.join("bases").join(&base)), given);
+
+    for (command, args, gone) in [
+        ("skill.update", json!({ "id": off, "on": false }), "off"),
+        ("skill.delete", json!({ "id": deleted }), "deleted"),
+        ("skill.set_access", json!({ "id": narrowed, "access": only_for(&theirs) }), "narrowed"),
+    ] {
+        s.member.done(command, args);
+        given.retain(|name| *name != gone);
+        let thread = s.thread("Next", Some(&ours));
+        let (from, held) = s.booted(&thread, &ours).await;
+        assert_eq!(from.as_deref(), Some(base.as_str()), "{command}");
+        assert_eq!(held, given, "{command}");
+        let [anew] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+        assert_ne!(anew, base, "{command}: another in its place");
+        assert_eq!(skills_in(&s.here.join("bases").join(&anew)), given, "{command}");
+        base = anew;
+    }
+    let thread = s.thread("Last", Some(&ours));
+    assert_eq!(s.booted(&thread, &ours).await, (Some(base.clone()), vec!["kept".to_owned()]));
+    assert_eq!(s.repo_bases().await, [base], "nothing in it revoked: kept");
+}
+
+/// A hub stopped between a sandbox's `create` from a project's base and its
+/// skills gone through, its thread's turn waiting, never takes that one up
+/// again once started: a skill switched off since the base was made is on its
+/// disk still. It is let go, its server never dialled again, and the turn runs
+/// in a fresh one, with no skill its thread is not given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_left_part_made_by_a_stopped_hub_runs_no_turn_beside_a_skill_revoked_since() {
+    let mut s = setup("s3-repo-base-stopped").await;
+    s.real_git();
+    s.commit("site", "one\n");
+    let ours = s.on_site("Ours");
+    s.skill("kept", json!({}));
+    let off = s.skill("off", json!({}));
+    s.base_ready().await.expect("the release's base");
+    let first = s.thread("First", Some(&ours));
+    s.booted(&first, &ours).await;
+    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    assert_eq!(skills_in(&s.here.join("bases").join(&base)), ["kept", "off"]);
+    s.member.done("skill.update", json!({ "id": off, "on": false }));
+
+    let thread = s.thread("Next", Some(&ours));
+    std::fs::write(s.here.join("prepare-hangs"), thread.as_str()).unwrap();
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    wait_for("its workspace asked for", || s.here.join("prepare-held").exists()).await;
+    // Its server is up, and dialled, meanwhile. Kept, so nothing of the
+    // stopping hub's races what the next one does.
+    let _left = tokio::time::timeout(WITHIN, s.conns.recv()).await.expect("dialled").expect("served");
+    let half = s.hub.sandbox_links.binding(&thread).unwrap();
+    assert_eq!((half.state, half.workspace.as_str()), (pill_hub::sandbox_links::BindingState::Creating, ""), "the premise: part made");
+    assert_eq!(skills_in(&s.box_of(&thread).join("home")), ["kept", "off"], "the premise: as its base has them");
+    let dialled = |s: &S3| lines(&s.here.join("endpoints")).iter().filter(|line| line.starts_with(&format!("{} ", half.sandbox_id))).count();
+    let before = dialled(&s);
+
+    let mut s = s.restarted().await;
+    let clock = s.clock.clone();
+    let _tick = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            clock.advance(1_000);
+        }
+    });
+    let mut conn = tokio::time::timeout(WITHIN, s.conns.recv()).await.expect("dialled").expect("served");
+    let turn = conn.until("the turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+    assert_eq!((&turn.thread, turn.message.text.as_str()), (&thread, "Go"));
+    let now = s.hub.sandbox_links.binding(&thread).unwrap();
+    assert_ne!(now.sandbox_id, half.sandbox_id, "never the one part made");
+    assert_eq!(now.state, pill_hub::sandbox_links::BindingState::Running);
+    assert!(s.hub.sandbox_links.workspace_of(&thread).is_some());
+    assert_eq!(skills_in(&s.box_of(&thread).join("home")), ["kept"]);
+    let made = lines(&s.here.join("created-ids")).into_iter().find(|line| line.starts_with(&format!("{} ", now.sandbox_id))).unwrap();
+    assert!(made.contains(&format!("--from {base}")), "gone through, not made without: {made}");
+    assert!(lines(&s.here.join("destroyed")).contains(&half.sandbox_id), "let go");
+    assert_eq!(dialled(&s), before, "never dialled again");
+}
+
 /// A project whose repositories could be put in no thread's sandbox (too much
 /// for its line in a thread's time, say) has its base made all the same: the
 /// next thread boots from it, and is sent only what changed.
@@ -904,10 +1108,11 @@ async fn a_projects_base_refused_falls_back_to_the_releases_then_cold_and_is_mad
 
 /// A repository whose checkout never reads as unchanged (a file its commit
 /// holds with the line ends its attributes say to change) is in its project's
-/// base beside another all the same, and each thread from that starts at the
-/// forge's `HEAD`, never at the base's commit. Nor is the base made anew for it
-/// each time; and once the forge refuses the repository, no thread is handed
-/// the base's copy. A project with no other has no base: it would spare nothing.
+/// base as any other is, alone or beside another: a base's checkouts are taken
+/// at their word, so each thread from it is sent what changed alone, and starts
+/// at the forge's `HEAD`, never at the base's commit. Nor is the base made anew
+/// for it each time; and once the forge refuses the repository, no thread is
+/// handed the base's copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repository_that_reads_as_changed_is_never_left_at_its_bases_commit() {
     let mut s = setup("s3-repo-base-crlf").await;
@@ -923,27 +1128,30 @@ async fn a_repository_that_reads_as_changed_is_never_left_at_its_bases_commit() 
     let release = s.base_ready().await.expect("the release's base");
     let alone = s.member.created("project.create", json!({ "name": "Alone" }));
     s.member.done("project.set_repos", json!({ "project": alone, "repos": [{ "repo": "acme/site", "git_account": account }] }));
-    for _ in 0..2 {
-        assert_eq!(s.worked(Some(&alone), false).await.1.as_deref(), Some(release.as_str()));
-        assert!(s.repo_bases().await.is_empty(), "of no use to it");
-    }
-    let tried = lines(&s.here.join("created-args")).iter().filter(|line| line.contains(pill_hub::sandbox_warm::REPO_PREFIX)).count();
+    assert_eq!(s.worked(Some(&alone), false).await.1.as_deref(), Some(release.as_str()));
+    let [only] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    let (timing, from, _) = s.worked(Some(&alone), false).await;
+    assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(only.as_str()), true), "of use to it alone");
+    assert_eq!(s.repo_bases().await, std::slice::from_ref(&only));
+    let tried = lines(&s.here.join("created-args")).iter().filter(|line| line.contains(pill_hub::sandbox_warm::REPO_PREFIX) && line.contains("--ttl 1800")).count();
     assert_eq!(tried, 1, "nor made again for each thread");
 
     s.commit("api", "api\n");
     let ours = s.member.created("project.create", json!({ "name": "Ours" }));
     s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }, { "repo": "acme/api", "git_account": account }] }));
     s.worked(Some(&ours), false).await;
-    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    let base = s.repo_bases().await.into_iter().find(|name| *name != only).expect("its own base");
+    let both = s.repo_bases().await;
 
     for text in ["two\n", "three\n"] {
         let head = s.commit("site", text);
         let (timing, from, at) = s.worked(Some(&ours), false).await;
         let at = at.join("site");
-        assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), true), "the other is spared");
-        assert!(timing.git_checkout_ms > 0, "sent whole");
+        assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), true));
+        assert_eq!(timing.git_pack_ms, 0, "never packed whole");
         assert_eq!((git(&at, &["rev-parse", "HEAD"]), std::fs::read_to_string(at.join("README.md")).unwrap()), (head, text.to_owned()));
-        assert_eq!(s.repo_bases().await, std::slice::from_ref(&base), "not made anew for it");
+        assert_eq!(std::fs::read_to_string(at.join("words.txt")).unwrap().replace("\r\n", "\n"), "one\ntwo\n");
+        assert_eq!(s.repo_bases().await, both, "not made anew for it");
     }
 
     std::fs::write(s.here.join("forge-refuses"), "").unwrap();

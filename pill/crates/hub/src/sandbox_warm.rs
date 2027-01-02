@@ -54,7 +54,9 @@
 //!   changed since. Never waited for: missing, they boot from the base above,
 //!   and it is made after. It holds the repositories and nothing else of
 //!   anyone's: no key, and no person's identity
-//!   ([`crate::sandbox_git::seed_warm_base`]).
+//!   ([`crate::sandbox_git::seed_warm_base`]). Beside them go the skills the
+//!   project's threads are given there ([`bake_skills`]), which are never in
+//!   the base above, that every project boots from.
 //! - **Never another project's.** Which may boot from one is told by the
 //!   hub's own note of it alone ([`RepoBase`]): the base it was made from,
 //!   the project, its repositories and what they are reached with, all of
@@ -299,8 +301,9 @@ const REPO_BASE_OLD: Duration = Duration::from_secs(6 * 3600);
 const REPO_BASE_UNUSED: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// How old one must be before it is made anew for a repository sent whole all
-/// the same: one that is so each time never has a base made after each thread.
-const REPO_WHOLE_AGAIN: Duration = Duration::from_secs(15 * 60);
+/// the same, or for more than [`REPO_DELTA_MOST`] of what changed: one that is
+/// so each time never has a base made after each thread.
+const REPO_AGAIN: Duration = Duration::from_secs(15 * 60);
 
 /// How long none is made anew of repositories a base spares nothing of
 /// ([`crate::sandbox_git::NOTHING_SPARED`]): they may be others by then.
@@ -321,8 +324,16 @@ const REPO_LEAVE_WITHIN: Duration = Duration::from_secs(60);
 const REPO_LEAVE_TRIES: u32 = 3;
 
 /// How much a thread booting from one may be sent of what changed since,
-/// before it has a newer one made.
-const REPO_DELTA_MOST: u64 = 10 * 1024 * 1024;
+/// before it has a newer one made: what one call still carries
+/// ([`crate::sandbox_git::PIECE`]).
+const REPO_DELTA_MOST: u64 = 2 * 1024 * 1024;
+
+/// The most of a project's skills put in its base ([`bake_skills`]), packed:
+/// each sandbox from it has them on its disk, used there or not.
+const SKILLS_BAKED_MOST: usize = 16 * 1024 * 1024;
+
+/// How long one call that puts some of them in may take.
+const BAKE_WITHIN: Duration = Duration::from_secs(60);
 
 /// Where the bases of projects' repositories are noted, beside
 /// [`WarmConfig::made`].
@@ -396,6 +407,9 @@ pub struct RepoLag {
     pub delta_bytes: u64,
     /// One of its repositories was sent whole all the same.
     pub sent_whole: bool,
+    /// It holds a skill its project is given no more: deleted, switched off or
+    /// narrowed since.
+    pub revoked: bool,
 }
 
 /// A base of a project's repositories to be made
@@ -410,8 +424,10 @@ pub struct RepoWork {
     /// The provider as it is once its turn comes, where one is to be made
     /// there still.
     pub look: Box<dyn Fn() -> BoxFuture<'static, Option<SandboxProvider>> + Send + Sync>,
-    /// Puts the repositories of `scope`, and nothing else, in the sandbox
-    /// named at that provider: an error where they are others by then.
+    /// Puts the repositories of `scope`, and the skills its project is given
+    /// there ([`bake_skills`]), and nothing else, in the sandbox named at that
+    /// provider: an error where the repositories are others by then. Skills
+    /// that could not be put in are left out.
     pub seed: SeedRepos,
 }
 
@@ -486,10 +502,18 @@ macro_rules! staging_sweep {
     };
 }
 
-/// Staging's end: its server enabled where the sandbox runs systemd.
+/// Staging's end: its server enabled where the sandbox runs systemd, and its
+/// `pill-node` stamped beside the harnesses' folder, where that is the
+/// image's (`/opt/pill-harnesses/.pill-node-release`): its release, its size
+/// and when it was written, the port its unit listens at (`-`: none was
+/// written) and its path. A sandbox booted from the base takes its release
+/// from there, with nothing run, for as long as the file is that one
+/// ([`crate::sandbox_links`]'s bootstrap); with no stamp it asks the
+/// `pill-node`, as it does where this cannot be written.
 macro_rules! staging_unit {
     () => {
-        r#"if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && [ -d /etc/systemd/system ] && [ -w /etc/systemd/system ]; then
+        r#"unit=-
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && [ -d /etc/systemd/system ] && [ -w /etc/systemd/system ]; then
   cat > /etc/systemd/system/pill-sandboxd.service <<UNIT
 [Unit]
 Description=pill sandbox server
@@ -506,6 +530,12 @@ WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl enable pill-sandboxd >/dev/null 2>&1 || true
+  unit="$1"
+fi
+p="${m%/*}/.pill-node-release"
+rm -f "$p" 2>/dev/null || true
+if [ -n "${2:-}" ] && [ "$h" = "$m" ] && [ -w "${m%/*}" ] && is="$(stat -L -c '%s %Y' "$node" 2>/dev/null)" && [ -n "$is" ]; then
+  if (umask 022; printf '%s %s %s %s\n' "$2" "$is" "$unit" "$node" > "$p.$$") 2>/dev/null && mv -f "$p.$$" "$p" 2>/dev/null; then :; else rm -f "$p.$$" 2>/dev/null || true; fi
 fi
 exit 0
 "#
@@ -540,8 +570,12 @@ exit 0
 /// from the base runs its first Antigravity turn with nothing to fetch; at
 /// best: offline, slow or refused, it is said and the base is saved without
 /// it (the sandbox server installs it before its first such turn), with
-/// nothing half-installed left in it. No secret is written here, nor any
-/// node's id or store: the base holds none.
+/// nothing half-installed left in it. What `install-harness` writes beside
+/// the harnesses for the server's own start (`.versions.json`, a
+/// `compile-cache`) is in the base as it wrote it: nothing here sweeps or
+/// rewrites it. The `pill-node` that readied it is stamped, so a sandbox
+/// from the base need not run it to know its release. No secret is written
+/// here, nor any node's id or store: the base holds none.
 ///
 /// The whole of it in one script, as the base is named for
 /// ([`base_name_for`]). The hub runs it in steps, none of them longer than
@@ -1519,7 +1553,9 @@ impl Warm {
     }
 
     /// A thread booted from the base `name` of its project's repositories,
-    /// which was behind by `lag`. Whether a newer one is to be made.
+    /// which was behind by `lag`. Whether a newer one is to be made: at once
+    /// where it holds a skill its project is given no more, which no thread is
+    /// left with, but the provider keeps as long as it keeps that base.
     pub fn repo_base_used(&self, provider: &SandboxProviderId, name: &str, lag: RepoLag) -> bool {
         let now = crate::now_ms();
         let mut state = self.state();
@@ -1528,7 +1564,7 @@ impl Warm {
         let made_at = base.made_at;
         let older = |than: Duration| u128::try_from(now - made_at).is_ok_and(|age| age > than.as_millis());
         self.note_repos(&state);
-        older(REPO_BASE_OLD) || (lag.sent_whole && older(REPO_WHOLE_AGAIN)) || lag.delta_bytes > REPO_DELTA_MOST
+        lag.revoked || older(REPO_BASE_OLD) || ((lag.sent_whole || lag.delta_bytes > REPO_DELTA_MOST) && older(REPO_AGAIN))
     }
 
     /// The base `name` of a project's repositories gave no sandbox its
@@ -1993,6 +2029,124 @@ impl Warm {
     }
 }
 
+/// Puts skills into a node's cache of them, as the node itself keeps them
+/// (`skill_cache` in its folder, the node's alone; each a folder named for
+/// its hash, its files and then its mark, renamed in whole), from a tar on
+/// stdin (base64) of each one's archive, `<name>.tgz`; `$@`: each one's folder name
+/// and hash. One there already is left. Nothing half-made is left behind, by
+/// one ended part way neither; what one killed leaves, [`BAKE_CLEAN`] removes.
+const BAKE_SKILLS: &str = r#"set -e
+umask 077
+r="${PILL_NODE_DATA:-$HOME/.pill/node}/skill_cache"
+mkdir -p "$r"
+chmod 700 "$r"
+s="$r/.stage-warm-$$"
+trap 'rm -rf "$s"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir "$s"
+base64 -d | tar -C "$s" -xof -
+umask 022
+while [ "$#" -ge 2 ]; do
+  if [ ! -e "$r/$1" ]; then
+    mkdir "$s/$1"
+    tar -C "$s/$1" -xozpf "$s/$1.tgz"
+    printf '%s\n' "$2" > "$s/$1/.pill-bundle"
+    mv "$s/$1" "$r/$1"
+  fi
+  rm -f "$s/$1.tgz"
+  shift 2
+done
+sync 2>/dev/null || true
+"#;
+
+/// Removes what a [`BAKE_SKILLS`] that did not end well left half-made, the
+/// folders in it that a skill's own archive lets no one write in too.
+const BAKE_CLEAN: &str = r#"c="${PILL_NODE_DATA:-$HOME/.pill/node}/skill_cache"
+chmod -R u+rwX "$c"/.stage-warm-* 2>/dev/null || true
+rm -rf "$c"/.stage-warm-*
+"#;
+
+/// Some skills as [`BAKE_SKILLS`] takes them: its arguments, and the tar.
+struct SkillsBaked {
+    named: Vec<String>,
+    tar: Vec<u8>,
+}
+
+/// `skills` packed for [`BAKE_SKILLS`], the small ones first, each call's no
+/// more than [`crate::sandbox_git::PIECE`], all of them no more than `most`.
+/// One that the hub does not keep whole, that no node would lay out, or that
+/// is more than one call carries by itself is left out: a node fetches it
+/// before the turn that is given it, as without a base. Blocking.
+fn skills_baked(blobs: &crate::skill_blobs::SkillBlobs, skills: &[pill_proto::ResolvedSkill], most: usize) -> Vec<SkillsBaked> {
+    use crate::sandbox_git::PIECE;
+    // A tar's header and its end, each padded to 512 bytes.
+    const END: usize = 1024;
+    let held = |packed: usize| 512 + packed.div_ceil(512) * 512;
+    let mut sized: Vec<(u64, String, &pill_proto::ResolvedSkill)> =
+        skills.iter().filter_map(|skill| Some((pill_proto::resolved_skill_check(skill).ok()?, pill_proto::skill_cache_name(&skill.bundle_hash)?, skill))).collect();
+    sized.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    sized.dedup_by(|a, b| a.1 == b.1);
+    type Open = (Vec<String>, tar::Builder<Vec<u8>>);
+    let (mut calls, mut open) = (Vec::new(), None::<Open>);
+    let end = |(named, tar): Open| tar.into_inner().ok().map(|tar| SkillsBaked { named, tar });
+    let mut all = 0;
+    for (_, name, skill) in sized {
+        let Some(packed) = crate::hub_skills::pack(blobs, &skill.files) else { continue };
+        let more = held(packed.len());
+        if more + END > PIECE || all + more > most {
+            continue;
+        }
+        if open.as_ref().is_some_and(|(_, tar)| tar.get_ref().len() + more + END > PIECE) {
+            calls.extend(open.take().and_then(end));
+        }
+        let (named, tar) = open.get_or_insert_with(|| (Vec::new(), tar::Builder::new(Vec::new())));
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(packed.len() as u64);
+        header.set_mode(0o600);
+        if tar.append_data(&mut header, format!("{name}.tgz"), packed.as_slice()).is_err() {
+            break;
+        }
+        named.extend([name, skill.bundle_hash.clone()]);
+        all += more;
+    }
+    calls.extend(open.and_then(end));
+    calls
+}
+
+/// Puts `skills`, those the threads of a project are given at `provider`,
+/// into the staging sandbox of the project's own base, so that a sandbox
+/// from it has them where its node looks first and fetches none. What the
+/// node finds there it checks against the hashes the hub names, file by
+/// file, before it uses any. How many were put in. Never the release's base:
+/// it is every project's, and a skill may be for some alone. Where a call
+/// fails, what it left half-made is removed before the base is saved without
+/// the rest.
+pub(crate) async fn bake_skills(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, blobs: crate::skill_blobs::SkillBlobs, skills: Vec<pill_proto::ResolvedSkill>) -> Result<usize, String> {
+    if skills.is_empty() {
+        return Ok(0);
+    }
+    let calls = tokio::task::spawn_blocking(move || skills_baked(&blobs, &skills, SKILLS_BAKED_MOST)).await.map_err(|err| err.to_string())?;
+    let mut put = 0;
+    for call in calls {
+        let mut command = vec!["sh", "-c", BAKE_SKILLS, "pill"];
+        command.extend(call.named.iter().map(String::as_str));
+        let why = match sandboxes.exec_in(provider, sandbox, &command, Some(crate::pictures::base64_encode(&call.tar).into_bytes()), BAKE_WITHIN).await {
+            Ok((Some(0), ..)) => {
+                put += call.named.len() / 2;
+                continue;
+            }
+            Ok((code, out, err)) => crate::sandbox_bin::exec_failed(code, &out, &err),
+            Err(why) => why,
+        };
+        let _ = sandboxes.exec_in(provider, sandbox, &["sh", "-c", BAKE_CLEAN], None, BAKE_WITHIN).await;
+        return Err(why);
+    }
+    Ok(put)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2042,6 +2196,147 @@ mod tests {
         node(home.join("bin/pill-node"), "0.1.1-redpill.8");
         let (code, said) = staging_here(&dir, &home, &image, "0.1.1-redpill.8");
         assert_eq!(code, Some(0), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Staging stamps the `pill-node` it ran: its release, size, time and
+    /// path, for the bootstrap of the sandboxes made from the base. One put in
+    /// since is stamped anew; with no `stat`, none is left, and none of it is
+    /// an error.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn staging_stamps_the_pill_node_it_ran() {
+        use crate::sandbox_git::tests::{exec_ready_script, scratch};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = scratch("staging-stamp");
+        crate::sandbox_links::tests::tools_only(&dir, &["sh", "mkdir", "id", "cat", "rm", "mv", "stat"]);
+        let (home, image, stamp) = (dir.join("home"), dir.join("image"), dir.join(".pill-node-release"));
+        std::fs::create_dir_all(&image).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        for version in ["0.1.1-redpill.8", "0.1.1-redpill.10"] {
+            let node = home.join("bin/pill-node");
+            exec_ready_script(&node, &format!("#!{}\necho \"pill-node {version}\"\n", dir.join("tools/sh").display()));
+            let (code, said) = staging_here(&dir, &home, &image, version);
+            assert_eq!(code, Some(0), "{said}");
+            assert!(!said.contains("stat") && !said.contains(".pill-node-release"), "{said}");
+            let (text, meta) = (std::fs::read_to_string(&stamp).unwrap(), std::fs::metadata(&node).unwrap());
+            let said: Vec<&str> = text.trim_end().splitn(5, ' ').collect();
+            assert_eq!([said[0], said[1], said[2], said[4]], [version, &meta.size().to_string(), &meta.mtime().to_string(), node.to_str().unwrap()]);
+            // A test machine that runs systemd may have a unit written.
+            assert!(["-", "41932"].contains(&said[3]), "{text}");
+            assert_eq!(std::fs::metadata(&stamp).unwrap().permissions().mode() & 0o777, 0o644);
+        }
+        std::fs::remove_file(dir.join("tools/stat")).unwrap();
+        let (code, said) = staging_here(&dir, &home, &image, "0.1.1-redpill.10");
+        assert_eq!(code, Some(0), "{said}");
+        assert!(!stamp.exists() && !said.contains("stat"), "one that says nothing of this one is let go: {said}");
+        let left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|name| name.starts_with(".pill-node-release")).collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A project's skills are put where a node keeps them, as it keeps them,
+    /// in few calls: none over what one carries, what is over it or not kept
+    /// whole left out, and nothing else of the cache touched.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_projects_skills_are_in_its_base_as_a_node_keeps_them() {
+        use crate::sandbox_git::tests::{exec_ready_script, mock_provider, scratch};
+        use pill_proto::{ResolvedSkill, SkillFileEntry, skill_bundle_hash, skill_cache_name};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("bake-skills");
+        let blobs = crate::skill_blobs::SkillBlobs::new(dir.join("skill_blobs"));
+        // Nothing of it packs smaller.
+        let noise = |seed: u64, len: usize| {
+            let mut n = seed;
+            (0..len)
+                .map(|_| {
+                    n ^= n << 13;
+                    n ^= n >> 7;
+                    n ^= n << 17;
+                    n as u8
+                })
+                .collect::<Vec<u8>>()
+        };
+        let skill = |n: u64, more: usize| {
+            let entry = |path: &str, bytes: &[u8], executable| SkillFileEntry { path: path.into(), sha256: blobs.put(bytes).unwrap(), size: bytes.len() as u64, executable };
+            let files = vec![entry("SKILL.md", format!("# Skill {n}\n").as_bytes(), false), entry("references/data.bin", &noise(n + 1, more), false), entry("scripts/run.sh", b"#!/bin/sh\necho hi\n", true)];
+            ResolvedSkill { id: format!("skl_01ARZ3NDEKTSV4RRFFQ69G5F0{n}").parse().unwrap(), slug: format!("skill-{n}"), bundle_hash: skill_bundle_hash(&files), files }
+        };
+        let mib = 1024 * 1024;
+        let (small, twin, wide, wider, too_wide, gone, misnamed) = (skill(1, 100), skill(1, 100), skill(2, mib), skill(3, mib + 1), skill(4, 2 * mib), skill(5, 64), skill(6, 64));
+        std::fs::remove_file(dir.join("skill_blobs").join(&gone.files[0].sha256)).unwrap();
+        let misnamed = ResolvedSkill { bundle_hash: small.bundle_hash.replace(|c: char| c.is_ascii_digit(), "0"), ..misnamed };
+        let skills = vec![too_wide.clone(), wider.clone(), gone.clone(), small.clone(), twin, misnamed.clone(), wide.clone()];
+
+        let calls = skills_baked(&blobs, &skills, SKILLS_BAKED_MOST);
+        let named: Vec<Vec<&str>> = calls.iter().map(|call| call.named.iter().skip(1).step_by(2).map(String::as_str).collect()).collect();
+        assert_eq!(named, [vec![small.bundle_hash.as_str(), &wide.bundle_hash], vec![wider.bundle_hash.as_str()]], "small ones first, each once");
+        assert!(calls.iter().all(|call| call.tar.len() <= crate::sandbox_git::PIECE), "{:?}", calls.iter().map(|call| call.tar.len()).collect::<Vec<_>>());
+        assert_eq!(skills_baked(&blobs, &skills, mib).iter().map(|call| call.named.len() / 2).collect::<Vec<_>>(), [1], "no more than it may hold");
+
+        // Run as a provider runs it, in a home of its own, with one there
+        // already, and a stranger's file beside it.
+        let (home, program) = (dir.join("home"), dir.join("pill-sandbox-skills"));
+        let cache = home.join(".pill/node/skill_cache");
+        let at = |skill: &ResolvedSkill| cache.join(skill_cache_name(&skill.bundle_hash).unwrap());
+        std::fs::create_dir_all(at(&wide)).unwrap();
+        std::fs::write(at(&wide).join("kept"), "as it was").unwrap();
+        exec_ready_script(&program, &format!("#!/bin/sh\necho call >> '{dir}/calls'\nshift 3\nunset PILL_NODE_DATA\nHOME='{home}' exec \"$@\"\n", dir = dir.display(), home = home.display()));
+        let sandboxes = Sandboxes::new(Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()));
+        let provider = mock_provider(&program);
+        assert_eq!(bake_skills(&sandboxes, &provider, "sb-1", blobs.clone(), Vec::new()).await, Ok(0));
+        assert!(!dir.join("calls").exists(), "nothing to put in: nothing run");
+        assert_eq!(bake_skills(&sandboxes, &provider, "sb-1", blobs.clone(), skills).await, Ok(3));
+        assert_eq!(std::fs::read_to_string(dir.join("calls")).unwrap().lines().count(), 2);
+        for skill in [&small, &wider] {
+            let (at, mode) = (at(skill), |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777);
+            assert_eq!(std::fs::read_to_string(at.join(".pill-bundle")).unwrap(), format!("{}\n", skill.bundle_hash));
+            for file in &skill.files {
+                assert_eq!(std::fs::read(at.join(&file.path)).unwrap(), blobs.get(&file.sha256).unwrap(), "{}", file.path);
+                assert_eq!(mode(&at.join(&file.path)), if file.executable { 0o555 } else { 0o444 }, "{}", file.path);
+            }
+        }
+        assert_eq!(std::fs::read_dir(at(&wide)).unwrap().count(), 1, "one there is left as it is");
+        assert_eq!(std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777, 0o700);
+        let mut held: Vec<String> = std::fs::read_dir(&cache).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        let mut want = [&small, &wide, &wider].map(|skill| skill_cache_name(&skill.bundle_hash).unwrap());
+        held.sort();
+        want.sort();
+        assert_eq!(held, want, "nothing half-made, and none left out is there");
+
+        // One whose archive is cut short puts nothing in, and is said.
+        std::fs::remove_dir_all(&cache).unwrap();
+        let cut = crate::pictures::base64_encode(&calls[0].tar[..calls[0].tar.len() / 2]).into_bytes();
+        let mut command = vec!["sh", "-c", BAKE_SKILLS, "pill"];
+        command.extend(calls[0].named.iter().map(String::as_str));
+        let (code, _, _) = sandboxes.exec_in(&provider, "sb-1", &command, Some(cut), BAKE_WITHIN).await.unwrap();
+        assert!(code.is_some_and(|code| code != 0), "{code:?}");
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+
+        // Nor does one ended part way, whether its own trap is run or not; and
+        // nothing of it is taken for put in.
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        for signal in ["HUP", "INT", "TERM", "KILL"] {
+            exec_ready_script(&dir.join("tools/mv"), &format!("#!/bin/sh\nkill -s {signal} \"$PPID\"\nexit 1\n"));
+            exec_ready_script(&program, &format!("#!/bin/sh\nshift 3\nunset PILL_NODE_DATA\nHOME='{home}' PATH=\"{tools}:$PATH\" exec \"$@\"\n", home = home.display(), tools = dir.join("tools").display()));
+            let (code, out, err) = sandboxes.exec_in(&provider, "sb-1", &command, Some(crate::pictures::base64_encode(&calls[0].tar).into_bytes()), BAKE_WITHIN).await.unwrap();
+            assert_ne!(code, Some(0), "{signal}: {out}{err}");
+            assert_eq!(std::fs::read_dir(&cache).unwrap().count(), usize::from(signal == "KILL"), "{signal}");
+            assert!(bake_skills(&sandboxes, &provider, "sb-1", blobs.clone(), vec![small.clone()]).await.is_err(), "{signal}");
+            assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "{signal}");
+        }
+
+        // One killed as it unpacked leaves folders no one may write in: gone
+        // all the same. Removed by an `rm` that is refused there as any
+        // user's but root's is, whoever runs this.
+        let left = cache.join(".stage-warm-1/deep");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("x"), "x").unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o555)).unwrap();
+        exec_ready_script(&dir.join("tools/rm"), "#!/bin/sh\nfor at in \"$@\"; do :; done\n[ -z \"$(find \"$at\" -type d ! -perm -200 2>/dev/null)\" ] || exit 1\nPATH=\"${PATH#*:}\" exec rm \"$@\"\n");
+        assert!(bake_skills(&sandboxes, &provider, "sb-1", blobs.clone(), vec![small.clone()]).await.is_err());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "nothing half-made left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2891,7 +3186,8 @@ esac
     }
 
     /// Only a base that was behind has a newer one made: hours old, sent much
-    /// of what changed, or one of its repositories whole.
+    /// of what changed, or one of its repositories whole; or one that holds a
+    /// skill its project is given no more.
     #[test]
     fn a_projects_base_is_renewed_only_once_it_is_behind() {
         let warm = Warm::new(follow_config());
@@ -2899,16 +3195,18 @@ esac
         let hour = 3_600_000;
         let (new, old) = (noted(&a, "r", &scope_of('a', '1'), ago(5 * hour)), noted(&a, "r", &scope_of('b', '1'), ago(7 * hour)));
         warm.state().repos.extend([new.clone(), old.clone()]);
-        let used = |name: &str, delta_bytes, sent_whole| warm.repo_base_used(&a, name, RepoLag { delta_bytes, sent_whole });
+        let used = |name: &str, delta_bytes, sent_whole| warm.repo_base_used(&a, name, RepoLag { delta_bytes, sent_whole, revoked: false });
         let fresh = noted(&a, "r", &scope_of('c', '1'), ago(10 * 60_000));
         warm.state().repos.push(fresh.clone());
         assert!(!used(&fresh.name, 0, true), "sent whole each time, it is not made anew after each thread");
-        assert!(used(&fresh.name, 10 * 1024 * 1024 + 1, false));
-        assert!(!used(&new.name, 0, false) && !used(&new.name, 10 * 1024 * 1024, false));
-        assert!(used(&new.name, 10 * 1024 * 1024 + 1, false));
+        assert!(!used(&fresh.name, u64::MAX, false), "nor for much that changed each time");
+        assert!(!used(&new.name, 0, false) && !used(&new.name, 2 * 1024 * 1024, false));
+        assert!(used(&new.name, 2 * 1024 * 1024 + 1, false));
         assert!(used(&new.name, 0, true));
         assert!(used(&old.name, 0, false));
         assert!(!used("another", u64::MAX, true));
+        let revoked = |name: &str| warm.repo_base_used(&a, name, RepoLag { revoked: true, ..RepoLag::default() });
+        assert!(revoked(&fresh.name) && revoked(&new.name) && !revoked("another"), "a skill its project is given no more: at once, however new");
         assert!(warm.state().repos.iter().all(|r| r.used_at > r.made_at), "noted as used");
     }
 
@@ -3644,7 +3942,19 @@ claude-code 1
         for other in &others {
             std::fs::create_dir_all(dir.join(other)).unwrap();
         }
+        // What `install-harness` keeps there for the server's start: not a
+        // leftover.
+        let kept = [("managed/.versions.json", "{}"), ("managed/compile-cache/v22/a", "code"), ("managed/bin/pi", "link")];
+        for (path, text) in kept {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        let written = |path: &str| std::fs::metadata(dir.join(path)).unwrap().modified().unwrap();
+        let before = kept.map(|(path, _)| written(path));
         assert_eq!(run(STAGING_CLEAN, "pi"), (Some(0), String::new()));
+        assert_eq!(run(STAGING_READY, ""), (Some(0), String::new()));
+        assert_eq!(kept.map(|(path, _)| std::fs::read_to_string(dir.join(path)).unwrap()), kept.map(|(_, text)| text.to_owned()));
+        assert_eq!(kept.map(|(path, _)| written(path)), before, "as it was written");
         for gone in [".tmp-pi", "pi/.link-1.0.0-99999999", "bin/.verify-99999999-0123456789abcdef0123456789abcdef-pi"] {
             assert!(!dir.join("managed").join(gone).exists(), "{gone}");
         }
