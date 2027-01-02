@@ -83,7 +83,7 @@ use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
 use crate::connections::{self, Serving};
-use crate::files::{IntegrationCallError, ProfileOnNode, Starts};
+use crate::files::{IntegrationCallError, ProfileOnNode, StartedThere, Starts};
 use crate::integrations::runs_in_hub;
 use crate::integrations::subscriptions::{self, HostState, Seat, Standing, Subscriptions, Taken, Told};
 use crate::keys::Keys;
@@ -3428,8 +3428,8 @@ impl Worker {
     /// credentials minted from them). As an agent's call does, it has that
     /// wiped first, now where it was not yet ([`crate::files::Files::may_start`]);
     /// then triggers are worked out again. None where it may go: its machine is
-    /// noted as one its `profile` is used on then
-    /// ([`crate::files::Files::starts`]).
+    /// noted as one its `profile` is used on then, or only looked at by a poll
+    /// of its program ([`crate::files::Files::starts`]).
     async fn waits_for_wipe(&mut self, host: &NodeId, run: &IntegrationTriggerRun, profile: Option<&pill_proto::IntegrationProfileRow>) -> Option<&'static str> {
         // A hosted server's sign-in is this hub's own.
         if runs_in_hub(host) {
@@ -3437,9 +3437,9 @@ impl Worker {
         }
         let key: ProfileOnNode = (host.clone(), run.run.integration_id.clone(), run.run.profile.clone());
         let profile = profile.map(|profile| profile.id.clone());
-        let files = self.nodes.files();
+        let (files, what) = (self.nodes.files(), StartedThere::Trigger(run.kind));
         let of = [(key.clone(), profile.clone())];
-        match crate::reads::built_on_heap(|| files.starts(&of)).await.map(|mut starts| starts.pop()) {
+        match crate::reads::built_on_heap(|| files.starts(&of, what)).await.map(|mut starts| starts.pop()) {
             Ok(Some(Starts::Clean)) => return None,
             Ok(Some(Starts::Gone) | None) => return Some(NOT_THERE),
             Ok(Some(Starts::Owed(_))) => {}
@@ -3447,7 +3447,7 @@ impl Worker {
         }
         if let Some(tx) = self.tx.clone().filter(|_| self.wiping.insert(key.clone())) {
             tokio::spawn(async move {
-                if let Err(why) = crate::reads::built_on_heap(|| files.may_start(&key, profile.as_ref())).await {
+                if let Err(why) = crate::reads::built_on_heap(|| files.may_start(&key, profile.as_ref(), what)).await {
                     eprintln!("pill-hub: routines: {}'s triggers on profile {} wait: {}", key.1, key.2, why.into_message());
                     tokio::time::sleep(WIPE_AGAIN).await;
                 }
@@ -4430,18 +4430,10 @@ mod tests {
         }
     }
 
-    /// `#54761` n2: a trigger held in its host's sandbox goes to a Windows
-    /// host only as a poll, and one that names hosts only once its
-    /// administrator setup is whole; one that is not held goes anywhere.
-    #[test]
-    fn a_held_trigger_goes_to_a_windows_host_only_as_it_holds_one() {
-        use pill_proto::integrations_exec::{
-            IntegrationRunSpec, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE as SERVERS, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED,
-            INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
-        };
-        use pill_proto::TriggerRunKind::{Poll, Stream};
-        let run = |kind: pill_proto::TriggerRunKind, hosts: &[&str], proxied: bool| pill_proto::wire::IntegrationTriggerRun {
-            run: IntegrationRunSpec { proxied, allowed_hosts: hosts.iter().map(|host| (*host).to_owned()).collect(), ..IntegrationRunSpec::default() },
+    /// A trigger of `kind`, run as `run` says.
+    fn a_trigger_run(kind: pill_proto::TriggerRunKind, run: pill_proto::integrations_exec::IntegrationRunSpec) -> IntegrationTriggerRun {
+        IntegrationTriggerRun {
+            run,
             integration_id: "example".into(),
             profile_id: "work".into(),
             trigger_id: "new".into(),
@@ -4463,6 +4455,21 @@ mod tests {
             adopt: Vec::new(),
             mcp: None,
             how: Default::default(),
+        }
+    }
+
+    /// `#54761` n2: a trigger held in its host's sandbox goes to a Windows
+    /// host only as a poll, and one that names hosts only once its
+    /// administrator setup is whole; one that is not held goes anywhere.
+    #[test]
+    fn a_held_trigger_goes_to_a_windows_host_only_as_it_holds_one() {
+        use pill_proto::integrations_exec::{
+            IntegrationRunSpec, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_MCP_FEATURE as SERVERS, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED,
+            INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+        };
+        use pill_proto::TriggerRunKind::{Poll, Stream};
+        let run = |kind: pill_proto::TriggerRunKind, hosts: &[&str], proxied: bool| {
+            a_trigger_run(kind, IntegrationRunSpec { proxied, allowed_hosts: hosts.iter().map(|host| (*host).to_owned()).collect(), ..IntegrationRunSpec::default() })
         };
         // A poll and a stream that name a host, then each that names none.
         let all = |said: &[&str]| [(Poll, true), (Stream, true), (Poll, false), (Stream, false)].map(|(kind, hosts)| trigger_not_held(&now(said), &run(kind, if hosts { &["api.example.com"] } else { &[] }, true)));
@@ -5560,6 +5567,34 @@ mod tests {
             assert!(uses.is_none() && poll.is_err(), "no {table}: {uses:?}");
             assert_eq!(given().await, Some([work(), work()]), "{table}: read again");
         }
+        w.end().await;
+    }
+
+    /// A trigger that polls its integration's program only looks at its machine:
+    /// one only looked at so far stays so. Any other may sign in there: one that
+    /// polls its MCP server's tool, which starts that server, and one that
+    /// streams.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_trigger_that_polls_a_program_only_looks_at_its_machine() {
+        use crate::integrations::used_places::{Noting, Used};
+        use pill_proto::integrations_exec::IntegrationRunSpec;
+        use pill_proto::TriggerRunKind::{McpPoll, Poll, Stream};
+        let w = crate::integrations::tests::UnreadHub::new("trigger-looks", &["github", "wacli"]).await;
+        let hub = &w.hub;
+        let mut worker = Worker::new(hub.record.clone(), hub.nodes.clone(), hub.keys.clone(), hub.way.clock.clone(), hub.record.revision());
+        let files = hub.nodes.files();
+        for (integration, starts) in [("github", McpPoll), ("wacli", Stream)] {
+            let row = hub.record.read(move |store| store.integration_profiles_of(integration)).await.unwrap().remove(0);
+            let used = Used::of(&(w.node.clone(), integration.to_owned(), row.slug.clone()), row.id.as_str());
+            files.note_places(vec![used.clone()], Noting::Look { tested: false });
+            for (kind, left) in [(Poll, false), (starts, true), (Poll, true)] {
+                let mut run = a_trigger_run(kind, IntegrationRunSpec { integration_id: integration.into(), profile: row.slug.clone(), ..IntegrationRunSpec::default() });
+                run.integration_id = integration.into();
+                assert_eq!(worker.waits_for_wipe(&w.node, &run, Some(&row)).await, None, "{integration}, {kind:?}");
+                assert_eq!(files.may_keep_sign_in(&used), Ok(left), "{integration}, {kind:?}");
+            }
+        }
+        drop((worker, files));
         w.end().await;
     }
 

@@ -96,10 +96,10 @@ type Known = HashMap<Used, Standing>;
 pub(crate) enum Noting {
     /// What goes there may leave a sign-in, whatever went there before.
     Use,
-    /// What goes there only looks (a health check): it leaves no sign-in, and
-    /// says nothing against one left before. `tested`: the profile was tested
-    /// before this. With that, and no place of it listed, a hub from before this
-    /// list may have signed it in there.
+    /// What goes there only looks (a health check, or a trigger's poll of its
+    /// program): it leaves no sign-in, and says nothing against one left before.
+    /// `tested`: the profile was tested before this. With that, and no place of
+    /// it listed, a hub from before this list may have signed it in there.
     Look { tested: bool },
     /// It is to be wiped: one listed stays as it is known, and any other may hold
     /// a sign-in.

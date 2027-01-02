@@ -1591,7 +1591,7 @@ pub(crate) fn spawn_reserved_wipes(way: &WayIn, reserved: Vec<ReservedWipe>) {
     let Some(files) = way.files().cloned() else { return };
     let wipes: Wipes = reserved.into_iter().map(|ReservedWipe { target, turn }| removal_wipe(way, &files, target, Some(turn))).collect();
     if !wipes.is_empty() {
-        tokio::spawn(wipe_profiles(files, way.record.clone(), wipes));
+        files.clone().spawn_wipes(wipe_profiles(files, way.record.clone(), wipes));
     }
 }
 
@@ -1718,7 +1718,7 @@ async fn moved_off(way: &WayIn, files: &crate::files::Files, target: &WipeTarget
 /// Does those wipes, in a task of its own.
 pub(crate) fn spawn_renamed_wipes(way: &WayIn, RenamedWipes(wipes): RenamedWipes) {
     if let Some(files) = way.files().cloned().filter(|_| !wipes.is_empty()) {
-        tokio::spawn(wipe_profiles(files, way.record.clone(), wipes));
+        files.clone().spawn_wipes(wipe_profiles(files, way.record.clone(), wipes));
     }
 }
 
@@ -1732,7 +1732,7 @@ pub(crate) fn wipes_node_back(way: &WayIn, node: &NodeId) {
     if owed.is_empty() {
         return;
     }
-    tokio::spawn(async move {
+    files.clone().spawn_wipes(async move {
         for key in owed {
             if let Err(err) = files.ensure_profile_clean(&key).await {
                 eprintln!("pill-hub: {}/{} is still to be wiped from a machine that is back: {}", key.1, key.2, told_why(&err.into_message()));
@@ -1858,7 +1858,8 @@ pub(crate) fn spawn_git_account_wipes(way: &WayIn, applied: &pill_proto::Applied
     leaving.stayed = leaving.targets.iter().chain(&leaving.unused).filter(|target| !gone(&target.id)).map(|target| target.id.clone()).collect();
     let tied: Vec<String> = of(EventKind::IntegrationGitMigrated).filter(|event| event.detail["onto_existing"] == true).filter_map(|event| event.detail["profile"].as_str().map(str::to_owned)).collect();
     let Some(way) = way.me.get().and_then(std::sync::Weak::upgrade).filter(|_| !leaving.is_empty() || !tied.is_empty()) else { return };
-    tokio::spawn(async move {
+    let Some(files) = way.files().cloned() else { return };
+    files.spawn_wipes(async move {
         let wipes = left_wipes(&way, leaving).await;
         spawn_renamed_wipes(&way, wipes);
         let left = left_as_tied(&way, tied).await;
@@ -1876,7 +1877,7 @@ pub fn spawn_wipe_profiles(way: &WayIn, targets: Vec<WipeTarget>) {
         return;
     }
     let wipes = targets.into_iter().map(|target| (wipe_of(way, &files, target), None)).collect();
-    tokio::spawn(wipe_profiles(files, way.record.clone(), wipes));
+    files.clone().spawn_wipes(wipe_profiles(files, way.record.clone(), wipes));
 }
 
 pub(super) fn wipe_of(way: &WayIn, files: &crate::files::Files, target: WipeTarget) -> Wipe {
@@ -2072,9 +2073,10 @@ pub(crate) fn tell_left(way: Option<&WayIn>, (node, integration, slug): &crate::
     let left = told_why(left);
     eprintln!("pill-hub: profile {integration}/{slug} was wiped from its machine, but for some of it: {left}");
     let (Some(way), Some(alert)) = (way, alert) else { return };
+    let Some(files) = way.files() else { return };
     let alert = LeftAlert { alert_id: way.command_id("integration-wipe-left", &format!("{node}:{integration}:{slug}")), ..alert };
     let (record, slug) = (way.record.clone(), slug.clone());
-    tokio::spawn(async move { alert_not_wiped(&record, &alert, &[&slug], &left, true).await });
+    files.spawn_wipes(async move { alert_not_wiped(&record, &alert, &[&slug], &left, true).await });
 }
 
 /// A profile's provider and non-secret values, as they would be kept by an

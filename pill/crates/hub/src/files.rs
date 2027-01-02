@@ -135,6 +135,25 @@ pub(crate) enum Starts {
     Gone,
 }
 
+/// What a machine starts by itself, no order of the hub's ([`Files::starts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartedThere {
+    /// An integration's MCP server.
+    McpServer,
+    /// An integration's trigger.
+    Trigger(pill_proto::TriggerRunKind),
+}
+
+impl StartedThere {
+    /// Whether it only looks, and leaves no sign-in there: a poll of an
+    /// integration's own program, one call that reads. A poll of its MCP
+    /// server's tool starts that server, which may sign in, and so may a program
+    /// that goes on running for its stream.
+    fn looks(self) -> bool {
+        matches!(self, StartedThere::Trigger(pill_proto::TriggerRunKind::Poll))
+    }
+}
+
 /// A profile's slug on a machine and that profile, or none for its
 /// connection's own use.
 pub(crate) type Starting = (ProfileOnNode, Option<IntegrationProfileId>);
@@ -350,6 +369,10 @@ pub struct Files {
     /// How many such turns were ever taken, of any profile: counted, and
     /// compared, with `wiping` held.
     wipe_turns: AtomicU64,
+    /// Tests only: each task of wipes holds a receiver of it until it is over
+    /// ([`Files::spawn_wipes`]).
+    #[cfg(test)]
+    wipe_tasks: tokio::sync::watch::Sender<()>,
     /// Each removed profile whose folder and secrets its node has not said are
     /// gone, by which removal it was: a node addresses both by the slug, so a
     /// profile added since under it is kept from them until they are
@@ -715,6 +738,8 @@ impl Files {
             waiting: Mutex::new(HashMap::new()),
             wiping: Mutex::new(HashMap::new()),
             wipe_turns: AtomicU64::new(0),
+            #[cfg(test)]
+            wipe_tasks: tokio::sync::watch::Sender::new(()),
             unwiped: Mutex::new(HashMap::new()),
             used: UsedPlaces::default(),
             signed_in: Mutex::new(HashMap::new()),
@@ -5165,6 +5190,28 @@ impl Files {
         WipeTurn { files: self.clone(), key: key.clone(), _over: over }
     }
 
+    /// Does `wipes`, or tells of one, in a task of its own. One it begins in turn
+    /// is begun before it is over, so tests wait for both
+    /// ([`Files::wipe_tasks_over`]).
+    pub(crate) fn spawn_wipes(&self, wipes: impl std::future::Future<Output = ()> + Send + 'static) {
+        #[cfg(test)]
+        let wipes = {
+            let over = self.wipe_tasks.subscribe();
+            async move {
+                wipes.await;
+                drop(over);
+            }
+        };
+        tokio::spawn(wipes);
+    }
+
+    /// Tests only: once no task of wipes is under way ([`Files::spawn_wipes`]):
+    /// each wipe was done, or given up on and told.
+    #[cfg(test)]
+    pub(crate) async fn wipe_tasks_over(&self) {
+        self.wipe_tasks.closed().await;
+    }
+
     /// Waits until no wipe of `key` is under way, and is the next.
     async fn wipe_slot(&self, key: &ProfileOnNode) -> tokio::sync::watch::Sender<()> {
         loop {
@@ -5274,11 +5321,6 @@ impl Files {
     /// noted is said in the log and stops nothing: it is wiped as its profile is
     /// removed, unless that has moved by then or the hub starts again first.
     /// Whether they were.
-    pub(crate) fn note_used(&self, places: Vec<Used>) -> bool {
-        self.note_places(places, Noting::Use)
-    }
-
-    /// [`Files::note_used`], for why each is noted.
     pub(crate) fn note_places(&self, places: Vec<Used>, noting: Noting) -> bool {
         let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) else { return false };
         let noted = self.used.note(&self.keys, way.clock.now(), places, noting);
@@ -5448,16 +5490,18 @@ impl Files {
     /// [`Files::may_go`], so it is held to the same here. Never under a slug
     /// where what one gone by now left is still there, whether or not that is
     /// known to be to do ([`crate::integrations::used_places`]); and each that
-    /// may is noted as used first. It waits for no wipe, and begins none
+    /// may is noted as used first, or as only looked at where `what` starts does
+    /// no more ([`StartedThere::looks`]). It waits for no wipe, and begins none
     /// ([`Files::may_start`] does).
     ///
-    /// One noted already, where no other is, is told from the list alone: the
-    /// record is read for the rest. An error, for all of `of` together, where
-    /// the list does not answer, or a row the rest are told by does not read:
+    /// One noted already for as much, where no other is, is told from the list
+    /// alone: the record is read for the rest. An error, for all of `of`
+    /// together, where the list does not answer, or a row the rest are told by does not read:
     /// those of the integrations they name, never another's. So who asks for
     /// several integrations asks for each apart, or one's row would keep the
     /// others from starting ([`crate::mcp_proxy::McpHub::push_catalogs`]).
-    pub(crate) async fn starts(&self, of: &[Starting]) -> Result<Vec<Starts>, String> {
+    pub(crate) async fn starts(&self, of: &[Starting], what: StartedThere) -> Result<Vec<Starts>, String> {
+        let looks = what.looks();
         let way = self.way.get().and_then(std::sync::Weak::upgrade);
         loop {
             // Taken since, all of it is looked at again: one removed and wiped
@@ -5475,7 +5519,9 @@ impl Files {
                 }
                 let others = self.used.others(&self.keys, key, by)?;
                 let noted = match by {
-                    Some(by) => self.used.has(&self.keys, &Used::of(key, by))?,
+                    Some(by) if looks => self.used.has(&self.keys, &Used::of(key, by))?,
+                    // Only looked at so far, it is noted again: as used.
+                    Some(by) => self.used.may_keep(&self.keys, &Used::of(key, by))?,
                     None => false,
                 };
                 if !(noted && others.is_empty()) {
@@ -5501,9 +5547,13 @@ impl Files {
                             break;
                         }
                     }
+                    let tested = match &planned {
+                        Planned::Profile(id) if looks => store.find::<pill_proto::IntegrationProfileRow>(id.as_str())?.is_some_and(|row| row.last_tested_at.is_some()),
+                        _ => false,
+                    };
                     looked.push(match owed {
                         Some(used) => (at, Starts::Owed(Some(used)), None),
-                        None => (at, Starts::Clean, planned.by().map(|by| Used::of(&key, by))),
+                        None => (at, Starts::Clean, planned.by().map(|by| (Used::of(&key, by), tested))),
                     });
                 }
                 Ok(looked)
@@ -5512,30 +5562,36 @@ impl Files {
             let mut places = Vec::new();
             for (at, found, used) in looked {
                 starts[at] = found;
-                places.extend(used.filter(|used| !self.outbox.is_sandbox_link(&used.node)));
+                places.extend(used.filter(|(used, _)| !self.outbox.is_sandbox_link(&used.node)));
             }
             // As an order's is ([`Files::may_go`]): no wipe begins meanwhile.
             let _wiping = self.wiping();
-            if self.wipe_turns.load(Ordering::Relaxed) != turns || places.iter().any(|used| self.unwiped_since(&used.place()).is_some()) {
+            if self.wipe_turns.load(Ordering::Relaxed) != turns || places.iter().any(|(used, _)| self.unwiped_since(&used.place()).is_some()) {
                 continue;
             }
-            self.note_used(places);
+            if looks {
+                for (used, tested) in places {
+                    self.note_places(vec![used], Noting::Look { tested });
+                }
+            } else {
+                self.note_places(places.into_iter().map(|(used, _)| used).collect(), Noting::Use);
+            }
             return Ok(starts);
         }
     }
 
     /// Before an MCP server or a trigger of `profile` (none: its connection's
     /// own use) starts on its machine: what another left under its slug there
-    /// is wiped first ([`Files::ensure_profile_clean`]), and the place noted as
-    /// used ([`Files::starts`]). Whether a wipe was waited for; none where it
-    /// was removed or moved. An error where it could not be wiped, or that is
-    /// not known: it may not start.
-    pub(crate) async fn may_start(&self, key: &ProfileOnNode, profile: Option<&IntegrationProfileId>) -> Result<Option<bool>, IntegrationCallError> {
+    /// is wiped first ([`Files::ensure_profile_clean`]), and the place noted for
+    /// `what` starts ([`Files::starts`]). Whether a wipe was waited for; none
+    /// where it was removed or moved. An error where it could not be wiped, or
+    /// that is not known: it may not start.
+    pub(crate) async fn may_start(&self, key: &ProfileOnNode, profile: Option<&IntegrationProfileId>, what: StartedThere) -> Result<Option<bool>, IntegrationCallError> {
         let of = [(key.clone(), profile.cloned())];
         let unread = |err: String| IntegrationCallError::NotSent { why: format!("whether an earlier sign-in is still there under the same name could not be read: {err}"), transport: false };
         let mut waited = false;
         loop {
-            match self.starts(&of).await.map_err(unread)?.pop() {
+            match self.starts(&of, what).await.map_err(unread)?.pop() {
                 Some(Starts::Owed(used)) => {
                     if let Some(used) = used {
                         self.mark_owed(&used).await.map_err(unread)?;

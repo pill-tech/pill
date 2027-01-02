@@ -137,7 +137,7 @@ use zeroize::Zeroizing;
 
 use crate::access_policy::{self, Audience};
 use crate::custom_plugins::{CustomPlugins, Known};
-use crate::files::{Starting, Starts};
+use crate::files::{StartedThere, Starting, Starts};
 use crate::keys::Keys;
 use crate::integrations::{media_render, outward_email_cal, run_cloud_guard};
 use crate::outward_draft::ApprovedOutwardDraft;
@@ -4102,7 +4102,7 @@ impl McpHub {
             None => pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(),
         };
         let key = (host.clone(), integration.to_owned(), slug);
-        let waited = match crate::reads::built_on_heap(|| files.may_start(&key, profile)).await {
+        let waited = match crate::reads::built_on_heap(|| files.may_start(&key, profile, StartedThere::McpServer)).await {
             Ok(Some(waited)) => waited,
             // Removed, or moved off it, since it was asked for.
             Ok(None) => return Err((MCP_HOST_OFFLINE, NOT_READY)),
@@ -5113,7 +5113,7 @@ impl McpHub {
                 }
                 let mut starts: HashMap<_, Starts> = HashMap::new();
                 for (integration, of) in apart {
-                    let found = crate::reads::built_on_heap(|| files.starts(&of)).await.unwrap_or_else(|err| {
+                    let found = crate::reads::built_on_heap(|| files.starts(&of, StartedThere::McpServer)).await.unwrap_or_else(|err| {
                         eprintln!("pill-hub: whether a removed profile's sign-in of {integration} is still on {host} could not be read, so it is told of none of its MCP servers: {err}");
                         of.iter().map(|_| Starts::Owed(None)).collect()
                     });
@@ -5123,7 +5123,7 @@ impl McpHub {
                         if matches!(found, Starts::Owed(Some(_))) {
                             let (files, key) = (files.clone(), key.clone());
                             tokio::spawn(async move {
-                                if let Err(why) = files.may_start(&key, profile.as_ref()).await {
+                                if let Err(why) = files.may_start(&key, profile.as_ref(), StartedThere::McpServer).await {
                                     eprintln!("pill-hub: {}'s MCP server is not hosted yet: {}", key.1, why.into_message());
                                 }
                             });
@@ -27820,16 +27820,24 @@ mod tests {
         let place = |integration: &str, slug: &str| (host.clone(), integration.to_owned(), slug.to_owned());
         let used = |place: &crate::files::ProfileOnNode| files.used_places().iter().any(|used| used.is_at(place));
 
+        // Only looked at so far, and with no link up told of nothing yet: a
+        // server it is told of may sign in there, so that it may have is known
+        // from then on.
+        let looked_at = crate::integrations::used_places::Used::of(&place("exa", "work"), profiles["exa"].as_str());
+        files.note_places(vec![looked_at.clone()], crate::integrations::used_places::Noting::Look { tested: false });
+        assert_eq!(files.may_keep_sign_in(&looked_at), Ok(false), "the premise");
+
         // Not noted as used there yet, so told by their rows, which read as
         // they were worked out: a profile's, and a connection's.
         let lost = [(ROWS[0], place("perplexity", "work"), profiles.get("perplexity")), (ROWS[1], place("rcsb-pdb", DEFAULT_PROFILE), None)];
         let (said, _line) = linked(&|| lost.iter().for_each(|(table, place, _)| spoil(table, &place.1))).await;
         assert_eq!(said, told(&["exa", "notes"]), "as each is about to be told of");
+        assert_eq!(files.may_keep_sign_in(&looked_at), Ok(true), "told of its server");
         for (table, place, profile) in &lost {
-            let refused = files.may_start(place, *profile).await;
+            let refused = files.may_start(place, *profile, StartedThere::McpServer).await;
             assert!(refused.is_err() && !used(place), "{}: it may not start by itself: {:?}", place.1, refused.map_err(|why| why.into_message()));
             mend(table, &place.1);
-            assert!(matches!(files.may_start(place, *profile).await, Ok(Some(false))) && used(place), "{}: read again, it may", place.1);
+            assert!(matches!(files.may_start(place, *profile, StartedThere::McpServer).await, Ok(Some(false))) && used(place), "{}: read again, it may", place.1);
         }
         for (table, integration) in [(ROWS[0], "perplexity"), (ROWS[1], "perplexity"), (ROWS[1], "rcsb-pdb")] {
             spoil(table, integration);

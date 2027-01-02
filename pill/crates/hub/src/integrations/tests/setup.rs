@@ -3489,7 +3489,7 @@ async fn a_sign_in_an_older_hub_kept_is_wiped_with_its_own_profile() {
     use super::used_places::Used;
     let (dir, hub, _, node, row) = wiped_hub("used-older-own").await;
     let at = work_on(&node);
-    assert!(hub.way.files().unwrap().note_used(vec![Used::of(&at, "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1")]));
+    assert!(hub.way.files().unwrap().note_places(vec![Used::of(&at, "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1")], super::used_places::Noting::Use));
     let checked = pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None);
     hub.record.hub("checked".to_owned(), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
     let hub = started_again(hub, &dir).await;
@@ -3510,6 +3510,12 @@ async fn told_at_least(hub: &crate::Hub, least: usize) -> Vec<String> {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     told
+}
+
+/// Until every wipe begun so far is over: done, or given up on and its owner
+/// told. What is not there by then never comes of them.
+async fn wipes_over(hub: &crate::Hub) {
+    tokio::time::timeout(Duration::from_secs(60), hub.way.files().unwrap().wipe_tasks_over()).await.expect("the wipes' end never came");
 }
 
 /// Given a removed profile's name while that one's wipe is still to be done,
@@ -3572,7 +3578,7 @@ async fn a_renamed_profiles_old_name_is_wiped_though_it_could_not_be_noted() {
     keys.busy_timeout(Duration::from_secs(10)).unwrap();
     keys.execute_batch("CREATE TRIGGER unnoted BEFORE INSERT ON secret WHEN NEW.name = 'remote_mcp:@used' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
     let files = hub.way.files().unwrap().clone();
-    assert!(!files.note_used(vec![super::used_places::Used::of(&work_on(&node), row.id.as_str())]), "the premise");
+    assert!(!files.note_places(vec![super::used_places::Used::of(&work_on(&node), row.id.as_str())], super::used_places::Noting::Use), "the premise");
     on_the_way_in(&hub, &actor, "rename", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "slug": "home" } })).await;
     until_so("the wipe", || machine.kept("github", "work").is_none()).await;
     until_so("its end", || !files.wipe_pending(&work_on(&node))).await;
@@ -3717,8 +3723,8 @@ async fn a_git_account_never_used_on_its_machine_is_wiped_without_an_alert() {
         } else {
             on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
         }
-        until_so("its last wipe", || machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count() == 3).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wipes_over(&hub).await;
+        assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count(), 3, "by ask: {by_ask}");
         assert_eq!(told_wiped(&hub).await, Vec::<String>::new(), "by ask: {by_ask}");
         let place = (node.clone(), "github".to_owned(), row.slug.clone());
         assert!(files.wipe_pending(&place));
@@ -3797,14 +3803,59 @@ async fn a_git_account_only_health_checked_on_its_machine_is_wiped_without_an_al
         machine.back(&hub, &node, 2);
         machine.wipes(Wiping::Refuses);
         on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
-        until_so("its last wipe", || machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count() == 3).await;
-        if signed_in.is_some() {
-            assert_eq!(told_at_least(&hub, 1).await.len(), 1, "{signed_in:?}");
-        } else {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
-        }
+        // One signed in is told of by then, so a late alert of the other would
+        // be too.
+        wipes_over(&hub).await;
+        assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count(), 3, "{signed_in:?}");
+        assert_eq!(told_wiped(&hub).await.len(), usize::from(signed_in.is_some()), "{signed_in:?}");
         assert!(files.wipe_pending(&place) && files.used_places() == [used], "{signed_in:?}");
+        drop(files);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// What a machine starts by itself is known for what it may leave there, as a
+/// health check is: a Git account's polled by its triggers alone is wiped, and
+/// its owner told of nothing as that fails. An MCP server started there may have
+/// signed in, whichever came first, and so may what ran on a hub from before the
+/// list: that is told of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_account_only_polled_on_its_machine_is_wiped_without_an_alert() {
+    use crate::files::{StartedThere, Starts};
+    use pill_proto::TriggerRunKind::{McpPoll, Poll, Stream};
+    const POLLED: StartedThere = StartedThere::Trigger(Poll);
+    // Whether it was tested before the list was kept, what starts there in turn,
+    // and whether a sign-in may be left by it.
+    let cases: [(bool, &[StartedThere], bool); 6] = [
+        (false, &[POLLED, POLLED], false),
+        (false, &[POLLED, StartedThere::McpServer], true),
+        (false, &[StartedThere::McpServer, POLLED], true),
+        (false, &[POLLED, StartedThere::Trigger(McpPoll)], true),
+        (false, &[POLLED, StartedThere::Trigger(Stream)], true),
+        (true, &[POLLED, POLLED], true),
+    ];
+    for (tested, started, left) in cases {
+        let (dir, hub, actor, node) = connected_hub("git-account-polled").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.wipes(Wiping::Refuses);
+        let (account, row) = token_account(&hub, &actor, "octo").await;
+        if tested {
+            found_signed_out(&hub, "before", &row).await;
+        }
+        let files = hub.way.files().unwrap().clone();
+        let place = (node.clone(), "github".to_owned(), row.slug.clone());
+        let used = super::used_places::Used::of(&place, row.id.as_str());
+        for what in started {
+            assert_eq!(files.starts(&[(place.clone(), Some(row.id.clone()))], *what).await, Ok(vec![Starts::Clean]), "{started:?}");
+        }
+        assert_eq!(files.used_places(), std::slice::from_ref(&used), "{started:?}");
+        assert_eq!(files.may_keep_sign_in(&used), Ok(left), "{started:?}, tested: {tested}");
+        on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
+        wipes_over(&hub).await;
+        assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count(), 3, "{started:?}");
+        assert_eq!(told_wiped(&hub).await.len(), usize::from(left), "{started:?}, tested: {tested}");
+        assert!(files.wipe_pending(&place), "{started:?}");
         drop(files);
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
@@ -3853,7 +3904,7 @@ async fn a_profile_signed_in_under_a_removed_git_accounts_name_keeps_its_sign_in
     signs_in(&hub, &node, &next, "secret-N").await.unwrap();
 
     spawn_git_account_wipes(&hub.way, &applied, leaving);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wipes_over(&hub).await;
     let (files, place) = (hub.way.files().unwrap(), (node.clone(), "github".to_owned(), next.slug.clone()));
     assert!(!files.wipe_pending(&place));
     assert_eq!(files.used_places(), [super::used_places::Used::of(&place, next.id.as_str())]);
@@ -3907,7 +3958,7 @@ async fn a_profile_that_outlives_its_git_account_is_not_wiped() {
     let applied = hub.way.apply(pill_proto::Envelope::new("git-remove", actor.clone(), remove)).await.unwrap();
     assert!(applied.events.iter().any(|event| event.kind == pill_proto::EventKind::GitAccountRemoved));
     spawn_git_account_wipes(&hub.way, &applied, leaving);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wipes_over(&hub).await;
     assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
     assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"));
     assert_eq!(machine.wiped(), 0);
@@ -3988,7 +4039,7 @@ async fn a_profile_a_git_account_does_not_move_keeps_its_sign_in() {
     signs_in(&hub, &node, &row, "secret-P").await.unwrap();
     tied_on_the_way_in(&hub, &actor, &attic, &row).await;
     assert_eq!(profile_now(&hub, &row).await.node_id, None, "the premise: on its connection's machine");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wipes_over(&hub).await;
     assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
     assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"));
     assert_eq!(machine.wiped(), 0);
@@ -4036,7 +4087,7 @@ async fn what_a_profile_left_on_its_git_accounts_machine_is_wiped_as_the_account
             assert_eq!((left.wiped(), now.wiped()), (1, 0), "by ask: {by_ask}");
             assert!(files.used_places().is_empty());
         } else {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            wipes_over(&hub).await;
             assert!(!files.wipe_pending(&work_on(&node)), "{to}");
             assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"), "{to}");
             assert_eq!((left.wiped(), now.wiped()), (0, 0), "{to}");
@@ -4067,7 +4118,7 @@ async fn a_profile_back_where_its_git_account_had_it_keeps_its_sign_in() {
     signs_in(&hub, &node, &row, "secret-Q").await.unwrap();
 
     spawn_git_account_wipes(&hub.way, &applied, leaving);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wipes_over(&hub).await;
     assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
     assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-Q"));
     assert_eq!(machine.wiped(), 0);
@@ -6296,7 +6347,7 @@ async fn a_sign_out_reaches_its_machine_past_another_integrations_rows() {
 /// neither gone, nor there still.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whether_an_order_still_goes_is_read_past_another_integrations_rows() {
-    use crate::files::Starts;
+    use crate::files::{StartedThere, Starts};
     const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
     let (dir, hub, actor, node, row) = wiped_hub("still-on-past").await;
     let Actor::Member { member } = &actor else { panic!("{actor:?}") };
@@ -6339,12 +6390,12 @@ async fn whether_an_order_still_goes_is_read_past_another_integrations_rows() {
         // Its own first: once noted as used, a profile's is told without them.
         for table in ROWS {
             set(table, "github", "'~' || body");
-            let said = files.starts(&of).await;
+            let said = files.starts(&of, StartedThere::McpServer).await;
             set(table, "github", "substr(body, 2)");
             assert!(said.is_err(), "{slug}: its own {table}: {said:?}");
         }
         ROWS.iter().for_each(|table| set(table, "better-stack", "'~' || body"));
-        let said = files.starts(&of).await;
+        let said = files.starts(&of, StartedThere::McpServer).await;
         ROWS.iter().for_each(|table| set(table, "better-stack", "substr(body, 2)"));
         assert_eq!(said, Ok(vec![Starts::Clean]), "{slug}: another's");
     }
