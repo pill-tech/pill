@@ -269,16 +269,23 @@ const TITLES: &[(&str, &str, &str)] = &[
 ];
 
 /// The title of a setting's ask, as it would read with this row's name.
+/// With none, the kind is said once: "Rename a device", never "Rename the
+/// device a device".
 pub(crate) fn title(name: &str, subject: Option<&str>) -> String {
-    match TITLES.iter().find(|(command, _, _)| *command == name) {
-        Some((_, words, none)) => words.replace("{}", subject.filter(|s| !s.trim().is_empty()).unwrap_or(none)),
-        None => "Change a setting".to_owned(),
+    let Some((_, words, none)) = TITLES.iter().find(|(command, _, _)| *command == name) else {
+        return "Change a setting".to_owned();
+    };
+    if let Some(subject) = subject.filter(|s| !s.trim().is_empty()) {
+        return words.replace("{}", subject);
     }
+    let kind = none.strip_prefix("a ").or_else(|| none.strip_prefix("an ")).unwrap_or(none);
+    words.replace(&format!("the {kind} {{}}"), none).replace("{}", none)
 }
 
 /// The argument that names the row a setting is about, where the order of
 /// [`SUBJECTS`] would pick another: a contact's style on a channel is about
-/// the contact, a channel's rule for a project about the channel.
+/// the contact, a channel's rule for a project about the channel, a device's
+/// link to a machine about the device.
 const SUBJECT_OF: &[(&str, &str)] = &[
     ("skill.update", "id"),
     ("skill.put_files", "id"),
@@ -303,6 +310,7 @@ const SUBJECT_OF: &[(&str, &str)] = &[
     ("harness.update", "harness"),
     ("sidebar_page.auth_disconnect", "provider"),
     ("integration.plugin_add", "file"),
+    ("device.set_node", "device"),
 ];
 
 /// The argument that names the row a setting is about: its own, where
@@ -1216,8 +1224,9 @@ fn name_seen(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Name> {
 /// told of (`setting::reach_seen`: its reach covers it, or names no sealed
 /// compartment and the thread is wholly open); a compartment that is
 /// open to wholly open work, or a sealed one to work wholly inside it; a
-/// machine its work reaches ([`machine_told`]). A contact's conversation
-/// (`contact`) sees no skill, no MCP server and no machine.
+/// machine its work reaches ([`machine_told`]); any device. A contact's
+/// conversation (`contact`) sees no skill, no MCP server, no machine and no
+/// device.
 pub(super) fn seen(ctx: &Ctx, mine: &Reaching, contact: bool, kind: RowKind, id: &str, row: &Value) -> R<bool> {
     let project_seen = |project: &str| -> R<bool> {
         let Ok(project) = project.parse::<ProjectId>() else {
@@ -1264,6 +1273,15 @@ pub(super) fn seen(ctx: &Ctx, mine: &Reaching, contact: bool, kind: RowKind, id:
             Ok(node) => machine_told(ctx, mine, contact, None, &node, false),
             Err(_) => Ok(false),
         },
+        // A device is the workspace's own, with no project, reach or
+        // compartment to weigh: the hub's `record_rows` tells every thread of
+        // work each one by name, signed out or not, and keeps from it only
+        // the machine it is linked to (`Seer::see`, `C::Devices`, in the
+        // hub's `reads.rs`). So its own ask names it the same, and only an id
+        // that is not there reads as one not found; that machine is named as
+        // any is ([`machine_told`]). A contact's conversation has no such
+        // read (`contact_may`, in the hub's `tools.rs`), and is told of none.
+        RowKind::Device => Ok(!contact),
         _ => {
             let mut projects: Vec<&str> = Vec::new();
             projects.extend(row["project"].as_str());
@@ -4367,6 +4385,109 @@ mod tests {
         let (title, after) = words_with("contact.add", &serde_json::json!({ "name": "Grace", "place": place, "projects": [project] }), &named);
         assert_eq!(title, "Add the contact Grace");
         assert!(after.contains("Laptop"), "{after}");
+        // A device's link names the device, not the machine it is linked to.
+        let (device, node) = ("dev_01JD0000000000000000000000", "nod_01JD0000000000000000000000");
+        let named = |id: &str| match id {
+            id if id == device => Name::Is("Desk".to_owned()),
+            id if id == node => Name::Is("Studio".to_owned()),
+            _ => Name::NotFound,
+        };
+        for (node, then) in [(Some(node), "Node: Studio"), (None, "")] {
+            let (title, after) = words_with("device.set_node", &serde_json::json!({ "device": device, "node": node }), &named);
+            assert_eq!((title.as_str(), after.as_str()), ("Change which machine the device Desk runs on", then));
+        }
+    }
+
+    /// A title with no name to say says the kind once.
+    #[test]
+    fn a_title_with_no_name_says_the_kind_once() {
+        for (command, title_then) in [
+            ("device.set_node", "Change which machine a device runs on"),
+            ("device.rename", "Rename a device"),
+            ("node.pause", "Pause a machine"),
+            ("mcp_server.update", "Change an MCP server"),
+            ("project.pause", "Pause a project"),
+            ("reach.set", "Change who may use it"),
+        ] {
+            assert_eq!(title(command, None), title_then);
+            assert_eq!(title(command, Some(" ")), title_then, "a blank name is none");
+        }
+        for (command, _, none) in TITLES {
+            let said = title(command, None);
+            assert!(!said.contains("{}"), "{command}: {said}");
+            if let Some(kind) = none.strip_prefix("a ").or_else(|| none.strip_prefix("an ")) {
+                assert!(!said.contains(&format!("the {kind} {none}")), "{command}: {said}");
+            }
+        }
+    }
+
+    /// A device is named in an ask to whoever is told of it: the member, and
+    /// every thread of work, open or sealed in, signed out or not, as the
+    /// hub's `record_rows` tells it each one. One that is not there is not
+    /// named, and a contact's conversation is told of none: to it, every id
+    /// reads as one that is not there does, byte for byte. A device's
+    /// machine is still told apart from it, by the machine's own reach.
+    #[test]
+    fn a_device_is_named_in_an_ask_to_every_thread_of_work_and_to_no_contact() {
+        use fleet::{command, Fleet};
+        use serde_json::json;
+
+        let mut fleet = Fleet::new();
+        let pair = |fleet: &mut Fleet, name: &str, key: &str| fleet.made("device.pair", json!({ "name": name, "public_key": format!("sha256:{}", key.repeat(32)) }));
+        let desk = pair(&mut fleet, "Desk", "d1");
+        let old = pair(&mut fleet, "Old phone", "d2");
+        fleet.member_sends("device.revoke", json!({ "device": old }));
+        assert!(fleet.store.find::<Device>(&old).unwrap().unwrap().revoked, "the premise: signed out");
+        let absent = "dev_01JD0000000000000000000000";
+        let titles = [
+            (desk.as_str(), "Change which machine the device Desk runs on"),
+            (old.as_str(), "Change which machine the device Old phone runs on"),
+            (absent, "Change which machine a device runs on"),
+        ];
+
+        // The ask as it is kept: the one row the thread that raised it and
+        // the member in Inbox both read.
+        for (who, machine) in [("Launch", "Studio"), ("Client A", "Tower A")] {
+            let (asker, node) = (fleet.asker(who), fleet.machine(machine));
+            for (device, title) in titles {
+                let ask = match fleet.send(&asker, "device.set_node", json!({ "device": device, "node": node })) {
+                    Ok(Output::Raised { ask }) => ask,
+                    other => panic!("{who}, {title}: asked of the member: {other:?}"),
+                };
+                let kept = fleet.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap();
+                let PartSpec::Change { after, .. } = &kept.parts[0].spec else { panic!("{:?}", kept.parts[0].spec) };
+                assert_eq!((kept.title.as_str(), after.as_str()), (title, format!("Node: {machine}").as_str()), "{who}");
+            }
+        }
+
+        let Fleet { mut store, member, askers, machines, blank, .. } = fleet;
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                // Every way an ask is about a device, with no machine named.
+                let said = |ctx: &Ctx, device: &str| -> R<Vec<String>> {
+                    let mut said = Vec::new();
+                    for (name, args) in [("device.set_node", json!({ "device": device })), ("device.rename", json!({ "device": device, "name": "Den" })), ("device.revoke", json!({ "device": device }))] {
+                        let asked = command(name, args);
+                        said.push(format!("{:?} {:?}", words(ctx, &asked)?, fields(ctx, &asked)?));
+                    }
+                    Ok(said)
+                };
+                for (who, actor) in askers.iter().map(|a| (a.name, &a.actor)).chain([("the member", &member), ("the hub", &Actor::Hub)]) {
+                    ctx.actor = actor.clone();
+                    let missing = said(ctx, absent)?;
+                    for (device, name) in [(&desk, "Desk"), (&old, "Old phone")] {
+                        let words = said(ctx, device)?;
+                        if who == "a contact" {
+                            assert_eq!(words, missing, "{who}: {name} reads apart from one not there");
+                        } else {
+                            assert!(words.iter().all(|words| words.contains(name)), "{who}: {name} in each: {words:?}");
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// Switches off that are off anyway, and nothing to empty, are not
