@@ -323,10 +323,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
     can use a login you deleted until you do. Some deletes not sent yet are dropped without asking
     you. If the manager stops taking changes from Pill (Bitwarden switched to `bws`, which only
     reads), the login is back in use. If Pill's sign-in to the manager no longer opens the login's
-    vault, or you take that vault out of the ones the source syncs, the login and its delete are
-    dropped once 7 days have passed since you deleted it. If Pill syncs that vault again later, the
-    login is added as a new one, with none of the access you gave before: agents can use it without
-    asking you only where the source gives all its logins out that way.
+    vault, or you change what the source syncs so that it leaves the login out (by its vault, or by
+    its website under **Only these websites** or **Never these websites**), the login and its delete
+    are dropped once 7 days have passed since you deleted it. If the source syncs that login again
+    later, it is added as a new one, with none of the access you gave before: agents can use it
+    without asking you only where the source gives all its logins out that way.
   - A sync still reads the values for a moment. Of these programs only `op` lists usernames and web
     addresses without them; the others give the whole item or nothing. Pill wipes the values from
     memory as soon as the program has answered, and does not store them.
@@ -2178,10 +2179,17 @@ be done then is tried again, up to an hour apart, and the hub logs it. A value y
 than delete, stays in those copies until later updates replace them.
 
 Such a mirrored item can also come back into use before the manager has accepted the delete. This
-happens if Pill gave up on sending the delete after five tries, or the item was changed in the manager
-before the delete reached it. The next sync that finds the item there, and can open Pill's copy of it,
-puts it back in use with the access you gave before. Pill then shows its delete as failed, or the item
-as in conflict. Sync the source yourself to send a failed delete again, or settle the conflict.
+happens if Pill gave up on sending the delete, or the item was changed in the manager before the delete
+reached it. Pill gives up after five tries, or at once if the manager refuses the delete for good (a
+KeePassXC file that Pill can only read, say). The next sync that finds the item there, and can open
+Pill's copy of it, puts it back in use with the access you gave before. Pill then shows its delete as
+failed, or the item as in conflict. Sync the source yourself to send a failed delete again, or settle
+the conflict.
+
+It also happens if the manager stops taking changes from Pill (Bitwarden switched to `bws`, which only
+reads). Pill then drops a delete not sent yet, and the item is back in use with the access you gave
+before. It shows as synced, not as failed, and Pill does not send that delete again: delete the item in
+the manager instead.
 
 Copies made outside that folder (your own backups, disk snapshots, a hub you moved) and blocks an SSD
 keeps after a rewrite still hold what they held: items under the master key alone, or a vault key
