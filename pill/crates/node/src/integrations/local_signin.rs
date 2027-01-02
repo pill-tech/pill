@@ -56,7 +56,7 @@ use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::local_import::{wipe, wipes_of};
-use super::{refused, Runner, DIR, PROFILES, SECRETS};
+use super::{refused, Runner, DIR, PROFILES, SECRETS, SET_ASIDE};
 
 /// How long the files are waited for.
 const READ_WAIT: Duration = Duration::from_secs(10);
@@ -104,6 +104,12 @@ const SAME_ACCOUNT_AND_OTHERS_REMOVED: &str = "Pill's copies of this profile's a
 const UNSURE_REMOVED: &str = "Pill's copy of this sign-in was removed. Whether gcloud on this machine is signed in to the same account could not be read, so nothing was revoked at Google.\n";
 /// What a database's copy goes in there starts with.
 const READING: &str = "read-";
+/// A mark there: the SHA-256 of a [`RECORD`] that a start could make nothing of
+/// ([`sweep`]).
+const SWEEP_FAILED: &str = ".sweep-failed";
+/// What the folder of an adoption no start can put right is called in
+/// [`SET_ASIDE`], its own name after it.
+const ADOPTING_ASIDE: &str = "adopting-";
 /// The most presses remembered as canceled or kept, past those under way.
 const PRESSES_MOST: usize = 512;
 /// Where `pscale` keeps its sign-in, under its home.
@@ -1691,39 +1697,103 @@ fn is_scratch(at: &Path) -> bool {
     at.file_name().is_some_and(|name| name.to_string_lossy().starts_with(READING))
 }
 
+/// What [`sweep`] did with an adoption's folder.
+enum Swept {
+    Righted,
+    /// Kept as it was, and so put right by no later start ([`set_aside`]).
+    SetAside(PathBuf),
+}
+
 /// Puts right what adoptions a crash cut short left behind, before any run:
-/// how many. One that cannot be is kept, with its record, for the next start.
+/// how many. One that cannot be is kept, with its record, for the next start;
+/// but for one no start can ([`put_right`]), moved out of the way: while it is
+/// there, no profile its integration has is known to be as its person left it
+/// ([`has_open_adoption`]), and none is ever cleared.
 pub(super) fn sweep(data: &Path) -> usize {
     let runner = Runner::of_data(data);
-    let put_right = |at: &Path| -> Result<(), String> {
-        if is_scratch(at) {
-            return std::fs::remove_dir_all(at).map_err(|err| err.to_string());
-        }
-        let mut record = Record::read(at)?;
-        match &mut record {
-            // Slugs of the kind made here alone are ever removed.
-            Some(record) if !is_staging(&record.copy) => return Err("an adoption's record names no copy of ours".into()),
-            Some(record) => restore(&runner, at, record)?,
-            // Stopped before its record, or after it went: nothing of a
-            // profile's is ever in one without, and in doubt it is kept.
-            None if super::private_dir_there(&at.join(BEFORE))? => return Err("an adoption's folder holds a profile and has no record".into()),
-            None => {}
-        }
-        clear(&runner, at, record.as_ref())
-    };
     let left = under_way(data).unwrap_or_else(|why| {
         tracing::warn!("a sign-in's copy left behind may be there still: tried again at the next start: {}", runner.redact(&why));
         Vec::new()
     });
     left.iter()
-        .filter(|at| match put_right(at) {
-            Ok(()) => true,
+        .filter(|at| match put_right(&runner, at) {
+            Ok(Swept::Righted) => true,
+            Ok(Swept::SetAside(folder)) => {
+                tracing::warn!(folder = %folder.display(), "a sign-in's copy cut short does not say whose it is, so nothing was put back: what it kept of a profile from before was moved here, whole, and is used by no run: take from it what you need, then delete it");
+                false
+            }
             Err(why) => {
                 tracing::warn!("a sign-in's copy left behind could not be put right: tried again at the next start: {}", runner.redact(&why));
                 false
             }
         })
         .count()
+}
+
+/// Puts right the adoption in `at`, or sets it aside where no start can: what it
+/// keeps of a profile has no record of whose it is, or one that says nothing at
+/// two starts, to the byte. What may pass (a folder that is not let be read, a
+/// full disk) is an error, and it is left.
+fn put_right(runner: &Runner, at: &Path) -> Result<Swept, String> {
+    if is_scratch(at) {
+        return std::fs::remove_dir_all(at).map(|()| Swept::Righted).map_err(|err| err.to_string());
+    }
+    let mut record = match std::fs::read(at.join(RECORD)) {
+        Ok(bytes) => match serde_json::from_slice::<Record>(&bytes) {
+            // Slugs of the kind made here alone are ever removed.
+            Ok(record) if is_staging(&record.copy) => Some(record),
+            said => {
+                let why = if said.is_ok() { "an adoption's record names no copy of ours" } else { "an adoption's record does not read" };
+                return if failed_before(at, &bytes)? { set_aside(runner, at) } else { Err(why.into()) };
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.to_string()),
+    };
+    match &mut record {
+        Some(record) => restore(runner, at, record)?,
+        // Stopped before its record, or after it went: nothing of a
+        // profile's is ever in one without, and in doubt it is kept.
+        None if super::private_dir_there(&at.join(BEFORE))? => return set_aside(runner, at),
+        None => {}
+    }
+    clear(runner, at, record.as_ref()).map(|()| Swept::Righted)
+}
+
+/// Whether a start before this one could make nothing of this very `record`
+/// either: one put back since, by the person or from a backup, gets a start of
+/// its own. Marked for the next one where not.
+fn failed_before(at: &Path, record: &[u8]) -> Result<bool, String> {
+    use sha2::Digest as _;
+    let sum = format!("{:x}", sha2::Sha256::digest(record));
+    match std::fs::read(at.join(SWEEP_FAILED)) {
+        Ok(marked) if marked == sum.as_bytes() => return Ok(true),
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.to_string()),
+        _ => {}
+    }
+    super::seed_one(at, SWEEP_FAILED, sum.as_bytes(), true)?;
+    flush(at);
+    Ok(false)
+}
+
+/// Moves the adoption in `at`, with all it keeps, into [`SET_ASIDE`], where no
+/// run and no later start looks. Nothing of it is deleted: it may be the only
+/// copy of a profile.
+fn set_aside(runner: &Runner, at: &Path) -> Result<Swept, String> {
+    let aside = runner.data.join(DIR).join(SET_ASIDE);
+    super::private_dir(&aside)?;
+    let name = at.file_name().ok_or("an adoption's folder has no name")?;
+    let mut called = std::ffi::OsString::from(ADOPTING_ASIDE);
+    called.push(name);
+    let to = aside.join(called);
+    // A rename takes the place of an empty folder on Unix: never one there.
+    if std::fs::symlink_metadata(&to).is_ok() {
+        return Err("what an earlier start set aside is in its place".into());
+    }
+    super::patiently(|| std::fs::rename(at, &to)).map_err(|err| err.to_string())?;
+    flush(&aside);
+    flush_beside(at);
+    Ok(Swept::SetAside(to))
 }
 
 /// A profile removed, under its lock and before any of it goes: what an

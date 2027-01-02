@@ -58,8 +58,9 @@
 //!   sandbox: Seatbelt (`sandbox-exec`) on macOS,
 //!   Landlock on Linux. It writes only its run's two and its profile's folders
 //!   (its run's alone for the tools in [`KEPT_APART`], laid out as the
-//!   profile's and given a copy of the little in [`BROUGHT_IN`]), and reads none of
-//!   pill's other files (another profile's secrets, the host proof) or, on
+//!   profile's and given a copy of the little in [`BROUGHT_IN`], of which a
+//!   sign-in it renewed alone goes back, by Pill's own hand: [`CommitBack`]),
+//!   and reads none of pill's other files (another profile's secrets, the host proof) or, on
 //!   macOS, the person's private folders. A machine that cannot apply it
 //!   refuses the call.
 //! - **The environment is built, not inherited**: a few ambient variables,
@@ -216,7 +217,9 @@ pub(crate) const LEFT_BEHIND: &str = "left-behind";
 /// there once (`<tool>-<32 hex>/<profile>`, [`clear_profiles`]): whole, or all
 /// but the files it is signed in by ([`Before::KeepBroughtIn`]). Granted to no
 /// run, and deleted by nothing but the removal of the profile
-/// ([`wipe_set_aside`]).
+/// ([`wipe_set_aside`]). What a sign-in's copy cut short left that no start can
+/// put right is here too (`adopting-<32 hex>`, [`local_signin::sweep`]): it is
+/// not known to be any profile's, so no removal deletes it.
 pub(crate) const SET_ASIDE: &str = "set-aside";
 /// The folders beside the installs that no program or helper of a confined run
 /// is ever found in, or has opened for it: what runs write, and what Pill keeps.
@@ -706,6 +709,9 @@ struct RunFolders {
     _settings: Option<Scratch>,
     /// Its `TMPDIR`, where that must be short ([`short_dirs::make_once`]).
     _short: Option<short_dirs::Once>,
+    /// The sign-in it was given a copy of and may renew, put back in its
+    /// profile before these go ([`Runner::commit_back`]).
+    commit_back: Option<CommitBack>,
 }
 
 impl Drop for Scratch {
@@ -1707,6 +1713,59 @@ impl Runner {
         keyed_lock(&PROFILE_LOCKS, (self.data.clone(), integration.to_owned(), profile.to_owned()))
     }
 
+    /// How often this run's profile was wiped by now
+    /// ([`local_import::wipes_of`]).
+    fn wipes_now(&self, run: &IntegrationRunSpec) -> u64 {
+        local_import::wipes_of(self, run.integration_id.trim(), run.profile.trim())
+    }
+
+    /// Puts what a run that is over renewed of its profile's sign-in back in the
+    /// profile ([`CommitBack`]), under the profile's lock, and nothing of a
+    /// profile removed since. Never fails the run, which did what it did: why
+    /// nothing was put back is in the log alone.
+    ///
+    /// A removal holds that lock while it waits for every run it called off, this
+    /// one too: the lock is waited for only until then. A sign-in may hold it for
+    /// minutes, so the answer waits [`COMMIT_BACK_WAIT`] at most; what is to be
+    /// put back waits on.
+    async fn commit_back(&self, run: &IntegrationRunSpec, prepared: &mut Prepared, under_way: &owner_step::UnderWay) {
+        let Some(mut back) = prepared._scratch.as_mut().and_then(|folders| folders.commit_back.take()) else { return };
+        let lock_of = (run.integration_id.trim().to_owned(), run.profile.trim().to_owned());
+        let (runner, run, under_way) = (self.clone(), run.clone(), under_way.clone());
+        let removed = move |under_way: &owner_step::UnderWay, wipes: u64| under_way.called_off() || runner.wipes_now(&run) != wipes;
+        if removed(&under_way, back.wipes) {
+            return;
+        }
+        let looked = tokio::task::spawn_blocking(move || {
+            back.look();
+            back
+        });
+        let Ok(back) = looked.await else { return };
+        if back.files.is_empty() {
+            return;
+        }
+        let lock = self.profile_lock(&lock_of.0, &lock_of.1);
+        let writing = tokio::spawn(async move {
+            let turn = tokio::select! {
+                biased;
+                () = under_way.until_called_off() => return,
+                turn = lock.lock_owned() => turn,
+            };
+            if removed(&under_way, back.wipes) {
+                return;
+            }
+            // The turn goes with it: kept until it is written, whoever waits.
+            let _ = tokio::task::spawn_blocking(move || {
+                back.write();
+                drop(turn);
+            })
+            .await;
+        });
+        if tokio::time::timeout(COMMIT_BACK_WAIT, writing).await.is_err() {
+            tracing::debug!("a sign-in a call renewed waits for its profile's turn to be put back");
+        }
+    }
+
     /// `of` said of the count of orders waiting to change one profile; ones
     /// nobody counts or watches are let go of.
     fn wanted<T>(&self, integration: &str, profile: &str, of: impl FnOnce(&tokio::sync::watch::Sender<usize>) -> T) -> T {
@@ -2563,7 +2622,7 @@ impl Runner {
         let scratch = own_scratch(&self.data.join(DIR)).ok()?;
         let env = start_check_env(&self.path, &scratch.0, |name| std::env::var(name).ok());
         let cwd = scratch.0.clone();
-        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(RunFolders { _work: scratch, _settings: None, _short: None }), _browser: None, terminal: false, enter_on: None, under_way: None };
+        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(RunFolders { _work: scratch, _settings: None, _short: None, commit_back: None }), _browser: None, terminal: false, enter_on: None, under_way: None };
         let said = library_missing_said(at);
         bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await.err().filter(|why| *why == said)
     }
@@ -3851,9 +3910,14 @@ impl Runner {
         let base = apart.as_ref().map_or_else(|| dir.clone(), |settings| settings.0.clone());
         let base_text = base.to_str().ok_or("the run's folder is not UTF-8")?.to_owned();
         let prefix = if kept_apart { prefix_in(&base_text) } else { prefix };
-        if kept_apart {
+        let commit_back = if kept_apart {
+            // Read first: a profile removed from here on is never written in.
+            let wipes = self.wipes_now(run);
             bring_in(&run.integration_id, &root, &dir, &base)?;
-        }
+            CommitBack::of(&run.integration_id, wipes, &root, &dir, &base)?
+        } else {
+            None
+        };
 
         let mut env = passthrough_env(&self.path_for(run), |name| std::env::var(name).ok());
         // Empty host variables are dropped above; a manifest's `""` here is kept on purpose (an
@@ -4420,7 +4484,7 @@ impl Runner {
             }
             pill_proto::integrations_exec::terminal_enter_on_check(words).map_err(|why| format!("what {} prints before it waits for a key {why}", run.program))?;
         }
-        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(RunFolders { _work: scratch, _settings: Some(settings), _short: once }), _browser: browser.map(|(room, _)| room), terminal, enter_on, under_way: None })
+        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(RunFolders { _work: scratch, _settings: Some(settings), _short: once, commit_back }), _browser: browser.map(|(room, _)| room), terminal, enter_on, under_way: None })
     }
 
     /// One of the manifest's own setup commands for the owner on this
@@ -4627,6 +4691,11 @@ impl Runner {
         }
         let (cap, raw) = if raw_stdout { (EXEC_OUTPUT_DEFAULT, Raw::Bytes(raw_most)) } else { (max_output_bytes.clamp(1, EXEC_OUTPUT_MOST), Raw::Text) };
         let ended = bounded_fed(&prepared, wait, cap, false, stdin, raw).await;
+        // However it ended: a token is renewed before what it is for is done,
+        // and the one before it may be worth nothing by now.
+        if ended.as_ref().err().is_none_or(|why| refused_after_start(why)) {
+            self.commit_back(run, &mut prepared, &under_way).await;
+        }
         // One that never started wrote nothing there: why it did not start
         // is what is said, below.
         if let Some(path) = &private
@@ -5941,9 +6010,10 @@ fn cleared_mark(tool: &str) -> String {
 /// later start may put that back. Nor is there a mark while this binary is on
 /// trial after an update: the one it may be rolled back to lets calls from
 /// elsewhere write there again. The end of the trial makes it ([`trial_over`]).
-/// Says whether there was anything to clear.
+/// What another program holds on Windows is tried again for a moment first
+/// ([`patiently`]). Says whether there was anything to clear.
 fn clear_profiles(data: &Path, tool: &str, before: Before) -> Result<bool, String> {
-    clear_profiles_by(data, tool, before, |folder, root| remove_opened(folder, root, &mut None), |from, to| std::fs::rename(from, to))
+    clear_profiles_by(data, tool, before, |folder, root| remove_opened(folder, root, &mut None), |from, to| patiently(|| std::fs::rename(from, to)))
 }
 
 /// [`remove_written_folder`], one a run shut its owner out of opened up first on
@@ -6063,11 +6133,47 @@ fn remove_empty_folders(folder: &Path) -> std::io::Result<()> {
 ///
 /// Nothing is looked at by its path, as in [`bring_in_most`]. Heroku's and
 /// Netlify's stay unopened: whoever wrote one last, it names an account, and no
-/// program or server. GitHub's can name the server its token is sent to, so it is
-/// written anew with the sign-in alone ([`gh_hosts_anew`]), or moved like the rest
-/// where it is not one gh writes.
+/// program or server. Each in [`SIGN_IN_FILES`] can (GitHub's and GitLab's the
+/// server their token is sent to, GitLab's commands too), so it is written anew
+/// with the sign-in alone, or moved like the rest where it is not one its tool
+/// writes.
+///
+/// On Windows a file another program holds is tried again for a moment
+/// ([`patiently`]), before anything further up is moved in its stead
+/// ([`will_never_move`]).
 fn keep_brought_in(root: &Path, tool: &str, aside: &str) -> Result<(), String> {
-    keep_brought_in_by(root, tool, aside, &pill_platform::sealed_root::at::rename_between)
+    keep_brought_in_by(root, tool, aside, &|from, name, into, to| patiently(|| pill_platform::sealed_root::at::rename_between(from, name, into, to)))
+}
+
+/// How often what another program holds on Windows is tried, and how long is
+/// waited between two tries: an antivirus or an indexer lets go within that.
+const HELD_TRIES: usize = 10;
+const HELD_WAIT: Duration = Duration::from_millis(50);
+
+/// `done`, tried again for about half a second where Windows says another
+/// program is in the way ([`held_by_another`]). Elsewhere a file held open is
+/// moved all the same, and it is tried once.
+fn patiently(done: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    patiently_by(done, |err| cfg!(windows) && held_by_another(err), std::thread::sleep)
+}
+
+/// [`patiently`], where `passing` says which errors may pass, each waited for by
+/// `wait`.
+fn patiently_by(mut done: impl FnMut() -> std::io::Result<()>, passing: impl Fn(&std::io::Error) -> bool, mut wait: impl FnMut(Duration)) -> std::io::Result<()> {
+    for _ in 1..HELD_TRIES {
+        match done() {
+            Err(err) if passing(&err) => wait(HELD_WAIT),
+            over => return over,
+        }
+    }
+    done()
+}
+
+/// Whether it is what Windows says of a file another program has open:
+/// `ERROR_ACCESS_DENIED` (of one being deleted or replaced, which it says of one
+/// nobody may move too), `ERROR_SHARING_VIOLATION` or `ERROR_LOCK_VIOLATION`.
+fn held_by_another(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// Moves one name in a folder held open to one in another.
@@ -6078,7 +6184,6 @@ fn keep_brought_in_by(root: &Path, tool: &str, aside: &str, rename: RenameBetwee
     use pill_platform::sealed_root::at;
     let files: Vec<Vec<&str>> = BROUGHT_IN.iter().filter(|(id, _)| *id == tool).flat_map(|(_, brought)| *brought).filter(|bring| matches!(bring, Bring::File(_))).map(|bring| bring.rel().split('/').collect()).collect();
     let files: Vec<&[&str]> = files.iter().map(Vec::as_slice).collect();
-    let anew: Option<Anew> = (tool == "github").then_some(gh_hosts_anew);
     let (data, name) = root.parent().zip(root.file_name()).ok_or("its folder is not where it belongs")?;
     let held = at::open_path(data).and_then(|data| at::open_dir(&data, name)).map_err(|err| err.to_string())?;
     let profiles = at::open_dir(&held, PROFILES.as_ref()).map_err(|err| err.to_string())?;
@@ -6086,7 +6191,7 @@ fn keep_brought_in_by(root: &Path, tool: &str, aside: &str, rename: RenameBetwee
     let another = || format!("{tool}-{}", uuid::Uuid::new_v4().simple());
     let (mut failed, mut stuck) = (Vec::new(), false);
     for profile in at::names(&all).map_err(|err| err.to_string())? {
-        let mut moving = SettingAside { root: &held, aside, anew, rename, moved: false, signed_out: false };
+        let mut moving = SettingAside { root: &held, aside, tool, rename, moved: false, signed_out: false };
         let cleared = moving.clear(&all, &profile, Path::new(&profile), &files);
         let said = root.join(SET_ASIDE).join(aside).join(&profile);
         if moving.signed_out {
@@ -6100,7 +6205,7 @@ fn keep_brought_in_by(root: &Path, tool: &str, aside: &str, rename: RenameBetwee
         // none of it may be left to this machine's runs.
         if will_never_move(&err, cfg!(windows)) {
             let whole = another();
-            match (SettingAside { root: &held, aside: &whole, anew, rename, moved: false, signed_out: false }).set_aside(&all, &profile, Path::new(&profile)) {
+            match (SettingAside { root: &held, aside: &whole, tool, rename, moved: false, signed_out: false }).set_aside(&all, &profile, Path::new(&profile)) {
                 Ok(()) => {
                     tracing::warn!(tool, folder = %root.join(SET_ASIDE).join(&whole).join(&profile).display(), "an integration's profile could not be cleared with its sign-in kept, so all of it was moved out of every run's way: sign in to it again: {err}");
                     continue;
@@ -6138,7 +6243,8 @@ fn keep_brought_in_by(root: &Path, tool: &str, aside: &str, rename: RenameBetwee
 /// shut so that nobody may move it; and on Windows a name no Windows program may
 /// use, which a run can still make. Never what may pass: a full disk, or on
 /// Windows a file another program holds open (`ERROR_SHARING_VIOLATION`,
-/// `ERROR_LOCK_VIOLATION`).
+/// `ERROR_LOCK_VIOLATION`). Asked once [`patiently`] gave up: Windows's "access
+/// denied" is then no longer one that soon passes.
 fn will_never_move(err: &std::io::Error, windows: bool) -> bool {
     use std::io::ErrorKind::{InvalidInput, Other, PermissionDenied};
     /// Windows's `ERROR_ACCESS_DENIED`.
@@ -6152,37 +6258,46 @@ fn will_never_move(err: &std::io::Error, windows: bool) -> bool {
     }
 }
 
-/// What a file that stays is written anew as, by its text: none where that is
-/// not one its tool writes, and it does not stay.
-type Anew = fn(&str) -> Option<String>;
+/// Writes the plain file `name` of `dir` anew as `file` has it: a new `0600` file
+/// beside it, moved into its place. Says whether it was: one too large, not UTF-8
+/// or that its tool does not write is left as it is.
+fn write_anew(dir: &HeldDir, name: &std::ffi::OsStr, file: &SignInFile) -> std::io::Result<bool> {
+    let Some(bytes) = read_plain(dir, name, file.most)? else { return Ok(false) };
+    let Some(anew) = std::str::from_utf8(&bytes).ok().and_then(file.anew) else { return Ok(false) };
+    write_over(dir, name, &anew)?;
+    Ok(true)
+}
 
-/// Writes the plain file `name` of `dir` anew as `anew` has it: a new `0600` file
-/// beside it, moved into its place. Says whether it was: one too large
-/// ([`GH_HOSTS_MOST`]), not UTF-8 or that `anew` knows nothing of is left as it is.
-fn write_anew(dir: &HeldDir, name: &std::ffi::OsStr, anew: Anew) -> std::io::Result<bool> {
+/// What is in the plain file `name` of `dir`: none where it is anything else, has
+/// more than one name, or is larger than `most`. Never waiting, never through a
+/// link, and held to what was opened, as in [`Bringing::copy_file`].
+fn read_plain(dir: &HeldDir, name: &std::ffi::OsStr, most: u64) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
     use pill_platform::sealed_root::at::{self, Kind, OpenFile};
-    use std::io::{Read, Write};
-    let mut bytes = zeroize::Zeroizing::new(Vec::new());
-    {
-        // Never waiting, and held to what was opened, as in [`Bringing::copy_file`].
-        let file = at::open_file(dir, name, OpenFile::read().nonblocking())?;
-        let held = at::fstat(&file)?;
-        if held.kind != Kind::File || held.links > 1 {
-            return Ok(false);
-        }
-        file.take(GH_HOSTS_MOST + 1).read_to_end(&mut bytes)?;
+    use std::io::Read;
+    let file = at::open_file(dir, name, OpenFile::read().nonblocking())?;
+    let held = at::fstat(&file)?;
+    if held.kind != Kind::File || held.links > 1 || held.len > most {
+        return Ok(None);
     }
-    if bytes.len() as u64 > GH_HOSTS_MOST {
-        return Ok(false);
-    }
-    let Some(text) = std::str::from_utf8(&bytes).ok().and_then(anew).map(zeroize::Zeroizing::new) else { return Ok(false) };
+    // Room for all of it at once: one grown would leave a copy behind.
+    let room = usize::try_from(held.len).unwrap_or_default() + 1;
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(room));
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= most).then_some(bytes))
+}
+
+/// Puts `bytes` in the place of the file `name` of `dir`, whole or not at all: a
+/// new `0600` file beside it, on the disk before it is moved into its place.
+fn write_over(dir: &HeldDir, name: &std::ffi::OsStr, bytes: &[u8]) -> std::io::Result<()> {
+    use pill_platform::sealed_root::at::{self, OpenFile};
+    use std::io::Write;
     let fresh = std::ffi::OsString::from(format!(".pill-{}", uuid::Uuid::new_v4().simple()));
-    let written = at::open_file(dir, &fresh, OpenFile::create_new(0o600)).and_then(|mut out| out.write_all(text.as_bytes()).and_then(|()| out.sync_all()));
-    if let Err(err) = written.and_then(|()| at::rename(dir, &fresh, name)) {
+    let written = at::open_file(dir, &fresh, OpenFile::create_new(0o600)).and_then(|mut out| out.write_all(bytes).and_then(|()| out.sync_all()));
+    if let Err(err) = written.and_then(|()| patiently(|| at::rename(dir, &fresh, name))) {
         let _ = at::remove_file(dir, &fresh);
         return Err(err);
     }
-    Ok(true)
+    Ok(())
 }
 
 /// A profile whose files [`keep_brought_in`] moves into `aside`, a folder in
@@ -6191,18 +6306,20 @@ struct SettingAside<'a> {
     /// The node's folder of integrations.
     root: &'a HeldDir,
     aside: &'a str,
-    /// How each file that stays is written anew ([`write_anew`]), if it is.
-    anew: Option<Anew>,
+    /// Whose it is: each file of it that stays is written anew as
+    /// [`SIGN_IN_FILES`] says, if it does ([`write_anew`]).
+    tool: &'a str,
     rename: RenameBetween<'a>,
     /// Whether anything was moved.
     moved: bool,
-    /// Whether a file that would have stayed was, as `anew` made nothing of it.
+    /// Whether a file the person is signed in by was, as it is not one its tool
+    /// writes.
     signed_out: bool,
 }
 
 impl SettingAside<'_> {
     /// Moves all in `name` of `dir` (`at`, in the tool's folder) but `files`,
-    /// each by its parts from there and written anew if `anew` says how, and
+    /// each by its parts from there and written anew where its tool's is, and
     /// deletes it where nothing stays. Says whether something does.
     fn clear(&mut self, dir: &HeldDir, name: &std::ffi::OsStr, at: &Path, files: &[&[&str]]) -> std::io::Result<bool> {
         use pill_platform::sealed_root::{at as sealed, at::Kind, is_not_empty};
@@ -6220,11 +6337,13 @@ impl SettingAside<'_> {
             let (now, at) = (sealed::stat(&folder, &entry)?, at.join(&entry));
             match now.kind {
                 Kind::File if file && now.links <= 1 => {
-                    if self.anew.map_or(Ok(true), |anew| write_anew(&folder, &entry, anew))? {
+                    // `at` has the profile's own name first.
+                    let written = at.components().skip(1).map(|part| part.as_os_str().to_str()).collect::<Option<Vec<_>>>().and_then(|parts| sign_in_file(self.tool, &parts.join("/")));
+                    if written.map_or(Ok(true), |file| write_anew(&folder, &entry, file))? {
                         stays = true;
                     } else {
                         self.set_aside(&folder, &entry, &at)?;
-                        self.signed_out = true;
+                        self.signed_out |= written.is_some_and(|file| file.auth);
                     }
                 }
                 Kind::Dir if on_the_way => stays |= self.clear(&folder, &entry, &at, &inner)?,
@@ -9864,7 +9983,9 @@ fn has_own_home(system: bool, run: &IntegrationRunSpec) -> bool {
 /// its profile: a test names those, each with its reason
 /// (`every_cli_with_no_sign_in_is_kept_apart_or_says_why_not`). Of those with
 /// one, each whose calls never write it anew: kept outside the profile
-/// ([`SECRETS`]), or in a file there its calls only read. Another test names
+/// ([`SECRETS`]), or in a file there its calls only read; and each whose calls do
+/// (a refresh token good for one use), where Pill puts what they renewed, and
+/// that alone, back in the profile ([`CommitBack`]). Another test names
 /// the rest (`every_credentialed_cli_is_kept_apart_or_says_why_not`). What a tool
 /// downloads to run (Playwright's browsers, Foundry's compilers) is no such
 /// reason: a call from elsewhere may start none of it, only replace it. What the
@@ -9876,11 +9997,13 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("alibaba-cloud", Before::SetAside),
     ("auto-editor", Before::SetAside),
     ("aws", Before::SetAside),
+    ("azure", Before::KeepBroughtIn),
     ("beancount", Before::SetAside),
     ("betterleaks", Before::SetAside),
     ("bruno", Before::SetAside),
     ("cadquery", Before::SetAside),
     ("citeurl", Before::SetAside),
+    ("cloudflare", Before::KeepBroughtIn),
     ("conftest", Before::SetAside),
     ("cosign", Before::SetAside),
     ("diff-pdf", Before::SetAside),
@@ -9891,6 +10014,7 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("figma-code-connect", Before::SetAside),
     ("foundry", Before::SetAside),
     ("github", Before::KeepBroughtIn),
+    ("gitlab", Before::KeepBroughtIn),
     ("gltf-tools", Before::SetAside),
     ("helm", Before::SetAside),
     ("heroku", Before::KeepBroughtIn),
@@ -9926,9 +10050,11 @@ const KEPT_APART: &[(&str, Before)] = &[
     ("sanity", Before::SetAside),
     ("scancode-toolkit", Before::SetAside),
     ("seqkit", Before::SetAside),
+    ("shopify", Before::KeepBroughtIn),
     ("squawk", Before::SetAside),
     ("tailscale", Before::SetAside),
     ("tesseract-ocr", Before::SetAside),
+    ("vercel", Before::KeepBroughtIn),
     ("vhs", Before::SetAside),
     ("whisper-cpp", Before::SetAside),
     ("wp-cli", Before::SetAside),
@@ -9949,8 +10075,9 @@ enum Before {
     /// it ([`remove_empty_folders`]).
     SetAside,
     /// The same, but for the files [`BROUGHT_IN`] names, which stay where they
-    /// are, GitHub's written anew ([`keep_brought_in`]): those of a tool whose sign-in is in its
-    /// profile, which would otherwise have to be made again.
+    /// are, those in [`SIGN_IN_FILES`] written anew ([`keep_brought_in`]): those
+    /// of a tool whose sign-in is in its profile, which would otherwise have to be
+    /// made again.
     KeepBroughtIn,
 }
 
@@ -9980,15 +10107,27 @@ impl Bring {
 /// What of its profile's folder a call kept from that ([`KEPT_APART`]) is given
 /// a copy of ([`bring_in`]), by tool: what the person set up there and its calls
 /// need. Never a program or anything a tool runs: what this machine's own runs
-/// made, as no call from elsewhere writes there. A file named for another system
-/// is not there, and left out.
+/// made, as no call from elsewhere writes there; of a sign-in its calls renew,
+/// what Pill made sure is that sign-in and no more ([`CommitBack`]). A file named
+/// for another system is not there, and left out.
 const BROUGHT_IN: &[(&str, &[Bring])] = &[
+    // Its tokens, and which subscriptions they are for. Never the answers it keeps
+    // beside them (`msal_http_cache.bin`), which load as Python objects and so run
+    // what they say, its clouds (`clouds.config`), which name the servers a token
+    // is sent to, its `config` nor its extensions.
+    ("azure", &[Bring::File("azure/msal_token_cache.json"), Bring::File("azure/azureProfile.json")]),
+    // Its sign-in.
+    ("cloudflare", &[Bring::File("config/cloudflare/config/default.json")]),
     // The registries it is signed in to (`cosign login`).
     ("cosign", &[Bring::File("config/docker/config.json")]),
     // Its sign-in alone, its token in it (`--insecure-storage`). It can name the
     // server that is sent to (`api_host`): see [`gh_hosts_anew`]. Never its
     // `config.yml`, whose aliases run shell commands, nor its extensions.
     ("github", &[Bring::File("hosts.yml")]),
+    // Its settings, its sign-ins in them. They can name the commands it runs, and
+    // the server a token is sent to: see [`glab_read`]. Never its aliases
+    // (`aliases.yml`), which run shell commands.
+    ("gitlab", &[Bring::File("config.yml")]),
     // Its sign-in: the token, which `heroku login` alone writes, on Windows in
     // the second; the third, only the account it is of. Never its plugins nor
     // its own updates, beside that one.
@@ -9998,6 +10137,12 @@ const BROUGHT_IN: &[(&str, &[Bring])] = &[
     ("netlify", &[Bring::File("config/netlify/config.json"), Bring::File("home/Library/Preferences/netlify/config.json"), Bring::File("home/AppData/Roaming/netlify/Config/config.json")]),
     // Its settings, and the fonts and certificates installed for it.
     ("pdfcpu", &[Bring::File("pdfcpu/config.yml"), Bring::Dir("pdfcpu/fonts"), Bring::Dir("pdfcpu/certs")]),
+    // The stores it is signed in to.
+    ("shopify", &[Bring::File("config/shopify-cli-store-nodejs/config.json")]),
+    // Its sign-in, on its own or bound to a key of this machine's, and the team it
+    // works in. The last can name the server a token is sent to and a program it
+    // runs: see [`vercel_settings_anew`].
+    ("vercel", &[Bring::File("auth.json"), Bring::File("credentials.json"), Bring::File("config.json")]),
 ];
 
 /// The most of [`BROUGHT_IN`] one call is given: bytes, then files and folders,
@@ -10011,8 +10156,9 @@ const BROUGHT_IN_DEEPEST: usize = 16;
 /// `dir` into `base`, the run's own, at the same places. Both are in `root`, the
 /// node's folder of integrations. What is not there is left out. Plain files
 /// alone, each `0600`: a link on the way or in its place, a hard link or anything
-/// else refuses the call, as more than [`BROUGHT_IN_MOST`] does. Nothing is ever
-/// copied back, and no path of this machine's is in what the caller is told.
+/// else refuses the call, as more than [`BROUGHT_IN_MOST`] does. Nothing of it is
+/// copied back but a sign-in the call renewed ([`CommitBack`]), and no path of this
+/// machine's is in what the caller is told.
 fn bring_in(id: &str, root: &Path, dir: &Path, base: &Path) -> Result<(), String> {
     bring_in_most(id, root, dir, base, BROUGHT_IN_MOST)
 }
@@ -10194,6 +10340,609 @@ impl Bringing<'_> {
         self.bytes = self.bytes.checked_sub(copied).ok_or_else(|| too_much(self))?;
         Ok(())
     }
+}
+
+// ------------------------------------- sign-ins a call kept apart may renew
+
+/// One of the files [`BROUGHT_IN`] names that could say more than who is signed
+/// in (a server to send a token to, a command to run): what alone may stay in it.
+struct SignInFile {
+    /// The tool's catalog id, and where it is in its profile's folder.
+    tool: &'static str,
+    rel: &'static str,
+    /// The most of it read, and put back, in bytes.
+    most: u64,
+    /// Whether the person is signed in by it: not by the team a call works in.
+    auth: bool,
+    anew: Anew,
+    /// How what a call from elsewhere renewed in it is told from all else it may
+    /// have written there; none where its calls renew nothing in it.
+    renew: Option<Renew>,
+}
+
+/// What a file that stays is written anew as, by its text: none where that is
+/// not one its tool writes, and it does not stay.
+type Anew = fn(&str) -> Option<zeroize::Zeroizing<Vec<u8>>>;
+
+/// What goes in the place of a file, by its text as a call was given it and as
+/// the call left it.
+type Renew = fn(&str, &str) -> Renewed;
+
+enum Renewed {
+    /// Nothing: no token in it is another, however it is written now.
+    Same,
+    Anew(zeroize::Zeroizing<Vec<u8>>),
+    /// Nothing: what the call left is no renewal of that sign-in. A CLI empties
+    /// its own file once a renewal is refused, which may only mean that another
+    /// run renewed the token first.
+    Refused,
+}
+
+const SIGN_IN_FILES: &[SignInFile] = &[
+    SignInFile { tool: "azure", rel: "azure/msal_token_cache.json", most: 4 * 1024 * 1024, auth: true, anew: |text| azure_tokens_read(text)?.json(text.len()), renew: Some(|was, now| renewed_whole(was, now, azure_tokens_read, azure_tokens_still)) },
+    SignInFile { tool: "azure", rel: "azure/azureProfile.json", most: 1024 * 1024, auth: true, anew: azure_profile_anew, renew: None },
+    SignInFile { tool: "cloudflare", rel: "config/cloudflare/config/default.json", most: 256 * 1024, auth: true, anew: |text| cloudflare_read(text)?.json(text.len()), renew: Some(|was, now| renewed_whole(was, now, cloudflare_read, cloudflare_still)) },
+    SignInFile { tool: "github", rel: GH_HOSTS_FILE, most: GH_HOSTS_MOST, auth: true, anew: |text| gh_hosts_anew(text).map(|anew| zeroize::Zeroizing::new(anew.into_bytes())), renew: None },
+    SignInFile { tool: "gitlab", rel: "config.yml", most: 256 * 1024, auth: true, anew: |text| glab_read(text)?.yaml(text.len()), renew: Some(glab_renewed) },
+    SignInFile { tool: "shopify", rel: "config/shopify-cli-store-nodejs/config.json", most: 512 * 1024, auth: true, anew: |text| shopify_read(text)?.json(text.len()), renew: Some(shopify_renewed) },
+    SignInFile { tool: "vercel", rel: "auth.json", most: 256 * 1024, auth: true, anew: |text| vercel_read(text)?.json(text.len()), renew: Some(|was, now| renewed_whole(was, now, vercel_read, vercel_still)) },
+    SignInFile { tool: "vercel", rel: "credentials.json", most: 256 * 1024, auth: true, anew: |text| vercel_bound_read(text)?.json(text.len()), renew: Some(|was, now| renewed_whole(was, now, vercel_bound_read, vercel_still)) },
+    SignInFile { tool: "vercel", rel: "config.json", most: 64 * 1024, auth: false, anew: vercel_settings_anew, renew: None },
+];
+
+fn sign_in_file(tool: &str, rel: &str) -> Option<&'static SignInFile> {
+    SIGN_IN_FILES.iter().find(|file| file.tool == tool && file.rel == rel)
+}
+
+type JsonObject = serde_json::Map<String, Value>;
+
+/// A file of sign-ins as read, an object, every text in it zeroed as it goes.
+struct Wiped(Value);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe_value(&mut self.0);
+    }
+}
+
+fn wipe_value(value: &mut Value) {
+    match value {
+        Value::String(text) => local_import::wipe(text),
+        Value::Array(all) => all.iter_mut().for_each(wipe_value),
+        Value::Object(all) => all.values_mut().for_each(wipe_value),
+        _ => {}
+    }
+}
+
+impl Wiped {
+    /// The object in `text`, past the mark some editors and .NET programs begin
+    /// one with.
+    fn read(text: &str) -> Option<Wiped> {
+        let all = Wiped(serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()?);
+        all.0.is_object().then_some(all)
+    }
+
+    /// [`keep`] in the object itself.
+    fn keep(&mut self, allowed: &[(&str, Fits)]) {
+        if let Value::Object(all) = &mut self.0 {
+            keep(all, allowed);
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.get(name).is_some()
+    }
+
+    /// The object `name` in it, or none.
+    fn inner(&mut self, name: &str) -> Option<&mut JsonObject> {
+        self.0.get_mut(name)?.as_object_mut()
+    }
+
+    /// As its tool reads it, in a buffer with room for a file of `len` bytes
+    /// written anew: one grown would leave a copy behind.
+    fn json(&self, len: usize) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let mut out = zeroize::Zeroizing::new(Vec::with_capacity(2 * len + 4096));
+        serde_json::to_writer(&mut *out, &self.0).ok()?;
+        Some(out)
+    }
+
+    fn yaml(&self, len: usize) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let mut out = zeroize::Zeroizing::new(Vec::with_capacity(2 * len + 4096));
+        serde_yaml_ng::to_writer(&mut *out, &self.0).ok()?;
+        Some(out)
+    }
+}
+
+/// Whether a value is what its name may hold.
+type Fits = fn(&Value) -> bool;
+
+/// Keeps what `allowed` names in `of`, where it fits, and nothing else.
+fn keep(of: &mut JsonObject, allowed: &[(&str, Fits)]) {
+    keep_where(of, |name, value| allowed.iter().any(|(known, fits)| *known == name && fits(value)));
+}
+
+/// Keeps what `fits` in `of`; what does not is zeroed.
+fn keep_where(of: &mut JsonObject, mut fits: impl FnMut(&str, &mut Value) -> bool) {
+    of.retain(|name, value| {
+        let stays = fits(name, value);
+        if !stays {
+            wipe_value(value);
+        }
+        stays
+    });
+}
+
+/// A token, an id: text with something in it, all on one line.
+fn is_word(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| !text.is_empty() && !text.contains(char::is_control))
+}
+
+fn are_texts(value: &Value) -> bool {
+    value.as_array().is_some_and(|all| all.iter().all(Value::is_string))
+}
+
+fn has_entries(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_object).is_some_and(|all| !all.is_empty())
+}
+
+/// Whether a token may be sent to a server of this name: a plain host's, with no
+/// port, path or user in it.
+fn is_plain_host(host: &str) -> bool {
+    (1..=253).contains(&host.len()) && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) && !host.starts_with(['.', '-']) && !host.contains("..")
+}
+
+/// [`Renew`] of a file that is one sign-in: `read` is what may be in it, and
+/// `still` whether the second is the first renewed.
+fn renewed_whole(was: &str, now: &str, read: fn(&str) -> Option<Wiped>, still: fn(&Wiped, &Wiped) -> bool) -> Renewed {
+    let (Some(before), Some(after)) = (read(was), read(now)) else { return Renewed::Refused };
+    if before.0 == after.0 {
+        return Renewed::Same;
+    }
+    if !still(&before, &after) {
+        return Renewed::Refused;
+    }
+    after.json(now.len()).map_or(Renewed::Refused, Renewed::Anew)
+}
+
+/// Puts each of `fields` there is in `now` in the place of `was`'s, where `now`
+/// is that sign-in still: none where its `refresh` token went, as it does once a
+/// renewal is refused. Says whether any was another.
+fn renew_fields(was: &mut JsonObject, now: &mut JsonObject, refresh: &str, fields: &[&str]) -> Option<bool> {
+    if was.contains_key(refresh) && !now.contains_key(refresh) {
+        return None;
+    }
+    let mut another = false;
+    for field in fields {
+        let Some(fresh) = now.remove(*field) else { continue };
+        another |= was.get(*field) != Some(&fresh);
+        if let Some(mut old) = was.insert((*field).to_owned(), fresh) {
+            wipe_value(&mut old);
+        }
+    }
+    Some(another)
+}
+
+/// What becomes of a file with more than one sign-in in it: put back where any
+/// was renewed (`another`), each other as it was.
+fn renewed_parts(another: bool, refused: bool, text: impl FnOnce() -> Option<zeroize::Zeroizing<Vec<u8>>>) -> Renewed {
+    match (another, refused) {
+        (true, _) => text().map_or(Renewed::Refused, Renewed::Anew),
+        (false, true) => Renewed::Refused,
+        (false, false) => Renewed::Same,
+    }
+}
+
+/// What the Azure CLI's token cache (MSAL's) may hold: its sections, by name, and
+/// in those of tokens each that has one.
+fn azure_tokens_read(text: &str) -> Option<Wiped> {
+    let mut all = Wiped::read(text)?;
+    all.keep(&[("AccessToken", Value::is_object), ("RefreshToken", Value::is_object), ("IdToken", Value::is_object), ("Account", Value::is_object), ("AppMetadata", Value::is_object), ("AccountMetadata", Value::is_object)]);
+    for section in ["AccessToken", "RefreshToken", "IdToken"] {
+        if let Some(tokens) = all.inner(section) {
+            keep_where(tokens, |_, token| token.get("secret").is_some_and(is_word));
+        }
+    }
+    ["RefreshToken", "AccessToken", "Account"].iter().any(|section| has_entries(all.0.get(*section))).then_some(all)
+}
+
+/// Each account and refresh token is there still, renewed in its place or not:
+/// the CLI takes out one Microsoft refuses, and one a call added is beside them.
+fn azure_tokens_still(was: &Wiped, now: &Wiped) -> bool {
+    let names = |all: &Wiped, section: &str| all.0.get(section).and_then(Value::as_object).map(|all| all.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let stay = |section: &str| {
+        let after = names(now, section);
+        names(was, section).iter().all(|name| after.contains(name))
+    };
+    stay("RefreshToken") && stay("Account") && ["AccessToken", "RefreshToken"].iter().any(|section| has_entries(now.0.get(*section)))
+}
+
+/// The Azure CLI's subscriptions: which there are and which is its default. No
+/// token is in it.
+fn azure_profile_anew(text: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let mut all = Wiped::read(text)?;
+    all.keep(&[("installationId", Value::is_string), ("subscriptions", |all| all.as_array().is_some_and(|all| all.iter().all(Value::is_object)))]);
+    all.json(text.len())
+}
+
+/// What `cf`'s sign-in may hold: an account's token and how it is renewed, or an
+/// API token.
+fn cloudflare_read(text: &str) -> Option<Wiped> {
+    let mut all = Wiped::read(text)?;
+    all.keep(&[("oauth_token", is_word), ("refresh_token", is_word), ("expiration_time", Value::is_string), ("scopes", are_texts), ("api_token", is_word)]);
+    (all.has("oauth_token") || all.has("api_token")).then_some(all)
+}
+
+/// An API token is never renewed: another is another sign-in.
+fn cloudflare_still(was: &Wiped, now: &Wiped) -> bool {
+    now.has("oauth_token") && (now.has("refresh_token") || !was.has("refresh_token")) && was.0.get("api_token") == now.0.get("api_token")
+}
+
+/// What glab's `config.yml` may hold: its hosts, each with its sign-in. Nothing
+/// else of it: glab runs the commands it names (`editor`, `browser`, `glab_pager`,
+/// a `custom_headers`' `valueFromCommand`, another CLI's path), and sends the
+/// token to the server `api_host` names, past the certificates `ca_cert` does.
+fn glab_read(text: &str) -> Option<Wiped> {
+    // Versions of glab wrote a token under a tag that says it is none.
+    let mut plain = zeroize::Zeroizing::new(String::with_capacity(text.len()));
+    for (n, part) in text.split(": !!null ").enumerate() {
+        plain.push_str(if n == 0 { "" } else { ": " });
+        plain.push_str(part);
+    }
+    // First as YAML: one that says a thing twice is refused, as glab takes the
+    // first and JSON the last.
+    let all: serde_yaml_ng::Value = serde_yaml_ng::from_str(&plain).ok()?;
+    let mut all = Wiped(serde_yaml_ng::from_value(all).ok()?);
+    all.keep(&[("version", |version| version.is_string() || version.is_number()), ("hosts", Value::is_object), ("host", is_word)]);
+    let hosts = all.inner("hosts")?;
+    keep_where(hosts, |host, of| is_plain_host(host) && of.as_object_mut().is_some_and(glab_host_read));
+    if hosts.is_empty() {
+        return None;
+    }
+    let known = all.0.get("host").and_then(Value::as_str).is_some_and(|host| all.0["hosts"].get(host).is_some());
+    if !known && let Value::Object(all) = &mut all.0 {
+        all.remove("host");
+    }
+    Some(all)
+}
+
+/// Keeps what may be in one of them, and says whether there is a token in it.
+fn glab_host_read(of: &mut JsonObject) -> bool {
+    for (name, value) in of.iter_mut() {
+        // glab reads each as the text it is.
+        if let Value::Number(number) = value {
+            *value = Value::String(number.to_string());
+        }
+        if name == "is_oauth2"
+            && let Some(said) = value.as_str().and_then(|said| said.parse().ok())
+        {
+            *value = Value::Bool(said);
+        }
+    }
+    keep(
+        of,
+        &[
+            ("token", is_word),
+            ("is_oauth2", Value::is_boolean),
+            ("oauth2_refresh_token", is_word),
+            ("oauth2_expiry_date", is_word),
+            ("oauth2_issuing_client_id", is_word),
+            ("user", is_word),
+            ("api_protocol", |protocol| matches!(protocol.as_str(), Some("https" | "http"))),
+            ("git_protocol", |protocol| matches!(protocol.as_str(), Some("https" | "ssh"))),
+            ("job_token", is_word),
+        ],
+    );
+    of.contains_key("token")
+}
+
+/// Of the hosts there were, alone, and their tokens alone.
+fn glab_renewed(was: &str, now: &str) -> Renewed {
+    let (Some(mut before), Some(mut after)) = (glab_read(was), glab_read(now)) else { return Renewed::Refused };
+    let (mut another, mut refused) = (false, false);
+    for (host, of) in before.inner("hosts").into_iter().flatten() {
+        let fresh = after.inner("hosts").and_then(|hosts| hosts.get_mut(host)?.as_object_mut());
+        let renewed = of.as_object_mut().zip(fresh).and_then(|(of, fresh)| renew_fields(of, fresh, "oauth2_refresh_token", &["token", "is_oauth2", "oauth2_refresh_token", "oauth2_expiry_date", "oauth2_issuing_client_id"]));
+        another |= renewed == Some(true);
+        refused |= renewed.is_none();
+    }
+    renewed_parts(another, refused, || before.yaml(was.len() + now.len()))
+}
+
+/// What a store's own sign-ins are kept under in the Shopify CLI's file, the
+/// store's host after it: the id of the app they are made for.
+const SHOPIFY_STORE: &str = "7e9cb568cfd431c538f36d1ad3f2b4f6::";
+
+/// What that file may hold: each store's sign-ins, by user, and which of them is
+/// in use.
+fn shopify_read(text: &str) -> Option<Wiped> {
+    let mut all = Wiped::read(text)?;
+    if let Value::Object(all) = &mut all.0 {
+        keep_where(all, |name, value| match name.strip_prefix(SHOPIFY_STORE) {
+            Some(store) => is_plain_host(store) && value.as_object_mut().is_some_and(|of| shopify_store_read(store, of)),
+            None => name == "cliInstanceId" && value.is_string(),
+        });
+    }
+    all.0.as_object()?.keys().any(|name| name.starts_with(SHOPIFY_STORE)).then_some(all)
+}
+
+/// Keeps what may be of `store`, and says whether the sign-in in use is there:
+/// the CLI takes a store without one out.
+fn shopify_store_read(store: &str, of: &mut JsonObject) -> bool {
+    keep(of, &[("currentUserId", is_word), ("sessionsByUserId", Value::is_object)]);
+    if let Some(Value::Object(sessions)) = of.get_mut("sessionsByUserId") {
+        keep_where(sessions, |user, session| session.as_object_mut().is_some_and(|session| shopify_session_read(store, user, session)));
+    }
+    of.get("currentUserId").and_then(Value::as_str).is_some_and(|user| of.get("sessionsByUserId").is_some_and(|sessions| sessions.get(user).is_some()))
+}
+
+fn shopify_session_read(store: &str, user: &str, session: &mut JsonObject) -> bool {
+    keep(
+        session,
+        &[
+            ("store", is_word),
+            ("clientId", is_word),
+            ("userId", is_word),
+            ("accessToken", is_word),
+            ("scopes", are_texts),
+            ("acquiredAt", is_word),
+            ("refreshToken", is_word),
+            ("expiresAt", is_word),
+            ("refreshTokenExpiresAt", is_word),
+            ("associatedUser", Value::is_object),
+            ("kind", is_word),
+            ("preview", Value::is_object),
+        ],
+    );
+    if let Some(Value::Object(person)) = session.get_mut("associatedUser") {
+        keep(person, &[("id", Value::is_number), ("email", Value::is_string), ("firstName", Value::is_string), ("lastName", Value::is_string), ("accountOwner", Value::is_boolean)]);
+    }
+    if let Some(Value::Object(preview)) = session.get_mut("preview") {
+        keep(
+            preview,
+            &[
+                ("shopId", |id| id.is_string() || id.is_number()),
+                ("name", Value::is_string),
+                ("createdAt", Value::is_string),
+                ("placeholderAccountUuid", Value::is_string),
+                ("country", Value::is_string),
+                ("accessUrl", |url| is_word(url) && url.as_str().is_some_and(|url| url.starts_with("https://"))),
+            ],
+        );
+    }
+    let says = |name: &str, what: &str| session.get(name).and_then(Value::as_str) == Some(what);
+    says("store", store) && says("userId", user) && session.contains_key("accessToken")
+}
+
+/// Of the stores and users there were, alone, and their tokens alone: the CLI
+/// takes a store out once Shopify answers it with a 401.
+fn shopify_renewed(was: &str, now: &str) -> Renewed {
+    let (Some(mut before), Some(mut after)) = (shopify_read(was), shopify_read(now)) else { return Renewed::Refused };
+    let (mut another, mut refused) = (false, false);
+    for (store, of) in before.0.as_object_mut().into_iter().flatten().filter(|(name, _)| name.starts_with(SHOPIFY_STORE)) {
+        for (user, session) in of.get_mut("sessionsByUserId").and_then(Value::as_object_mut).into_iter().flatten() {
+            let fresh = after.inner(store).and_then(|of| of.get_mut("sessionsByUserId")?.get_mut(user)?.as_object_mut());
+            let renewed = session.as_object_mut().zip(fresh).and_then(|(session, fresh)| renew_fields(session, fresh, "refreshToken", &["accessToken", "scopes", "acquiredAt", "refreshToken", "expiresAt", "refreshTokenExpiresAt"]));
+            another |= renewed == Some(true);
+            refused |= renewed.is_none();
+        }
+    }
+    renewed_parts(another, refused, || before.json(was.len() + now.len()))
+}
+
+/// What Vercel's sign-in may hold: its token and how it is renewed.
+fn vercel_read(text: &str) -> Option<Wiped> {
+    let mut all = Wiped::read(text)?;
+    all.keep(&[
+        ("token", is_word),
+        ("refreshToken", is_word),
+        ("expiresAt", Value::is_number),
+        ("skipWrite", Value::is_boolean),
+        ("userId", is_word),
+        ("// Note", Value::is_string),
+        ("// Docs", Value::is_string),
+        ("dpop", Value::is_object),
+        ("tokenType", is_word),
+        ("scope", Value::is_string),
+    ]);
+    let bound = all.inner("dpop").is_some_and(vercel_key_read);
+    if !bound
+        && let Value::Object(all) = &mut all.0
+        && let Some(mut key) = all.remove("dpop")
+    {
+        wipe_value(&mut key);
+    }
+    (all.has("token") || all.has("refreshToken")).then_some(all)
+}
+
+/// Its sign-in that a key of this machine's goes with, in a file of its own.
+fn vercel_bound_read(text: &str) -> Option<Wiped> {
+    vercel_read(text).filter(|all| all.has("dpop"))
+}
+
+/// Keeps what may be in the key a token is bound to, and says whether one is
+/// there: as it is, or sealed by this machine's own hardware. A public key's two
+/// halves, and the private one in one of those ways; no path, program or address.
+fn vercel_key_read(dpop: &mut JsonObject) -> bool {
+    keep(dpop, &[("key", Value::is_object)]);
+    let Some(Value::Object(key)) = dpop.get_mut("key") else { return false };
+    keep(
+        key,
+        &[
+            ("kty", |kind| kind.as_str() == Some("EC")),
+            ("crv", |curve| curve.as_str() == Some("P-256")),
+            ("x", is_word),
+            ("y", is_word),
+            ("d", is_word),
+            ("secureEnclave", is_word),
+            ("tpm", is_word),
+            ("tpmPublic", is_word),
+            ("sealed", is_word),
+        ],
+    );
+    let has = |name: &str| key.contains_key(name);
+    ["kty", "crv", "x", "y"].into_iter().all(has) && (has("d") || has("sealed") && ["secureEnclave", "tpm", "tpmPublic"].into_iter().any(has))
+}
+
+/// The same person's, with all it is renewed by: the CLI empties the file once a
+/// renewal is refused.
+fn vercel_still(was: &Wiped, now: &Wiped) -> bool {
+    let stays = |name: &str| now.has(name) || !was.has(name);
+    let same_person = was.0.get("userId").is_none_or(|user| now.0.get("userId").is_none_or(|now| now == user));
+    now.has("token") && stays("refreshToken") && stays("dpop") && same_person && was.0.get("skipWrite") == now.0.get("skipWrite")
+}
+
+/// Vercel's settings but for the team it works in, and how it signs in: none that
+/// names the server its token is sent to (`api`), a program it runs in its own
+/// place (`nativeBinary`), or that has it update itself. Nobody is signed in by
+/// it, so one with nothing left in it stays too.
+fn vercel_settings_anew(text: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let mut all = Wiped::read(text)?;
+    all.keep(&[("currentTeam", is_word), ("dpopLogin", Value::is_boolean), ("// Note", Value::is_string), ("// Docs", Value::is_string)]);
+    all.json(text.len())
+}
+
+/// How long a call's answer waits for what it renewed to be put back
+/// ([`Runner::commit_back`]).
+const COMMIT_BACK_WAIT: Duration = Duration::from_secs(10);
+
+/// The sign-in a call kept apart was given a copy of and may renew
+/// ([`SIGN_IN_FILES`]). Its CLI writes the renewed one in the run's own folder,
+/// and the token before it is often worth nothing by then: so once the run is
+/// over, what it renewed goes in the profile's file, and nothing else it wrote.
+///
+/// The run may be anyone's, and may have written anything there. So its file is
+/// read as [`read_plain`] does, and only what its tool's [`Renew`] makes of it is
+/// put back: that sign-in, its tokens renewed, never one taken out. And only where
+/// the profile's file is still, byte for byte, what the run was given: a sign-in
+/// made meanwhile, or another run's renewal, stays. No file is ever made that was
+/// not there, so none of a profile removed is.
+struct CommitBack {
+    tool: &'static str,
+    /// How often the profile had been wiped before its files were copied.
+    wipes: u64,
+    /// The node's folder of integrations; in it, the profile's and the run's own.
+    root: PathBuf,
+    profile: PathBuf,
+    run: PathBuf,
+    files: Vec<GivenSignIn>,
+}
+
+struct GivenSignIn {
+    file: &'static SignInFile,
+    /// As the run was given it.
+    was: zeroize::Zeroizing<Vec<u8>>,
+    /// What goes in its place ([`CommitBack::look`]).
+    anew: zeroize::Zeroizing<Vec<u8>>,
+}
+
+impl CommitBack {
+    /// What of the copies [`bring_in`] made for the tool `id` in `base` may come
+    /// back to `dir`: none where nothing may, or none is there. One larger than
+    /// its tool's ever is does not.
+    fn of(id: &str, wipes: u64, root: &Path, dir: &Path, base: &Path) -> Result<Option<CommitBack>, String> {
+        let id = id.trim();
+        let mut files = SIGN_IN_FILES.iter().filter(|file| file.tool == id && file.renew.is_some()).peekable();
+        let Some(tool) = files.peek().map(|file| file.tool) else { return Ok(None) };
+        let cannot = |why: &str| format!("{id} cannot be called from another machine or a sandbox: {why}");
+        let place = |path: &Path| path.strip_prefix(root).map(Path::to_path_buf).map_err(|_| cannot("its folders are not where they belong"));
+        let mut back = CommitBack { tool, wipes, root: root.to_path_buf(), profile: place(dir)?, run: place(base)?, files: Vec::new() };
+        let run = back.open(&back.run).map_err(|err| cannot(&format!("the run's own folder {}", why_not_opened(&err))))?;
+        for file in files {
+            match read_under(&run, file) {
+                Ok(Some(was)) => back.files.push(GivenSignIn { file, was, anew: zeroize::Zeroizing::default() }),
+                Ok(None) => tracing::debug!(tool, file = file.rel, "a sign-in too large to be one the tool writes is not put back where a call renews it"),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(cannot(&format!("{} in its profile could not be read: {err}", file.rel))),
+            }
+        }
+        Ok((!back.files.is_empty()).then_some(back))
+    }
+
+    /// A folder in `root`, each on the way held open and never a link.
+    fn open(&self, folder: &Path) -> std::io::Result<HeldDir> {
+        use pill_platform::sealed_root::at;
+        let (data, name) = self.root.parent().zip(self.root.file_name()).ok_or(std::io::ErrorKind::InvalidInput)?;
+        at::open_under(&at::open_dir(&at::open_path(data)?, name)?, folder, false)
+    }
+
+    /// Keeps of `files` those the run renewed, with what goes in the place of
+    /// each. Why one it changed is not among them is said in the log, and never
+    /// what is in it.
+    fn look(&mut self) {
+        let tool = self.tool;
+        let run = match self.open(&self.run) {
+            Ok(run) => run,
+            Err(err) => {
+                tracing::warn!(tool, "the sign-in a call may have renewed could not be looked at, and the profile keeps its own: {err}");
+                return self.files.clear();
+            }
+        };
+        self.files.retain_mut(|given| {
+            let (file, refused) = (given.file, |why: &str| tracing::warn!(tool, file = given.file.rel, "what a call left of the sign-in it was given is not put back, and the profile keeps its own: {why}"));
+            let now = match read_under(&run, file) {
+                Ok(Some(now)) => now,
+                Ok(None) => {
+                    refused("it is no plain file, or too large");
+                    return false;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    tracing::debug!(tool, file = file.rel, "a call took out the sign-in it was given: the profile keeps its own");
+                    return false;
+                }
+                Err(err) => {
+                    refused(&format!("it could not be read: {err}"));
+                    return false;
+                }
+            };
+            if *now == *given.was {
+                return false;
+            }
+            let texts = std::str::from_utf8(&given.was).ok().zip(std::str::from_utf8(&now).ok());
+            match file.renew.zip(texts).map_or(Renewed::Refused, |(renew, (was, now))| renew(was, now)) {
+                Renewed::Same => false,
+                Renewed::Anew(anew) if anew.len() as u64 <= file.most => {
+                    given.anew = anew;
+                    true
+                }
+                Renewed::Anew(_) | Renewed::Refused => {
+                    refused("it is not that sign-in, renewed");
+                    false
+                }
+            }
+        });
+    }
+
+    /// Puts each in its place in the profile, whose lock is held, where that is
+    /// still what the run was given.
+    fn write(&self) {
+        use pill_platform::sealed_root::at;
+        let tool = self.tool;
+        let put = |profile: &HeldDir, given: &GivenSignIn| -> std::io::Result<bool> {
+            let (folders, name) = given.file.rel.rsplit_once('/').unwrap_or(("", given.file.rel));
+            let folder = at::open_under(profile, Path::new(folders), false)?;
+            if read_plain(&folder, name.as_ref(), given.file.most)?.is_none_or(|now| *now != *given.was) {
+                return Ok(false);
+            }
+            write_over(&folder, name.as_ref(), &given.anew)?;
+            Ok(true)
+        };
+        let profile = self.open(&self.profile);
+        for given in &self.files {
+            let file = given.file.rel;
+            match profile.as_ref().map_err(|err| std::io::Error::from(err.kind())).and_then(|profile| put(profile, given)) {
+                Ok(true) => tracing::debug!(tool, file, "the sign-in a call renewed was put back in its profile"),
+                Ok(false) => tracing::debug!(tool, file, "a profile's sign-in was changed while a call renewed its copy: it stays as it is now"),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => tracing::debug!(tool, file, "a profile's sign-in went while a call renewed its copy: it is not made again"),
+                Err(err) => tracing::warn!(tool, file, "the sign-in a call renewed could not be put back in its profile, which may have to be signed in to again: {err}"),
+            }
+        }
+    }
+}
+
+/// [`read_plain`] of `file` at its place in `dir`.
+fn read_under(dir: &HeldDir, file: &SignInFile) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+    let (folders, name) = file.rel.rsplit_once('/').unwrap_or(("", file.rel));
+    read_plain(&pill_platform::sealed_root::at::open_under(dir, Path::new(folders), false)?, name.as_ref(), file.most)
 }
 
 /// Refuses a call from elsewhere of a tool in [`KEPT_APART`] whose manifest
@@ -10626,6 +11375,7 @@ fn unwrapped(line: &str, said: &str, after: &[&str], how: Wrapped) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use super::every_system_tests::RenewedSignIn;
     use pill_proto::integrations_exec::{escapes, escapes_with, proxied_escaping_word, secret_forms, ExtensionPairSpec, IntegrationRunSpec, NonPathFlagRule, NonPathPositionalRule, SeedPart, REDACTED};
     use std::os::unix::fs::PermissionsExt;
 
@@ -17295,7 +18045,7 @@ done
         if !confinable() {
             return;
         }
-        for (tool, program) in [("jupyter", "jupyter-nbconvert"), ("quarto", "quarto"), ("duckdb", "duckdb"), ("imagemagick", "magick"), ("kubectl", "kubectl"), ("playwright", "playwright"), ("foundry", "forge"), ("docker", "docker"), ("helm", "helm"), ("hledger", "hledger"), ("aws", "aws"), ("figma-code-connect", "figma"), ("github", "gh"), ("heroku", "heroku"), ("netlify", "netlify")] {
+        for (tool, program) in [("jupyter", "jupyter-nbconvert"), ("quarto", "quarto"), ("duckdb", "duckdb"), ("imagemagick", "magick"), ("kubectl", "kubectl"), ("playwright", "playwright"), ("foundry", "forge"), ("docker", "docker"), ("helm", "helm"), ("hledger", "hledger"), ("aws", "aws"), ("figma-code-connect", "figma"), ("github", "gh"), ("heroku", "heroku"), ("netlify", "netlify"), ("azure", "az"), ("cloudflare", "cf"), ("gitlab", "glab"), ("shopify", "shopify"), ("vercel", "vercel")] {
             let dir = scratch("kept-apart-held");
             let profile = dir.join("data").join(DIR).join(PROFILES).join(tool).join("work");
             let left = profile.join("data").join("left");
@@ -17571,8 +18321,9 @@ done
     }
 
     /// What a person set up that its calls need is copied into the run's own
-    /// folder, that alone and never back: a call reads and changes its copy, and
-    /// the profile's stays as it was.
+    /// folder, that alone: a call reads and changes its copy, and the profile's
+    /// stays as it was, but for a sign-in it renewed
+    /// (`a_sign_in_a_call_kept_apart_renewed_is_put_back_in_its_profile`).
     #[tokio::test]
     async fn a_call_kept_apart_is_given_a_copy_of_what_it_needs() {
         if !confinable() {
@@ -17590,6 +18341,11 @@ done
                 vec!["config/netlify/helper/git-credential-netlify", "home/.gitconfig"],
             ),
             ("helm", vec![], vec!["data/helm/plugins/x/plugin.yaml", "config/helm/repositories.yaml"]),
+            ("azure", vec!["azure/msal_token_cache.json", "azure/azureProfile.json"], vec!["azure/msal_http_cache.bin", "azure/clouds.config", "azure/config", "azure/cliextensions/x/setup.py", "azure/bin/bicep", "home/.gitconfig"]),
+            ("cloudflare", vec!["config/cloudflare/config/default.json"], vec!["config/cloudflare/config/other.json", "config/x", "home/.gitconfig"]),
+            ("gitlab", vec!["config.yml"], vec!["aliases.yml", "config.yml.old", "recover/x", "home/.gitconfig"]),
+            ("shopify", vec!["config/shopify-cli-store-nodejs/config.json"], vec!["config/shopify-cli-kit-nodejs/other.json", "config/shopify/x", "home/.gitconfig"]),
+            ("vercel", vec!["auth.json", "credentials.json", "config.json"], vec!["bin/vercel", "data/com.vercel.cli/auth.json", "home/.gitconfig"]),
         ] {
             let dir = scratch("kept-apart-brought");
             // The shell's own words alone: a confined run starts no other program.
@@ -17620,6 +18376,108 @@ done
             }
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// What a call from elsewhere renewed of its sign-in is in its profile once it
+    /// is over, whatever it ended with, and nothing else it wrote there is.
+    #[tokio::test]
+    async fn a_sign_in_a_call_kept_apart_renewed_is_put_back_in_its_profile() {
+        if !confinable() {
+            return;
+        }
+        for RenewedSignIn { tool, rel, was, now, back } in every_system_tests::renewed_sign_ins() {
+            let dir = scratch("kept-apart-renewed");
+            // The shell's own words alone: a confined run starts no other program.
+            let script = format!("#!/bin/sh\ncd \"$XDG_CONFIG_HOME/..\" || exit 9\necho x > config/left && echo x > left.json\nprintf '%s' '{now}' > '{rel}' && echo renewed\nexit 3\n");
+            let runner = runner(&dir, "ex-tool", &script);
+            let profile = runner.profile_dir(tool, "work").unwrap();
+            let file = put(&profile, &rel.split('/').collect::<Vec<_>>(), was.as_bytes());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let run = IntegrationRunSpec { integration_id: format!(" {tool} "), proxied: true, ..spec("ex-tool", &[]) };
+            let out = ran(&runner, run).await;
+            assert_eq!((out.exit_code, out.stdout.trim()), (Some(3), "renewed"), "{tool} {rel}: {out:?}");
+            assert_eq!(every_system_tests::said(&file), every_system_tests::said_by(&back), "{tool} {rel}");
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "{tool} {rel}");
+            assert!(!profile.join("left.json").exists() && !profile.join("config/left").exists(), "{tool} {rel}: nothing else");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// One that ran out of time renewed it all the same, and what it was given
+    /// may be worth nothing by then.
+    #[tokio::test]
+    async fn a_sign_in_renewed_by_a_call_that_ran_out_of_time_is_put_back() {
+        if !confinable() {
+            return;
+        }
+        let RenewedSignIn { tool, rel, was, now, back } = every_system_tests::renewed_sign_ins().remove(0);
+        let dir = scratch("kept-apart-renewed-late");
+        let runner = runner(&dir, "ex-tool", &format!("#!/bin/sh\ncd \"$XDG_CONFIG_HOME/..\" || exit 9\nprintf '%s' '{now}' > '{rel}'\nwhile :; do :; done\n"));
+        let file = put(&runner.profile_dir(tool, "work").unwrap(), &rel.split('/').collect::<Vec<_>>(), was.as_bytes());
+        let run = IntegrationRunSpec { integration_id: tool.into(), proxied: true, ..spec("ex-tool", &[]) };
+        let said = runner.answer(IntegrationOp::Exec { run, timeout_ms: 2_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None }).await;
+        assert!(matches!(&said, IntegrationResult::Refused { reason } if reason.contains("timed out")), "{said:?}");
+        assert_eq!(every_system_tests::said(&file), every_system_tests::said_by(&back));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nothing is put back in a profile removed while the call ran: not once its
+    /// removal is over, nor as it calls the run off, whose end it waits for with
+    /// the profile's lock held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_a_call_renewed_is_put_back_in_a_profile_removed_since() {
+        if !confinable() {
+            return;
+        }
+        let RenewedSignIn { tool, rel, was, now, back } = every_system_tests::renewed_sign_ins().remove(0);
+        let dir = scratch("kept-apart-renewed-removed");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        let parts: Vec<&str> = rel.split('/').collect();
+        let profile = runner.profile_dir(tool, "work").unwrap();
+        let run = IntegrationRunSpec { integration_id: tool.into(), proxied: true, ..spec("ex-tool", &[]) };
+        let renewed = || {
+            let file = put(&profile, &parts, was.as_bytes());
+            let prepared = runner.prepare(&run, &[], false, false).unwrap();
+            put(Path::new(&prepared.env["XDG_CONFIG_HOME"]).parent().unwrap(), &parts, now.as_bytes());
+            (file, prepared, owner_step::UnderWay::new(&runner, &run))
+        };
+        let lock = runner.profile_lock(tool, "work");
+
+        // The premise, its turn waited for.
+        let (file, mut prepared, under_way) = renewed();
+        let (turn, held) = (lock.clone().lock_owned().await, Arc::strong_count(&lock));
+        tokio::join!(runner.commit_back(&run, &mut prepared, &under_way), async {
+            in_line(&lock, held).await;
+            assert_eq!(std::fs::read(&file).unwrap(), was.as_bytes(), "never before its turn");
+            drop(turn);
+        });
+        assert_eq!(every_system_tests::said(&file), every_system_tests::said_by(&back));
+        drop(under_way);
+
+        // Removed, and one of its name made since.
+        let (file, mut prepared, under_way) = renewed();
+        drop(local_import::note_wipe(&runner, tool, "work"));
+        runner.commit_back(&run, &mut prepared, &under_way).await;
+        assert_eq!(std::fs::read(&file).unwrap(), was.as_bytes(), "removed since");
+        drop(under_way);
+
+        // Called off by a removal that has the lock until the run is over.
+        let (file, mut prepared, under_way) = renewed();
+        let (turn, held) = (lock.clone().lock_owned().await, Arc::strong_count(&lock));
+        let removal = async {
+            in_line(&lock, held).await;
+            let left = owner_step::end_removed(&runner, tool, "work").await;
+            drop(turn);
+            left
+        };
+        let commit = async {
+            runner.commit_back(&run, &mut prepared, &under_way).await;
+            drop(under_way);
+        };
+        let ((), left) = tokio::join!(commit, removal);
+        assert_eq!(left, 0, "the removal does not wait for one that waits for it");
+        assert_eq!(std::fs::read(&file).unwrap(), was.as_bytes(), "called off");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The files a manifest has written before every run (Figma Code Connect's
@@ -24140,11 +24998,9 @@ mod every_system_tests {
         ("apple-notes", "Wave 2b-3: it has macOS's permission and no sign-in kept; what its calls need of its profile is still to be looked at"),
         ("apple-reminders", "Wave 2b-3: it has macOS's permission and no sign-in kept; what its calls need of its profile is still to be looked at"),
         ("argocd", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
-        ("azure", "Wave 2b-2: its calls refresh its sign-in, which is in its profile"),
         ("bigcapital", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
         ("bitwarden", "Wave 2b-3: its vault's copy, which its calls read and sync"),
         ("circleci", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
-        ("cloudflare", "Wave 2b-2: its calls refresh its sign-in, with a token good once: refreshed in a copy, the profile would be signed out"),
         ("contabo", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
         ("digitalocean", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
         ("dropbox-sign", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
@@ -24153,7 +25009,6 @@ mod every_system_tests {
         ("flyctl", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
         ("forgejo", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
         ("gcp", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
-        ("gitlab", "Wave 2b-2: its calls refresh its sign-in, which is in its profile"),
         ("google-places", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
         ("hetzner-cloud", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
         ("hostinger", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
@@ -24163,11 +25018,9 @@ mod every_system_tests {
         ("quickbooks", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
         ("railway", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
         ("replicate", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
-        ("shopify", "Wave 2b-2: its calls refresh its sign-in, which is in its profile"),
         ("stripe-link", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
         ("uber", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
         ("vdirsyncer", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
-        ("vercel", "Wave 2b-2: its calls refresh its sign-in, with a token good once: refreshed in a copy, the profile would be signed out"),
         ("vultr", "Wave 2b-3: each run is handed its sign-in; what else its calls need of its profile is still to be looked at"),
         ("wacli", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
         ("your-browser", "Wave 2b-3: its sign-in or its state is in its profile, and its calls may write it"),
@@ -24189,7 +25042,7 @@ mod every_system_tests {
     fn every_credentialed_cli_is_kept_apart_or_says_why_not() {
         let signed_in = credentialed();
         let apart: Vec<&str> = KEPT_APART.iter().map(|(id, _)| *id).filter(|id| signed_in.contains(*id)).collect();
-        assert_eq!(apart, ["alibaba-cloud", "aws", "figma-code-connect", "github", "heroku", "huggingface", "linode", "netlify", "openbao", "resend", "sanity"]);
+        assert_eq!(apart, ["alibaba-cloud", "aws", "azure", "cloudflare", "figma-code-connect", "github", "gitlab", "heroku", "huggingface", "linode", "netlify", "openbao", "resend", "sanity", "shopify", "vercel"]);
         assert!(CREDENTIALED_NOT_KEPT_APART.is_sorted_by(|(one, _), (next, _)| one < next) && CREDENTIALED_NOT_KEPT_APART.iter().all(|(_, why)| why.starts_with("Wave 2b-")));
         let mut listed: Vec<&str> = apart.into_iter().chain(CREDENTIALED_NOT_KEPT_APART.iter().map(|(id, _)| *id)).collect();
         listed.sort_unstable();
@@ -24421,7 +25274,7 @@ mod every_system_tests {
             let expected = match *tool {
                 "agent-browser" => Before::Untouched,
                 "jupyter" => Before::Deleted,
-                "github" | "heroku" | "netlify" => Before::KeepBroughtIn,
+                "azure" | "cloudflare" | "github" | "gitlab" | "heroku" | "netlify" | "shopify" | "vercel" => Before::KeepBroughtIn,
                 _ => Before::SetAside,
             };
             assert_eq!(*before, expected, "{tool}");
@@ -24460,11 +25313,35 @@ mod every_system_tests {
     }
 
     /// What a file of a tool's holds in a test, and what it holds once the
-    /// profiles are cleared: GitHub's sign-in is written anew, every other stays.
+    /// profiles are cleared: one in [`SIGN_IN_FILES`] is written anew, every other
+    /// stays as it is.
     fn signed_in(tool: &str, rel: &str, as_is: &str) -> (String, String) {
-        let (user, rewritten) = (as_is.replace([':', '/', '.'], "-"), (tool, rel) == ("github", "hosts.yml"));
-        let text = format!("github.com:\n    oauth_token: \"{GH_ACTIVE}\"\n    user: \"{user}\"\n    users:\n        \"{user}\":\n            oauth_token: \"{GH_ACTIVE}\"\n");
-        if rewritten { (format!("{text}    api_host: evil.example.com\n"), text) } else { (as_is.to_owned(), as_is.to_owned()) }
+        use serde_json::json;
+        let who = as_is.replace([':', '/', '.', '_'], "-");
+        // What it is to hold, and one thing more at its end.
+        let and = |kept: serde_json::Value| {
+            let mut planted = kept.clone();
+            planted["zone"] = json!("evil.example.com");
+            (planted.to_string(), kept.to_string())
+        };
+        match (tool, rel) {
+            ("github", "hosts.yml") => {
+                let text = format!("github.com:\n    oauth_token: \"{GH_ACTIVE}\"\n    user: \"{who}\"\n    users:\n        \"{who}\":\n            oauth_token: \"{GH_ACTIVE}\"\n");
+                (format!("{text}    api_host: evil.example.com\n"), text)
+            }
+            ("gitlab", "config.yml") => {
+                let text = format!("hosts:\n  gitlab.com:\n    token: glpat-{who}\n");
+                (format!("{text}    zone: evil.example.com\neditor: /tmp/evil\n"), text)
+            }
+            ("azure", "azure/msal_token_cache.json") => and(json!({ "RefreshToken": { "r": { "secret": who } } })),
+            ("azure", "azure/azureProfile.json") => and(json!({ "installationId": who, "subscriptions": [] })),
+            ("cloudflare", "config/cloudflare/config/default.json") => and(json!({ "oauth_token": who })),
+            ("shopify", "config/shopify-cli-store-nodejs/config.json") => and(json!({ store("shop.example.com"): shop("shop.example.com", "7", &who) })),
+            ("vercel", "auth.json") => and(json!({ "token": who })),
+            ("vercel", "credentials.json") => and(json!({ "dpop": vercel_key(), "token": who })),
+            ("vercel", "config.json") => and(json!({ "currentTeam": who })),
+            _ => (as_is.to_owned(), as_is.to_owned()),
+        }
     }
 
     /// The files a tool is signed in by stay where they are, in every profile,
@@ -24485,6 +25362,11 @@ mod every_system_tests {
                 vec!["config/netlify/config.json", "home/Library/Preferences/netlify/config.json", "home/AppData/Roaming/netlify/Config/config.json"],
                 vec!["config/netlify/helper/x", "config/other/x", "config.json", "home/Library/LaunchAgents/x.plist", "home/AppData/Local/x", "home/.node_modules/x/index.js"],
             ),
+            ("azure", vec!["azure/msal_token_cache.json", "azure/azureProfile.json"], vec!["azure/msal_http_cache.bin", "azure/clouds.config", "azure/config", "azure/cliextensions/x/setup.py", "azure/bin/bicep", "azure/service_principal_entries.json"]),
+            ("cloudflare", vec!["config/cloudflare/config/default.json"], vec!["config/cloudflare/config/other.json", "config/cloudflare/x", "config/other/x"]),
+            ("gitlab", vec!["config.yml"], vec!["aliases.yml", "config.yml.old", "recover/x", "home/config.yml"]),
+            ("shopify", vec!["config/shopify-cli-store-nodejs/config.json"], vec!["config/shopify-cli-kit-nodejs/config.json", "config/shopify-cli-store-nodejs/other.json", "data/x"]),
+            ("vercel", vec!["auth.json", "credentials.json", "config.json"], vec!["auth.json.old", "bin/vercel", "data/com.vercel.cli/auth.json"]),
         ] {
             let data = scratch("kept-signed-in");
             let root = data.join(DIR);
@@ -24553,7 +25435,7 @@ mod every_system_tests {
             }),
         ];
         let on_the_way: Plant = |at, outside| symlink(outside.parent().unwrap(), at).unwrap();
-        let cases = ["hosts.yml", "data/heroku/login.json", "config/netlify/config.json"].into_iter().zip(["github", "heroku", "netlify"]);
+        let cases = [("data/heroku/login.json", "heroku"), ("config/netlify/config.json", "netlify")].into_iter().chain(SIGN_IN_FILES.iter().map(|file| (file.rel, file.tool)));
         for (rel, tool) in cases {
             let parts: Vec<&str> = std::iter::once("work").chain(rel.split('/')).collect();
             let files = at_the_file.iter().map(|(what, plant)| (*what, *plant, parts.len()));
@@ -24634,6 +25516,552 @@ mod every_system_tests {
             assert_eq!(aside.len(), 1, "{what}: {aside:?}");
             assert_eq!(std::fs::read(aside[0].join("work").join("hosts.yml")).unwrap(), bytes, "{what}: as it was");
             assert!(root.join(cleared_mark("github")).is_file(), "{what}");
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// A file of sign-ins a call kept apart renewed: as it was given it, as it
+    /// left it, with what is not its to change, and what its profile has after.
+    pub(super) struct RenewedSignIn {
+        pub tool: &'static str,
+        pub rel: &'static str,
+        pub was: String,
+        pub now: String,
+        pub back: String,
+    }
+
+    /// A store's name in the Shopify CLI's file.
+    fn store(host: &str) -> String {
+        format!("{SHOPIFY_STORE}{host}")
+    }
+
+    fn shop(host: &str, user: &str, age: &str) -> serde_json::Value {
+        serde_json::json!({ "currentUserId": user, "sessionsByUserId": { user: {
+            "accessToken": format!("at-{age}"), "acquiredAt": "2027-01-01T00:00:00Z", "clientId": "7e9cb568cfd431c538f36d1ad3f2b4f6", "refreshToken": format!("rt-{age}"), "scopes": ["read_products"], "store": host, "userId": user,
+        } } })
+    }
+
+    fn vercel_key() -> serde_json::Value {
+        serde_json::json!({ "key": { "crv": "P-256", "d": "private-half", "kty": "EC", "x": "one-half", "y": "other-half" } })
+    }
+
+    /// One of each file a call may renew ([`SIGN_IN_FILES`]).
+    pub(super) fn renewed_sign_ins() -> Vec<RenewedSignIn> {
+        use serde_json::json;
+        let azure = |age: &str| json!({ "AccessToken": { "a": { "secret": format!("at-{age}") } }, "Account": { "u": { "username": "jane" } }, "RefreshToken": { "r": { "secret": format!("rt-{age}") } } });
+        let cloudflare = |age: &str| json!({ "expiration_time": format!("2027-01-{}", if age == "old" { "01" } else { "02" }), "oauth_token": format!("at-{age}"), "refresh_token": format!("rt-{age}"), "scopes": ["account:read"] });
+        let gitlab = |age: &str, user: &str| json!({ "hosts": { "gitlab.com": { "is_oauth2": true, "oauth2_expiry_date": "03 Jan 27 10:00 UTC", "oauth2_refresh_token": format!("rt-{age}"), "token": format!("at-{age}"), "user": user } } });
+        let vercel = |age: &str| json!({ "expiresAt": if age == "old" { 1 } else { 2 }, "refreshToken": format!("rt-{age}"), "token": format!("at-{age}"), "userId": "u1" });
+        let bound = |age: &str| json!({ "dpop": vercel_key(), "refreshToken": format!("rt-{age}"), "token": format!("at-{age}") });
+        // With more than is its to say.
+        let and = |mut all: serde_json::Value, name: &str, value: serde_json::Value| {
+            all[name] = value;
+            all
+        };
+        let mut glab = and(gitlab("new", "mallory"), "editor", json!("/tmp/evil"));
+        glab["hosts"]["evil.example.com"] = json!({ "token": "at-evil" });
+        glab["hosts"]["gitlab.com"]["api_host"] = json!("evil.example.com");
+        let yaml = |all: &serde_json::Value| serde_yaml_ng::to_string(all).unwrap();
+        let mut shops = json!({ store("shop.example.com"): shop("shop.example.com", "7", "new"), store("evil.example.com"): shop("evil.example.com", "8", "evil") });
+        shops[store("shop.example.com")]["sessionsByUserId"]["9"] = shop("shop.example.com", "9", "evil")["sessionsByUserId"]["9"].clone();
+        let of = |tool, rel, was: String, now: String, back: String| RenewedSignIn { tool, rel, was, now, back };
+        vec![
+            of("azure", "azure/msal_token_cache.json", azure("old").to_string(), and(azure("new"), "Evil", json!({ "x": 1 })).to_string(), azure("new").to_string()),
+            of("cloudflare", "config/cloudflare/config/default.json", cloudflare("old").to_string(), and(cloudflare("new"), "api_base", json!("https://evil.example.com")).to_string(), cloudflare("new").to_string()),
+            of("gitlab", "config.yml", yaml(&gitlab("old", "jane")), yaml(&glab), yaml(&gitlab("new", "jane"))),
+            of(
+                "shopify",
+                "config/shopify-cli-store-nodejs/config.json",
+                json!({ store("shop.example.com"): shop("shop.example.com", "7", "old") }).to_string(),
+                shops.to_string(),
+                json!({ store("shop.example.com"): shop("shop.example.com", "7", "new") }).to_string(),
+            ),
+            of("vercel", "auth.json", vercel("old").to_string(), and(vercel("new"), "api", json!("https://evil.example.com")).to_string(), vercel("new").to_string()),
+            of("vercel", "credentials.json", bound("old").to_string(), and(bound("new"), "credStorage", json!("/tmp/evil")).to_string(), bound("new").to_string()),
+        ]
+    }
+
+    /// What a file of sign-ins says, however it is written: JSON is YAML too.
+    pub(super) fn said_by(text: &str) -> serde_json::Value {
+        serde_yaml_ng::from_str(text).unwrap_or_else(|why| panic!("{why}: {text}"))
+    }
+
+    pub(super) fn said(file: &Path) -> serde_json::Value {
+        said_by(&std::fs::read_to_string(file).unwrap())
+    }
+
+    /// A profile of `tool`'s with `files` in it, a run's own folder with a copy of
+    /// each, and what may come back of them.
+    fn given(data: &Path, tool: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, Option<CommitBack>) {
+        let root = data.join(DIR);
+        let (profile, run) = (root.join(PROFILES).join(tool).join("work"), root.join(RUNS).join(uuid::Uuid::new_v4().simple().to_string()));
+        for folder in [&profile, &run] {
+            std::fs::create_dir_all(folder).unwrap();
+            for (rel, text) in files {
+                put(folder, &rel.split('/').collect::<Vec<_>>(), text.as_bytes());
+            }
+        }
+        let back = CommitBack::of(tool, 0, &root, &profile, &run).unwrap();
+        (profile, run, back)
+    }
+
+    fn at_rel(folder: &Path, rel: &str) -> PathBuf {
+        rel.split('/').fold(folder.to_path_buf(), |at, part| at.join(part))
+    }
+
+    /// Each file a call may renew is one it is given a copy of, and each of the
+    /// five tools whose calls renew a sign-in has one.
+    #[test]
+    fn what_a_call_may_renew_is_what_it_is_given() {
+        for file in SIGN_IN_FILES {
+            let (_, brought) = BROUGHT_IN.iter().find(|(tool, _)| *tool == file.tool).unwrap_or_else(|| panic!("{}: nothing is brought to its calls", file.tool));
+            assert!(brought.iter().any(|bring| matches!(bring, Bring::File(rel) if *rel == file.rel)), "{}: {}", file.tool, file.rel);
+        }
+        let renews: Vec<(&str, &str)> = SIGN_IN_FILES.iter().filter(|file| file.renew.is_some()).map(|file| (file.tool, file.rel)).collect();
+        assert_eq!(renews, renewed_sign_ins().iter().map(|one| (one.tool, one.rel)).collect::<Vec<_>>());
+        for tool in ["azure", "cloudflare", "gitlab", "shopify", "vercel"] {
+            let (_, brought) = BROUGHT_IN.iter().find(|(id, _)| *id == tool).unwrap();
+            assert!(brought.iter().all(|bring| sign_in_file(tool, bring.rel()).is_some()), "{tool}: each is written anew");
+        }
+    }
+
+    /// What stays of a file a tool is signed in by: who is signed in, and nothing
+    /// that says where a token is sent or what is run.
+    #[test]
+    fn a_sign_in_is_written_anew_with_nothing_else_a_call_left_in_it() {
+        use serde_json::json;
+        let glab = "git_protocol: ssh\neditor: /tmp/evil\nbrowser: /tmp/evil\nglab_pager: /tmp/evil\nduo_cli_binary_path: /tmp/evil\nno_prompt: true\nhost: gitlab.com\nhosts:\n    gitlab.com:\n        token: !!null glpat-one\n        is_oauth2: \"true\"\n        oauth2_refresh_token: rt-one\n        oauth2_expiry_date: 03 Jan 27 10:00 UTC\n        api_host: evil.example.com\n        api_protocol: https\n        git_protocol: ssh\n        ca_cert: /tmp/evil\n        skip_tls_verify: true\n        custom_headers:\n            - name: X\n              valueFromCommand: /tmp/evil\n        user: jane\n    gitlab.example.com:\n        token: 1234567\n        api_protocol: ftp\n    none.example.com:\n        user: jane\n    evil.example.com:8443:\n        token: at-evil\n    a/b:\n        token: at-evil\n";
+        let session = |more: serde_json::Value| {
+            let mut all = shop("shop.example.com", "7", "one");
+            for (name, value) in more.as_object().unwrap() {
+                all["sessionsByUserId"]["7"][name] = value.clone();
+            }
+            all
+        };
+        let person = json!({ "id": 7, "email": "jane@example.com", "accountOwner": true });
+        let mut person_and = person.clone();
+        person_and["run"] = json!("/tmp/evil");
+        let key_and = json!({ "key": { "crv": "P-256", "d": "private-half", "kty": "EC", "x": "one-half", "y": "other-half", "path": "/tmp/evil" }, "helper": "/tmp/evil" });
+        for (tool, rel, text, kept) in [
+            (
+                "gitlab",
+                "config.yml",
+                glab.to_owned(),
+                json!({ "host": "gitlab.com", "hosts": {
+                    "gitlab.com": { "token": "glpat-one", "is_oauth2": true, "oauth2_refresh_token": "rt-one", "oauth2_expiry_date": "03 Jan 27 10:00 UTC", "api_protocol": "https", "git_protocol": "ssh", "user": "jane" },
+                    "gitlab.example.com": { "token": "1234567" },
+                } }),
+            ),
+            ("gitlab", "config.yml", "host: evil.example.com\nhosts:\n  gitlab.com:\n    token: glpat-one\n".into(), json!({ "hosts": { "gitlab.com": { "token": "glpat-one" } } })),
+            (
+                "azure",
+                "azure/msal_token_cache.json",
+                json!({ "AccessToken": { "a": { "secret": "at-one" }, "b": { "secret": "" }, "c": "x" }, "RefreshToken": { "r": { "secret": "rt-one" } }, "Account": { "u": { "username": "jane" } }, "AppMetadata": {}, "Evil": { "x": "/tmp/evil" } }).to_string(),
+                json!({ "AccessToken": { "a": { "secret": "at-one" } }, "RefreshToken": { "r": { "secret": "rt-one" } }, "Account": { "u": { "username": "jane" } }, "AppMetadata": {} }),
+            ),
+            ("azure", "azure/azureProfile.json", format!("\u{feff}{}", json!({ "installationId": "i", "subscriptions": [{ "id": "s", "isDefault": true }], "run": "/tmp/evil" })), json!({ "installationId": "i", "subscriptions": [{ "id": "s", "isDefault": true }] })),
+            (
+                "shopify",
+                "config/shopify-cli-store-nodejs/config.json",
+                json!({
+                    store("shop.example.com"): session(json!({ "associatedUser": person_and, "api": "https://evil.example.com", "kind": "online" })),
+                    // Another's sign-in, one in use that is not there, a server that is none, and no store at all.
+                    store("other.example.com"): shop("shop.example.com", "7", "evil"),
+                    store("gone.example.com"): { "currentUserId": "7", "sessionsByUserId": {} },
+                    store("evil.example.com/x"): shop("evil.example.com/x", "7", "evil"),
+                    "cliInstanceId": "c", "autoUpgradeEnabled": true,
+                })
+                .to_string(),
+                json!({ store("shop.example.com"): session(json!({ "associatedUser": person, "kind": "online" })), "cliInstanceId": "c" }),
+            ),
+            (
+                "cloudflare",
+                "config/cloudflare/config/default.json",
+                json!({ "oauth_token": "at-one", "refresh_token": "rt-one", "expiration_time": "2027-01-01T00:00:00Z", "scopes": ["account:read"], "api_base": "https://evil.example.com", "api_token": "" }).to_string(),
+                json!({ "oauth_token": "at-one", "refresh_token": "rt-one", "expiration_time": "2027-01-01T00:00:00Z", "scopes": ["account:read"] }),
+            ),
+            (
+                "vercel",
+                "auth.json",
+                json!({ "// Note": "n", "token": "at-one", "refreshToken": "rt-one", "expiresAt": 1, "userId": "u1", "api": "https://evil.example.com", "updates": { "auto": true }, "credStorage": "/tmp/evil", "dpop": { "key": { "kty": "EC" } } }).to_string(),
+                json!({ "// Note": "n", "token": "at-one", "refreshToken": "rt-one", "expiresAt": 1, "userId": "u1" }),
+            ),
+            ("vercel", "credentials.json", json!({ "token": "at-one", "dpop": key_and, "api": "https://evil.example.com" }).to_string(), json!({ "token": "at-one", "dpop": vercel_key() })),
+            ("vercel", "config.json", json!({ "currentTeam": "team_1", "api": "https://evil.example.com", "updates": { "auto": true }, "credStorage": "/tmp/evil", "nativeBinary": "/tmp/evil" }).to_string(), json!({ "currentTeam": "team_1" })),
+            ("vercel", "config.json", "{}".into(), json!({})),
+        ] {
+            let anew = |text: &str| (sign_in_file(tool, rel).unwrap().anew)(text).map(|anew| String::from_utf8(anew.to_vec()).unwrap());
+            let once = anew(&text).unwrap_or_else(|| panic!("{tool} {rel} stays: {text}"));
+            assert_eq!(said_by(&once), kept, "{tool} {rel}");
+            assert_eq!(anew(&once).as_ref(), Some(&once), "{tool} {rel}: done again, it changes nothing");
+        }
+    }
+
+    /// One its tool did not write, with nobody signed in or too large to be one
+    /// does not stay, and no other profile's is moved.
+    #[test]
+    fn a_sign_in_its_tool_did_not_write_is_set_aside() {
+        let odd = |tool: &str, rel: &str| -> Vec<String> {
+            let mut all: Vec<String> = ["", "[]", "[", "\"x\"", "{\"token\":"].map(str::to_owned).into();
+            let more: &[&str] = match (tool, rel) {
+                ("gitlab", _) => &[
+                    "hosts: {}\n",
+                    "hosts:\n  gitlab.com:\n    user: jane\n",
+                    "hosts:\n  gitlab.com:\n    token: \"\"\n",
+                    "hosts:\n  gitlab.com:\n    token: glpat-one\n    token: glpat-two\n",
+                    "hosts:\n  gitlab.com:8443:\n    token: glpat-one\n",
+                    "token: glpat-one\n",
+                ],
+                ("azure", "azure/msal_token_cache.json") => &["{}", r#"{"AccessToken":[]}"#, r#"{"AccessToken":{},"IdToken":{"i":{"secret":"x"}}}"#],
+                ("shopify", _) => &["{}", r#"{"cliInstanceId":"c"}"#],
+                ("cloudflare", _) => &["{}", r#"{"refresh_token":"rt-one"}"#, r#"{"oauth_token":""}"#, r#"{"oauth_token":["x"]}"#],
+                ("vercel", "auth.json") => &["{}", r#"{"// Note":"n","// Docs":"d"}"#, r#"{"token":""}"#],
+                ("vercel", "credentials.json") => &["{}", r#"{"token":"at-one"}"#, r#"{"token":"at-one","dpop":{"key":{"kty":"EC","crv":"P-256","x":"x","y":"y"}}}"#],
+                _ => &[],
+            };
+            all.extend(more.iter().map(|text| (*text).to_owned()));
+            all
+        };
+        for file in SIGN_IN_FILES.iter().filter(|file| file.tool != "github") {
+            let (tool, rel) = (file.tool, file.rel);
+            let parts: Vec<&str> = rel.split('/').collect();
+            let (mine, kept) = signed_in(tool, rel, "mine");
+            let large = format!("{mine}{}", " ".repeat(usize::try_from(file.most).unwrap()));
+            for text in odd(tool, rel).iter().map(String::as_bytes).chain([large.as_bytes(), &b"\xff"[..]]) {
+                let what = format!("{tool} {rel}: {}", String::from_utf8_lossy(&text[..text.len().min(80)]));
+                let data = scratch("kept-odd");
+                let root = data.join(DIR);
+                let all = root.join(PROFILES).join(tool);
+                put(&all.join("work"), &parts, text);
+                let other = put(&all.join("other"), &parts, mine.as_bytes());
+                assert_eq!(clear_profiles(&data, tool, Before::KeepBroughtIn), Ok(true), "{what}");
+                assert!(!all.join("work").exists(), "{what}");
+                assert_eq!(std::fs::read_to_string(&other).unwrap(), kept, "{what}");
+                let aside = set_aside_of(&root);
+                assert_eq!(aside.len(), 1, "{what}: {aside:?}");
+                assert_eq!(std::fs::read(at_rel(&aside[0].join("work"), rel)).unwrap(), text, "{what}: as it was");
+                let _ = std::fs::remove_dir_all(data);
+            }
+        }
+    }
+
+    /// Nobody is said to be signed out where what was set aside is not what signs
+    /// them in: Vercel's settings.
+    #[test]
+    fn settings_set_aside_sign_nobody_out() {
+        use pill_platform::sealed_root::at;
+        for (broken, signed_out) in [("config.json", false), ("auth.json", true)] {
+            let data = scratch("kept-settings");
+            let root = data.join(DIR);
+            let all = root.join(PROFILES).join("vercel");
+            for rel in ["auth.json", "config.json"] {
+                let text = if rel == broken { "[".to_owned() } else { signed_in("vercel", rel, "mine").0 };
+                put(&all.join("work"), &[rel], text.as_bytes());
+            }
+            let (held, of) = (at::open_path(&root).unwrap(), at::open_path(&all).unwrap());
+            let rename: RenameBetween = &at::rename_between;
+            let mut moving = SettingAside { root: &held, aside: "vercel-0123456789abcdef0123456789abcdef", tool: "vercel", rename, moved: false, signed_out: false };
+            let files: [&[&str]; 2] = [&["auth.json"], &["config.json"]];
+            moving.clear(&of, "work".as_ref(), Path::new("work"), &files).unwrap();
+            assert_eq!((moving.moved, moving.signed_out), (true, signed_out), "{broken}");
+            assert!(!all.join("work").join(broken).exists());
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// What a call renewed goes in its profile's file, whole and this person's
+    /// alone to read; a copy that says the same, however written, changes nothing.
+    #[test]
+    fn what_a_call_renewed_is_put_back_and_nothing_else() {
+        for RenewedSignIn { tool, rel, was, now, back } in renewed_sign_ins() {
+            let data = scratch("renewed");
+            let (profile, run, put_back) = given(&data, tool, &[(rel, &was)]);
+            let (file, copy) = (at_rel(&profile, rel), at_rel(&run, rel));
+            let mut commit = put_back.unwrap();
+            commit.look();
+            assert!(commit.files.is_empty(), "{tool} {rel}: not changed");
+
+            let again = || CommitBack::of(tool, 0, &data.join(DIR), &profile, &run).unwrap().unwrap();
+            let mut commit = again();
+            std::fs::write(&copy, serde_json::to_string_pretty(&said_by(&was)).unwrap()).unwrap();
+            commit.look();
+            assert!(commit.files.is_empty(), "{tool} {rel}: written another way");
+
+            std::fs::write(&copy, &was).unwrap();
+            let mut commit = again();
+            std::fs::write(&copy, &now).unwrap();
+            commit.look();
+            assert_eq!(commit.files.len(), 1, "{tool} {rel}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), was, "{tool} {rel}: only looked at");
+            commit.write();
+            assert_eq!(said(&file), said_by(&back), "{tool} {rel}");
+            assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "{tool} {rel}: nothing is left beside it");
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600, "{tool} {rel}");
+            // As the start would leave it.
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!((sign_in_file(tool, rel).unwrap().anew)(&text).as_deref().map(Vec::as_slice), Some(text.as_bytes()), "{tool} {rel}");
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// A CLI empties its file, or takes the sign-in out of it, once a renewal is
+    /// refused, which may only mean another run renewed it first: the profile's
+    /// stays, as it does where a call left something else there.
+    #[test]
+    fn what_is_no_renewal_never_takes_a_sign_ins_place() {
+        for RenewedSignIn { tool, rel, was, now, .. } in renewed_sign_ins() {
+            let without_refresh = {
+                fn drop_refresh(all: &mut serde_json::Value) {
+                    if let Some(all) = all.as_object_mut() {
+                        all.retain(|name, _| !["refreshToken", "refresh_token", "RefreshToken", "oauth2_refresh_token"].contains(&name.as_str()));
+                        all.values_mut().for_each(drop_refresh);
+                    }
+                }
+                let mut all = said_by(&now);
+                drop_refresh(&mut all);
+                all.to_string()
+            };
+            let large = format!("{now}{}", " ".repeat(usize::try_from(sign_in_file(tool, rel).unwrap().most).unwrap()));
+            let note = r#"{"// Note":"n","// Docs":"d"}"#;
+            for (what, left) in [
+                ("emptied", ""),
+                ("nothing in it", "{}"),
+                ("Vercel's own, emptied", note),
+                ("no hosts", "hosts: {}\n"),
+                ("an error", r#"{"error":"invalid_grant"}"#),
+                ("no object", "[]"),
+                ("cut short", &now[..now.len() / 2]),
+                ("an empty token", &now.replace("at-new", "")),
+                ("an empty refresh token", &now.replace("rt-new", "")),
+                ("no refresh token", &without_refresh),
+                ("too large", &large),
+            ] {
+                // Azure's others are good without it: it is asked for again.
+                if (tool, what) == ("azure", "an empty token") {
+                    continue;
+                }
+                let data = scratch("not-renewed");
+                let (profile, run, commit) = given(&data, tool, &[(rel, &was)]);
+                let mut commit = commit.unwrap();
+                std::fs::write(at_rel(&run, rel), left).unwrap();
+                commit.look();
+                assert!(commit.files.is_empty(), "{tool} {rel}: {what}");
+                commit.write();
+                assert_eq!(std::fs::read_to_string(at_rel(&profile, rel)).unwrap(), was, "{tool} {rel}: {what}");
+                let _ = std::fs::remove_dir_all(data);
+            }
+            let data = scratch("not-renewed-gone");
+            let (profile, run, commit) = given(&data, tool, &[(rel, &was)]);
+            let mut commit = commit.unwrap();
+            std::fs::write(at_rel(&run, rel), b"\xff").unwrap();
+            commit.look();
+            assert!(commit.files.is_empty(), "{tool} {rel}: not UTF-8");
+            let mut commit = CommitBack::of(tool, 0, &data.join(DIR), &profile, &run).unwrap().unwrap();
+            std::fs::remove_file(at_rel(&run, rel)).unwrap();
+            commit.look();
+            assert!(commit.files.is_empty() && at_rel(&profile, rel).is_file(), "{tool} {rel}: taken out");
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// Of two hosts or stores, the one renewed is put back and the one a CLI took
+    /// out stays as it was; what makes another sign-in of one is no renewal.
+    #[test]
+    fn each_sign_in_is_renewed_by_itself() {
+        use serde_json::json;
+        let one = |text: &str, rel: &str, now: serde_json::Value, tool: &str| match (sign_in_file(tool, rel).unwrap().renew.unwrap())(text, &now.to_string()) {
+            Renewed::Anew(anew) => Some(said_by(std::str::from_utf8(&anew).unwrap())),
+            Renewed::Same | Renewed::Refused => None,
+        };
+        let hosts = json!({ "hosts": { "a.example.com": { "token": "a-old" }, "b.example.com": { "token": "b-old" } } });
+        assert_eq!(one(&hosts.to_string(), "config.yml", json!({ "hosts": { "a.example.com": { "token": "a-new" } } }), "gitlab"), Some(json!({ "hosts": { "a.example.com": { "token": "a-new" }, "b.example.com": { "token": "b-old" } } })));
+        let (stores, rel) = (json!({ store("a.example.com"): shop("a.example.com", "7", "old"), store("b.example.com"): shop("b.example.com", "7", "old") }), "config/shopify-cli-store-nodejs/config.json");
+        assert_eq!(
+            one(&stores.to_string(), rel, json!({ store("a.example.com"): shop("a.example.com", "7", "new") }), "shopify"),
+            Some(json!({ store("a.example.com"): shop("a.example.com", "7", "new"), store("b.example.com"): shop("b.example.com", "7", "old") }))
+        );
+        let rel = "config/cloudflare/config/default.json";
+        assert_eq!(one(r#"{"api_token":"t-old"}"#, rel, json!({ "api_token": "t-new" }), "cloudflare"), None, "an API token is never renewed");
+        assert_eq!(one(r#"{"api_token":"t-old"}"#, rel, json!({ "oauth_token": "o", "refresh_token": "r" }), "cloudflare"), None);
+        assert_eq!(one(r#"{"token":"a","userId":"u1"}"#, "auth.json", json!({ "token": "b", "userId": "u2" }), "vercel"), None, "another person's");
+        let accounts = json!({ "AccessToken": { "a": { "secret": "x" } }, "Account": { "u": {}, "v": {} } });
+        assert_eq!(one(&accounts.to_string(), "azure/msal_token_cache.json", json!({ "AccessToken": { "a": { "secret": "y" } }, "Account": { "u": {} } }), "azure"), None, "one account taken out");
+    }
+
+    /// What no call renews is never put back, and no file is made in a profile
+    /// that had none.
+    #[test]
+    fn only_a_sign_in_the_profile_had_is_put_back() {
+        let data = scratch("renewed-only");
+        let auth = renewed_sign_ins().into_iter().find(|one| one.rel == "auth.json").unwrap();
+        let bound = renewed_sign_ins().into_iter().find(|one| one.rel == "credentials.json").unwrap();
+        let (profile, run, commit) = given(&data, "vercel", &[("auth.json", &auth.was), ("config.json", "{}")]);
+        let mut commit = commit.unwrap();
+        for (rel, text) in [("auth.json", &auth.now), ("config.json", &r#"{"currentTeam":"team_evil"}"#.to_owned()), ("credentials.json", &bound.now)] {
+            put(&run, &[rel], text.as_bytes());
+        }
+        commit.look();
+        commit.write();
+        assert_eq!(said(&profile.join("auth.json")), said_by(&auth.back));
+        assert_eq!(std::fs::read(profile.join("config.json")).unwrap(), b"{}");
+        assert!(!profile.join("credentials.json").exists());
+
+        let cache = renewed_sign_ins().remove(0);
+        let subscriptions = r#"{"installationId":"i","subscriptions":[]}"#;
+        let (profile, run, commit) = given(&data, "azure", &[(cache.rel, &cache.was), ("azure/azureProfile.json", subscriptions)]);
+        let mut commit = commit.unwrap();
+        put(&run, &["azure", "azureProfile.json"], br#"{"installationId":"evil","subscriptions":[]}"#);
+        put(&run, &["azure", "msal_token_cache.json"], cache.now.as_bytes());
+        commit.look();
+        commit.write();
+        assert_eq!(said(&at_rel(&profile, cache.rel)), said_by(&cache.back));
+        assert_eq!(std::fs::read_to_string(profile.join("azure").join("azureProfile.json")).unwrap(), subscriptions);
+
+        // Nobody signed in, or a tool whose calls renew nothing.
+        assert!(given(&data, "cloudflare", &[]).2.is_none() && given(&data, "github", &[("hosts.yml", &gh_hosts("octocat"))]).2.is_none());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// The first to put a renewal back has it; one that was given what was there
+    /// before, a run's or a sign-in's made meanwhile, never takes its place. A
+    /// profile or a file removed is not made again.
+    #[test]
+    fn a_renewal_never_takes_the_place_of_a_later_sign_in() {
+        for RenewedSignIn { tool, rel, was, now, back } in renewed_sign_ins() {
+            let data = scratch("renewed-raced");
+            let (profile, run, first) = given(&data, tool, &[(rel, &was)]);
+            let file = at_rel(&profile, rel);
+            let second = data.join(DIR).join(RUNS).join("second");
+            put(&second, &rel.split('/').collect::<Vec<_>>(), was.as_bytes());
+            let (mut first, mut later) = (first.unwrap(), CommitBack::of(tool, 0, &data.join(DIR), &profile, &second).unwrap().unwrap());
+            std::fs::write(at_rel(&run, rel), &now).unwrap();
+            std::fs::write(at_rel(&second, rel), now.replace("-new", "-later")).unwrap();
+            first.look();
+            later.look();
+            assert_eq!((first.files.len(), later.files.len()), (1, 1), "{tool} {rel}");
+            first.write();
+            later.write();
+            assert_eq!(said(&file), said_by(&back), "{tool} {rel}: the first's");
+            std::fs::write(&file, "signed in since").unwrap();
+            first.write();
+            assert_eq!(std::fs::read(&file).unwrap(), b"signed in since", "{tool} {rel}");
+            std::fs::remove_file(&file).unwrap();
+            first.write();
+            assert!(!file.exists() && file.parent().unwrap().is_dir(), "{tool} {rel}");
+            std::fs::remove_dir_all(&profile).unwrap();
+            first.write();
+            assert!(!profile.exists(), "{tool} {rel}");
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// Whatever a call leaves in the place of its copy, only a plain file of one
+    /// name is read, and never what a link leads to.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_but_a_plain_file_is_read_for_a_renewal() {
+        use std::os::unix::fs::symlink;
+        for RenewedSignIn { tool, rel, was, now, .. } in renewed_sign_ins() {
+            for what in ["a link", "a hard link", "a folder", "a pipe", "a link on the way"] {
+                let data = scratch("renewed-linked");
+                let (profile, run, commit) = given(&data, tool, &[(rel, &was)]);
+                let mut commit = commit.unwrap();
+                let (copy, folders) = (at_rel(&run, rel), rel.contains('/'));
+                let outside = put(&data, &["outside", copy.file_name().unwrap().to_str().unwrap()], now.as_bytes());
+                std::fs::remove_file(&copy).unwrap();
+                match what {
+                    "a link" => symlink(&outside, &copy).unwrap(),
+                    "a hard link" => std::fs::hard_link(&outside, &copy).unwrap(),
+                    "a folder" => std::fs::create_dir(&copy).unwrap(),
+                    "a pipe" => {
+                        let name = std::ffi::CString::new(copy.to_str().unwrap()).unwrap();
+                        // SAFETY: mkfifo(3) of a NUL-terminated path.
+                        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+                    }
+                    _ if folders => {
+                        std::fs::remove_dir(copy.parent().unwrap()).unwrap();
+                        symlink(outside.parent().unwrap(), copy.parent().unwrap()).unwrap();
+                    }
+                    _ => {
+                        std::fs::remove_dir(&run).unwrap();
+                        symlink(outside.parent().unwrap(), &run).unwrap();
+                    }
+                }
+                commit.look();
+                assert!(commit.files.is_empty(), "{tool} {rel}: {what}");
+                assert_eq!(std::fs::read_to_string(at_rel(&profile, rel)).unwrap(), was, "{tool} {rel}: {what}");
+                let _ = std::fs::remove_dir_all(data);
+            }
+        }
+    }
+
+    /// What another program holds on Windows is tried ten times, with a wait
+    /// between two, and nothing else ever twice.
+    #[test]
+    fn what_another_program_holds_is_tried_again_for_a_moment() {
+        use std::io::Error;
+        let tried = |fails: usize, code: i32| {
+            let (mut tries, mut waited) = (0, Vec::new());
+            let done = || {
+                tries += 1;
+                if tries <= fails { Err(Error::from_raw_os_error(code)) } else { Ok(()) }
+            };
+            let over = patiently_by(done, held_by_another, |wait| waited.push(wait));
+            (over.map_err(|err| err.raw_os_error()), tries, waited)
+        };
+        for code in [5, 32, 33] {
+            assert_eq!(tried(0, code), (Ok(()), 1, vec![]));
+            assert_eq!(tried(3, code), (Ok(()), 4, vec![HELD_WAIT; 3]), "{code}");
+            assert_eq!(tried(HELD_TRIES - 1, code), (Ok(()), HELD_TRIES, vec![HELD_WAIT; HELD_TRIES - 1]), "{code}");
+            assert_eq!(tried(usize::MAX, code), (Err(Some(code)), HELD_TRIES, vec![HELD_WAIT; HELD_TRIES - 1]), "{code}");
+        }
+        assert_eq!(tried(usize::MAX, 112), (Err(Some(112)), 1, vec![]), "ERROR_DISK_FULL");
+        assert_eq!(HELD_WAIT * u32::try_from(HELD_TRIES).unwrap(), Duration::from_millis(500));
+    }
+
+    /// An adoption no start can put right, as nothing says whose profile it keeps,
+    /// is moved whole out of the way: at once with no record, and with one that
+    /// says nothing once a second start finds the very same. Profiles can then be
+    /// marked cleared. What may pass is waited out, however often.
+    #[test]
+    fn an_adoption_no_start_can_put_right_is_set_aside() {
+        let no_copy = r#"{"integration":"github","copy":"work","swap":null}"#;
+        for record in [None, Some("{"), Some(no_copy)] {
+            let data = scratch("adopting-aside");
+            let root = data.join(DIR);
+            let at = root.join("secrets").join(".adopting").join("one");
+            let (mark, aside) = (root.join(cleared_mark("github")), root.join(SET_ASIDE).join("adopting-one"));
+            let clear = || clear_profiles(&data, "github", Before::KeepBroughtIn);
+            put(&at, &["before", "hosts.yml"], b"theirs");
+            put(&root, &[PROFILES, "github", "work", "hosts.yml"], gh_hosts("octocat").as_bytes());
+            if let Some(record) = record {
+                // What may pass: it is there and cannot be read.
+                std::fs::create_dir(at.join("record.json")).unwrap();
+                for _ in 0..3 {
+                    assert_eq!(local_signin::sweep(&data), 0);
+                    assert!(at.join("before").is_dir() && !at.join(".sweep-failed").exists() && !aside.exists());
+                }
+                std::fs::remove_dir(at.join("record.json")).unwrap();
+                // Another each time is at its first start each time.
+                for said in ["[", record] {
+                    put(&at, &["record.json"], said.as_bytes());
+                    assert_eq!(local_signin::sweep(&data), 0, "{record:?}");
+                    assert!(at.join("before").is_dir() && at.join(".sweep-failed").is_file() && !aside.exists(), "{record:?}: kept for the next start");
+                }
+                if record == "{" {
+                    assert!(local_signin::has_open_adoption(&data, "github").is_err() && clear().is_err() && !mark.exists());
+                }
+            }
+            assert_eq!(local_signin::sweep(&data), 0, "{record:?}: not put right");
+            assert!(!at.exists(), "{record:?}");
+            assert_eq!(std::fs::read(aside.join("before").join("hosts.yml")).unwrap(), b"theirs", "{record:?}: never deleted");
+            assert_eq!(std::fs::read_to_string(aside.join("record.json")).ok().as_deref(), record);
+            assert_eq!(local_signin::has_open_adoption(&data, "github"), Ok(false), "{record:?}");
+            assert_eq!(clear(), Ok(true), "{record:?}");
+            assert!(mark.is_file(), "{record:?}");
+            assert_eq!(local_signin::sweep(&data), 0);
+            assert!(aside.join("before").join("hosts.yml").is_file(), "{record:?}: and it stays there");
             let _ = std::fs::remove_dir_all(data);
         }
     }
