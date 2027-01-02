@@ -33,14 +33,16 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
 }
 
 /// What [`suggest`] answers, as text: those it could not read, then those a
-/// member said Not now to, said before everything else. A harness that keeps
+/// member said Not now to, then whether the best fit is one it could not read,
+/// said before everything else. In that order: a client from before the last
+/// of them reads the other two only where the answer begins with them. A harness that keeps
 /// only the start of a long answer (OpenCode, 4 KB) then keeps them whole, and
 /// the card reads them there (`answerOf` in the client's
 /// `ThreadSuggestCard.tsx`): an answer cut short that does not begin with them
 /// had none.
 pub(super) fn not_offered_first(mut said: Value) -> String {
     let Some(fields) = said.as_object_mut() else { return said.to_string() };
-    let first: Vec<String> = ["unreadable", "dismissed"].iter().filter_map(|key| fields.remove(*key).map(|ids| format!("\"{key}\":{ids}"))).collect();
+    let first: Vec<String> = ["unreadable", "dismissed", "best_unreadable"].iter().filter_map(|key| fields.remove(*key).map(|said| format!("\"{key}\":{said}"))).collect();
     let rest = said.to_string();
     if first.is_empty() {
         return rest;

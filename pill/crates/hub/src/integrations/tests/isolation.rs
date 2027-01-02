@@ -351,6 +351,47 @@ async fn a_suggestions_answer_names_those_that_could_not_be_read_and_only_those(
     w.end().await;
 }
 
+/// With none named, a best fit whose own rows do not read leaves no card: the
+/// next best is a weaker one, never offered in its place, and the answer says
+/// so, as the best is not among what it lists. One further down that does not
+/// read leaves the best fit's card as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_weaker_match_is_never_offered_for_a_best_fit_that_could_not_be_read() {
+    let w = UnreadHub::new("suggest-best-unread", &["docker", "github"]).await;
+    let asked = async |args: &Value| (super::suggested_for(&w.hub.way, &w.thread, args).await.unwrap(), super::suggest(&w.hub.way, &w.thread, args).await.unwrap());
+    let ids = |found: &Suggested| found.rows.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let offered = |args: &Value, found: &Suggested| match suggestion_entry(args, found, |_| true) {
+        Some(pill_proto::transcript::EntryBody::IntegrationSuggest { integrations, .. }) => integrations,
+        _ => Vec::new(),
+    };
+    // Neither names one outright, so those that share its words stay ranked.
+    let (best, further) = (json!({ "task": "review the open pull requests and failing ci checks in our repos" }), json!({ "task": "the ci pipeline is failing on the merge requests in our repos" }));
+    let (first, then) = (ids(&asked(&best).await.0), ids(&asked(&further).await.0));
+    assert!(first.len() > 1 && first[0] == "github", "the premise: {first:?}");
+    assert!(then[0] == "gitlab" && then.iter().any(|id| id == "github"), "the premise: {then:?}");
+    for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+        let (found, said) = w.spoiled(table, "github", asked(&best)).await;
+        assert_eq!(ids(&found), first[1..], "its own {table}: not listed");
+        assert_eq!(found.rows[0]["connected"], false, "the premise: the next best could be connected");
+        assert!(found.best_unread, "its own {table}");
+        assert_eq!(offered(&best, &found), [""; 0], "its own {table}: no weaker one in its place");
+        assert_eq!((&said["unreadable"], &said["best_unreadable"]), (&json!(["github"]), &json!(true)), "its own {table}: {said}");
+        // What the agent names is its ask, whatever ranks first.
+        let named = json!({ "task": best["task"], "integrations": ["forgejo"] });
+        let (found, _) = w.spoiled(table, "github", asked(&named)).await;
+        assert_eq!(offered(&named, &found), ["forgejo"], "named, its own {table}");
+
+        let (found, said) = w.spoiled(table, "github", asked(&further)).await;
+        assert!(!found.best_unread && found.unread.contains("github"), "further down, {table}: {found:?}");
+        assert_eq!(offered(&further, &found), ["gitlab"], "further down, {table}");
+        assert_eq!((&said["unreadable"], said.get("best_unreadable")), (&json!(["github"]), None), "further down, {table}: {said}");
+
+        let (found, said) = w.spoiled(table, "docker", asked(&best)).await;
+        assert!(!found.best_unread && said.get("best_unreadable").is_none(), "another's {table}: {said}");
+    }
+    w.end().await;
+}
+
 /// What could not be read is said first in the answer's own text, so one
 /// its harness cuts at 4 KB names it still; the answer is the same JSON.
 /// With none, the text is as it was.
@@ -381,6 +422,9 @@ async fn a_suggestions_text_names_those_that_could_not_be_read_before_what_a_har
     // One the member said Not now to is said there too, after those.
     assert_eq!(super::not_offered_first(json!({ "suggestions": [], "dismissed": ["y"] })), r#"{"dismissed":["y"],"suggestions":[]}"#);
     assert_eq!(super::not_offered_first(json!({ "suggestions": [], "dismissed": ["y"], "unreadable": ["x"] })), r#"{"unreadable":["x"],"dismissed":["y"],"suggestions":[]}"#);
+    // Then that the best fit is one of those not read: after both, which a
+    // client from before it reads only where the answer begins with them.
+    assert_eq!(super::not_offered_first(json!({ "suggestions": [], "best_unreadable": true, "dismissed": ["y"], "unreadable": ["x"] })), r#"{"unreadable":["x"],"dismissed":["y"],"best_unreadable":true,"suggestions":[]}"#);
     w.end().await;
 }
 

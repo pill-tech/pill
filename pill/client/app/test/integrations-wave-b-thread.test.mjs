@@ -169,7 +169,15 @@ test("the suggestion: one the hub could not read is never offered, nor another i
   }
   // Some of them: the rest, as named.
   assert.deepEqual(read({ integrations: ["sentry", "betterstack", "github"] }, { suggestions, unreadable: ["sentry"] }), card(["betterstack", "github"], ["github"]));
-  // None named: never one that could not be read, were it listed.
+  // None named, as the hub answers it: one it could not read is not listed, so the first listed is the next best, and
+  // `best_unreadable` says so. No card, whatever follows; what the agent named is offered as ever.
+  const weaker = [{ id: "gitlab", connected: false }, { id: "forgejo", connected: false }];
+  assert.equal(read({}, { suggestions: weaker, unreadable: ["github"], best_unreadable: true }), null, "the best fit unread: no weaker one in its place");
+  assert.equal(read({}, { suggestions: [], unreadable: ["github"], best_unreadable: true }), null);
+  assert.deepEqual(read({ integrations: ["forgejo"] }, { suggestions: weaker, unreadable: ["github"], best_unreadable: true }), card(["forgejo"]), "named");
+  // One further down unread: the best fit is offered, as it was listed first.
+  assert.deepEqual(read({}, { suggestions: weaker, unreadable: ["github"] }), card(["gitlab"]), "a weaker one unread");
+  // Never one that could not be read, were it listed.
   assert.equal(read({}, { suggestions, unreadable: ["notion"] }), null);
   assert.equal(read({}, { suggestions, unreadable: ["notion", "github"] }), null);
   // None unread, said or not (a hub from before says nothing): as ever.
@@ -207,6 +215,10 @@ test("the suggestion: cut short by its harness, one the hub could not read is st
   assert.deepEqual(S.answerOf('{"dismissed":["linear"],"suggestions":[{"id":"linear"…'), { dismissed: ["linear"] });
   assert.deepEqual(S.answerOf('{"unreadable":["sentry"],"dismissed":["linear"],"suggestions":[{"id":"linear"…'), { unreadable: ["sentry"], dismissed: ["linear"] });
   assert.deepEqual(S.answerOf('{"unreadable":["sentry"],"dismissed":["lin…'), { unreadable: ["sentry"] });
+  // Then that the best fit is one of those unread.
+  assert.deepEqual(S.answerOf('{"unreadable":["sentry"],"best_unreadable":true,"suggestions":[{"id":"linear"…'), { unreadable: ["sentry"], best_unreadable: true });
+  assert.deepEqual(S.answerOf('{"unreadable":["sentry"],"dismissed":["linear"],"best_unreadable":true,"suggestions":[{"id":"linear"…'), { unreadable: ["sentry"], dismissed: ["linear"], best_unreadable: true });
+  assert.deepEqual(S.answerOf('{"unreadable":["sentry"],"suggestions":[{"id":"a","best_unreadable":true},{"id"…'), { unreadable: ["sentry"] }, "a row's own is not the answer's");
   // Only what the answer begins with counts, never words within a row; a list itself cut tells nothing and throws nothing.
   assert.deepEqual(S.answerOf('{"suggestions":[{"id":"a","note":"{\\"unreadable\\":[\\"sentry\\"]}"},{"id"…'), {});
   assert.deepEqual(S.answerOf('{"unreadable":["sen…'), {});

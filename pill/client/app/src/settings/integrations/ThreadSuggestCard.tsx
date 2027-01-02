@@ -70,8 +70,8 @@ const asKept = (id: string): string => id.trim().toLowerCase().replace(/^dev\.pi
 /**
  * A tool's answer as the node kept it: JSON, or words with JSON inside. One its harness cut short (its start alone is
  * kept: OpenCode, 4 KB) is no JSON: of it, only the integrations never to offer are told, those the hub could not read
- * and those the member said Not now to, which the hub says before all else (`not_offered_first`). A cut answer that does
- * not begin with them had none.
+ * and those the member said Not now to, then whether its best fit is one it could not read, which the hub says before all
+ * else (`not_offered_first`). A cut answer that does not begin with them had none.
  */
 export function answerOf(output: unknown): Record<string, unknown> {
   if (output && typeof output === "object") return obj(output);
@@ -85,10 +85,10 @@ export function answerOf(output: unknown): Record<string, unknown> {
       // Not this one.
     }
   }
-  const begins = /^\{\s*(?:"unreadable"\s*:\s*(\[[^\]]*\]))?\s*,?\s*(?:"dismissed"\s*:\s*(\[[^\]]*\]))?/.exec(text.slice(text.indexOf("{")));
+  const begins = /^\{\s*(?:"unreadable"\s*:\s*(\[[^\]]*\]))?\s*,?\s*(?:"dismissed"\s*:\s*(\[[^\]]*\]))?\s*,?\s*(?:"best_unreadable"\s*:\s*(true)\b)?/.exec(text.slice(text.indexOf("{")));
   try {
     const [unreadable, dismissed] = [begins?.[1], begins?.[2]].map((list) => (list ? (JSON.parse(list) as unknown) : null));
-    return { ...(unreadable ? { unreadable } : {}), ...(dismissed ? { dismissed } : {}) };
+    return { ...(unreadable ? { unreadable } : {}), ...(dismissed ? { dismissed } : {}), ...(begins?.[3] ? { best_unreadable: true } : {}) };
   } catch {
     return {};
   }
@@ -99,8 +99,10 @@ export function answerOf(output: unknown): Record<string, unknown> {
  * else from the tool call (`integration_suggest`): its `task` (or `reason`) is the agent's own words, and the card offers
  * the integrations it named, else the best fit of what it returned (`suggestions`, each with `connected`, best first),
  * where that one is not connected. One the hub could not read from its record (`unreadable`) may be connected already, and
- * one in `dismissed` the member said Not now to in this thread: neither is ever offered. Null where there is nothing to
- * offer. The hub writes an entry by the same rule (`suggestion_entry`, `suggest.rs`): the two must agree in every case.
+ * one in `dismissed` the member said Not now to in this thread: neither is ever offered. One not read is not listed
+ * either, so `best_unreadable` says the best fit was such a one: no weaker one is offered in its place. Null where there
+ * is nothing to offer. The hub writes an entry by the same rule (`suggestion_entry`, `suggest.rs`): the two must agree in
+ * every case.
  */
 export function readSuggestion(entry: Row | null | undefined, detail: Row | null | undefined): Suggestion | null {
   if (entry) {
@@ -123,7 +125,8 @@ export function readSuggestion(entry: Row | null | undefined, detail: Row | null
   // The hub ranks what may do the job, best first. Unless the agent named its own (alternatives it means: "Sentry or
   // Better Stack"), the card offers the best one alone: a ranked list is the catalog's guess, not the agent's ask. Where
   // that one is connected the task has what it needs, and a weaker one further down is never offered in its place.
-  const best = listed[0] && listed[0].connected !== true ? idOf(listed[0]) : "";
+  // Nor where the best could not be read: the first listed is then a weaker one.
+  const best = out.best_unreadable !== true && listed[0] && listed[0].connected !== true ? idOf(listed[0]) : "";
   // Only ones left out: no card, never another in their place.
   const integrations = (asked.length ? asked : [best]).filter(offers);
   if (!integrations.length) return null;

@@ -1163,7 +1163,7 @@ const ACCESS_UNREAD_NEXT: &str = "what you may use of it could not be read from 
 pub(super) async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let found = suggested_for(way, thread, args).await?;
     say_suggestion(way, thread, args, &found);
-    let Suggested { rows, unread, dismissed } = found;
+    let Suggested { rows, unread, dismissed, best_unread } = found;
     let mut said = json!({ "suggestions": rows });
     // The card of a direct call reads this answer alone (`readSuggestion`):
     // it is told which not to offer, as [`suggestion_entry`] is, before
@@ -1173,6 +1173,11 @@ pub(super) async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Res
     }
     if !dismissed.is_empty() {
         said["dismissed"] = json!(dismissed);
+    }
+    // The best fit is not among the rows then, so the first of them is not
+    // it: said, as the card could not tell that from one further down left out.
+    if best_unread {
+        said["best_unreadable"] = json!(true);
     }
     Ok(said)
 }
@@ -1193,6 +1198,9 @@ pub(super) struct Suggested {
     /// Not now to in this thread ([`Thread::suggestions_dismissed`]): none is
     /// offered there again.
     pub dismissed: BTreeSet<String>,
+    /// The best fit for the task is one of `unread`, so the first of `rows`
+    /// is a weaker one: never offered in its place.
+    pub best_unread: bool,
 }
 
 /// What [`suggest`] answers with and offers.
@@ -1236,9 +1244,11 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
                 let Described { said: mut one, unread: access_unread } = described_with_use(&to, &mut uses, entry, connection.as_slice(), &profiles)?;
                 // A thread on the machine that keeps it may still ask.
                 let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(connection.as_slice(), &profiles, &entry.id, None).contains(node));
+                // A Not now was to connecting it: one connected since and not
+                // ready (`state`) is said to be that.
                 let next = if access_unread {
                     ACCESS_UNREAD_NEXT
-                } else if dismissed.contains(&entry.id) && !said_connected(&one) {
+                } else if dismissed.contains(&entry.id) && !said_connected(&one) && one.get("state").is_none() {
                     DISMISSED_NEXT
                 } else {
                     suggest_next(entry, &one, on_host, in_vm)
@@ -1256,7 +1266,8 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
                 }
                 out.push(one);
             }
-            Ok(Some(Suggested { rows: out, unread, dismissed }))
+            let best_unread = ranked.first().is_some_and(|(_, entry)| unread.contains(&entry.id));
+            Ok(Some(Suggested { rows: out, unread, dismissed, best_unread }))
         })
         .await
         .map_err(|err| err.to_string())?
@@ -1309,10 +1320,12 @@ fn said_connected(one: &Value) -> bool {
 /// Telegram", Telegram connected, asks for no other). One held back
 /// ([`is_withheld_built_in`]; `offers` as there) is never shown, though the
 /// agent named it; nor is one whose own connection or profiles do not read
-/// ([`Suggested::unread`]): it may be connected, and is none to connect; nor
-/// one a member said Not now to in this thread ([`Suggested::dismissed`]). Its
-/// reason is the agent's own words (`reason`, else `task`, else `summary`).
-/// None where there is nothing to offer.
+/// ([`Suggested::unread`]): it may be connected, and is none to connect, and
+/// where it is the best fit no weaker one is offered in its place
+/// ([`Suggested::best_unread`]); nor one a member said Not now to in this
+/// thread ([`Suggested::dismissed`]). Its reason is the agent's own words
+/// (`reason`, else `task`, else `summary`). None where there is nothing to
+/// offer.
 pub(super) fn suggestion_entry(args: &Value, found: &Suggested, offers: impl Fn(&str) -> bool) -> Option<pill_proto::transcript::EntryBody> {
     let left_out = |id: &str| {
         let id = id_as_kept(id);
@@ -1320,7 +1333,7 @@ pub(super) fn suggestion_entry(args: &Value, found: &Suggested, offers: impl Fn(
     };
     let mut named = named_integrations(args);
     let (integrations, connected) = if named.is_empty() {
-        let best = found.rows.first().filter(|one| !said_connected(one)).and_then(suggested_id).filter(|id| !left_out(id))?;
+        let best = found.rows.first().filter(|one| !found.best_unread && !said_connected(one)).and_then(suggested_id).filter(|id| !left_out(id))?;
         (vec![best], Vec::new())
     } else {
         named.retain(|id| !is_withheld_built_in(id, &offers) && !left_out(id));

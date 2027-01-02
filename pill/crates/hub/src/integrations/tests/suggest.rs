@@ -83,6 +83,13 @@ fn a_suggestion_is_said_as_the_card_of_a_direct_call_offers_it() {
         assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "asana" }), &left_out, all), None);
         assert_eq!(suggestion_entry(&json!({ "task": "t" }), &left_out, all), Some(open(&["notion"], &[], "t")), "the best fit is another");
     }
+    // The best fit is one not read, so not among the rows: none of them is
+    // offered in its place, and the ones the agent named are as ever.
+    let best_unread = Suggested { unread: BTreeSet::from(["linear".to_owned()]), best_unread: true, ..best.clone() };
+    assert_eq!(suggestion_entry(&json!({ "task": "t" }), &best_unread, all), None, "a weaker one is never offered for it");
+    assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "notion" }), &best_unread, all), Some(open(&["notion"], &[], "t")));
+    let further = Suggested { best_unread: false, ..best_unread };
+    assert_eq!(suggestion_entry(&json!({ "task": "t" }), &further, all), Some(open(&["notion"], &[], "t")), "one further down not read");
     let dismissed = Suggested { dismissed: BTreeSet::from(["notion".to_owned()]), ..best };
     assert_eq!(suggestion_entry(&json!({ "task": "t" }), &dismissed, all), None, "never another in its place");
 }
@@ -134,6 +141,16 @@ async fn not_now_is_kept_silently_and_offers_it_no_more_in_that_thread() {
     // One of another integration is offered as before.
     let notion = json!({ "task": "update the Notion wiki page" });
     assert!(card(&notion, &found(&w.thread, &notion).await).is_some());
+    // One connected and signed out is said to be that, whatever Not now said
+    // of connecting it; still no card.
+    w.owner("not-now-github", "integration.suggest_dismiss", json!({ "thread": w.thread, "integrations": ["github"] })).await;
+    w.finds("signed-out", &w.profile("github").await, ProfileAuthState::Expired, None).await;
+    let pull = json!({ "task": "open a github pull request" });
+    let signed_out = found(&w.thread, &pull).await;
+    let github = signed_out.rows.iter().find(|one| one["id"] == "github").unwrap();
+    assert!(signed_out.dismissed.contains("github") && github["state"] == "not_ready", "the premise: {github}");
+    assert!(github["next"].as_str().unwrap().contains("signed in"), "{github}");
+    assert_eq!(card(&pull, &signed_out), None);
     w.end().await;
 }
 
