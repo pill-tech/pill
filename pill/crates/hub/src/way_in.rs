@@ -10690,7 +10690,7 @@ fn is_mcp_server_command(command: &Command) -> bool {
 }
 
 /// The asks a member's command answers: none when it answers none.
-fn answered_asks(command: &Command) -> Option<Vec<pill_proto::AskId>> {
+pub(crate) fn answered_asks(command: &Command) -> Option<Vec<pill_proto::AskId>> {
     match command {
         Command::AskAnswer(a) => Some(vec![a.ask.clone()]),
         Command::AskAnswerMany(a) => {
@@ -11398,6 +11398,18 @@ fn asks_drop_secrets(ask: &pill_proto::Ask) -> bool {
     ask.parts.iter().any(|part| match &part.spec {
         pill_proto::PartSpec::Change { of: Some(pill_proto::ChangeOf::Setting { command }), .. } => drops_secrets_direct(command) && !pill_proto::hub_finishes(command),
         _ => false,
+    })
+}
+
+/// The Git accounts a yes to `ask` may remove: read off every part, as
+/// `asks_drop_secrets` is.
+pub(crate) fn git_accounts_removed_by(ask: &pill_proto::Ask) -> impl Iterator<Item = &pill_proto::GitAccountId> {
+    ask.parts.iter().filter_map(|part| match &part.spec {
+        pill_proto::PartSpec::Change { of: Some(pill_proto::ChangeOf::Setting { command }), .. } => match &**command {
+            Command::GitAccountRemove(remove) => Some(&remove.git_account),
+            _ => None,
+        },
+        _ => None,
     })
 }
 

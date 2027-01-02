@@ -1615,7 +1615,7 @@ pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Result<Renaming,
     let (command, used) = (command.clone(), files.used_places());
     let targets = way.record.read(move |store| wipe_targets(store, &command, &used)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
     let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
-    Ok(Renaming { targets, noted })
+    Ok(Renaming { targets, noted, unused: Vec::new() })
 }
 
 /// What a profile given another slug leaves under its old one, or a forge's on
@@ -1626,11 +1626,15 @@ pub(crate) struct Renaming {
     /// Whether each was noted as used: only then does one noted no more say
     /// that it was wiped.
     noted: bool,
+    /// Of a Git account's, each place its profile is on that the list says it
+    /// has not used: nothing is known to be there, so what fails is logged alone.
+    /// Noted as used only as its wipe is known to be still to be done.
+    pub(super) unused: Vec<WipeTarget>,
 }
 
 impl Renaming {
     pub(crate) fn is_empty(&self) -> bool {
-        self.targets.is_empty()
+        self.targets.is_empty() && self.unused.is_empty()
     }
 }
 
@@ -1651,9 +1655,9 @@ pub(crate) async fn renamed(way: &WayIn, applied: &pill_proto::Applied, renaming
 }
 
 /// The wipes of what was left, each known from here on not to be done yet.
-async fn left_wipes(way: &WayIn, Renaming { targets, noted }: Renaming) -> RenamedWipes {
+async fn left_wipes(way: &WayIn, Renaming { targets, noted, unused }: Renaming) -> RenamedWipes {
     let Some(files) = way.files() else { return RenamedWipes(Vec::new()) };
-    let mut wipes = Vec::with_capacity(targets.len());
+    let mut wipes = Vec::with_capacity(targets.len() + unused.len());
     for target in targets {
         let turn = files.wipe_turn(&target.key()).await;
         // Unless another's first use of it had it wiped already: known only
@@ -1661,6 +1665,19 @@ async fn left_wipes(way: &WayIn, Renaming { targets, noted }: Renaming) -> Renam
         let wiped = noted && files.still_used(&target.used()) == Ok(false);
         if !wiped {
             wipes.push(removal_wipe(way, files, target, None));
+        }
+        drop(turn);
+    }
+    for target in unused {
+        let (turn, used) = (files.wipe_turn(&target.key()).await, target.used());
+        // Used after all, between its reading and its account's removal, it is
+        // wiped as any used one is.
+        if files.still_used(&used) != Ok(false) {
+            wipes.push(removal_wipe(way, files, target, None));
+        // Unless another has used it: what is there is that one's.
+        } else if !files.used_by_another(&used) {
+            files.note_used(vec![used]);
+            wipes.push(removal_wipe(way, files, target.without_assistant_alert(), None));
         }
         drop(turn);
     }
@@ -1693,20 +1710,34 @@ pub(crate) fn wipes_node_back(way: &WayIn, node: &NodeId) {
     });
 }
 
-/// What the profile made for a Git account leaves on its machines, read and
-/// noted as [`renaming`] does before the record is told of `command`: of the
-/// account it removes, or, where it answers a thread's ask to remove one, of
-/// each. Which profile goes with its account is known only once it has
-/// ([`spawn_git_account_wipes`]).
+/// What the profile made for a Git account leaves on its machines, read before
+/// the record is told of `command`: of the account it removes, or of each that
+/// the asks it answers would. Which profile goes with its account is known only
+/// once it has ([`spawn_git_account_wipes`]).
+///
+/// A place its profile has not used is kept apart ([`Renaming::unused`]), and is
+/// not noted here: the account may stay, its removal only asked for or refused.
+/// The profile of one signed in by a token the hub keeps is on its connection's
+/// machine, whether or not anything of it ever ran there.
 pub(crate) async fn leaving_with_git_account(way: &WayIn, command: &Command) -> Renaming {
     let Some(files) = way.files() else { return Renaming::default() };
-    let removed = if let Command::GitAccountRemove(remove) = command { Some(remove.git_account.clone()) } else { None };
+    let (mut accounts, asks) = match command {
+        Command::GitAccountRemove(remove) => (vec![remove.git_account.clone()], Vec::new()),
+        command => (Vec::new(), crate::way_in::answered_asks(command).unwrap_or_default()),
+    };
+    if accounts.is_empty() && asks.is_empty() {
+        return Renaming::default();
+    }
     let used = files.used_places();
     let read = way.record.read(move |store| {
-        let accounts = match removed {
-            Some(account) => vec![account],
-            None => store.all::<pill_proto::GitAccount>()?.into_iter().map(|account| account.id).collect(),
-        };
+        for ask in asks {
+            let Some(ask) = store.find::<pill_proto::Ask>(ask.as_str())? else { continue };
+            for account in crate::way_in::git_accounts_removed_by(&ask) {
+                if !accounts.contains(account) {
+                    accounts.push(account.clone());
+                }
+            }
+        }
         let mut targets = Vec::new();
         for git_account in accounts {
             targets.extend(wipe_targets(store, &Command::GitAccountRemove(pill_proto::command::OnGitAccount { git_account }), &used)?);
@@ -1718,22 +1749,25 @@ pub(crate) async fn leaving_with_git_account(way: &WayIn, command: &Command) -> 
         eprintln!("pill-hub: what a Git account's profile left on machines could not be read: {err}");
         Vec::new()
     });
+    // Only a list that reads says that one was not used.
+    let (unused, targets): (Vec<WipeTarget>, Vec<WipeTarget>) = targets.into_iter().partition(|target| files.still_used(&target.used()) == Ok(false));
     let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
-    Renaming { targets, noted }
+    Renaming { targets, noted, unused }
 }
 
 /// Wipes what the profiles that went with their Git account left
 /// ([`leaving_with_git_account`]), in a task of its own. Nothing of one that
 /// stayed: it was its owner's before the account was tied to it.
-pub(crate) fn spawn_git_account_wipes(way: &WayIn, applied: &pill_proto::Applied, Renaming { mut targets, noted }: Renaming) {
+pub(crate) fn spawn_git_account_wipes(way: &WayIn, applied: &pill_proto::Applied, mut leaving: Renaming) {
     if applied.replayed {
         return;
     }
     let gone = |id: &str| applied.events.iter().any(|event| event.kind == pill_proto::EventKind::IntegrationProfileRemoved && event.detail["profile"] == id);
-    targets.retain(|target| gone(&target.id));
-    let Some(way) = way.me.get().and_then(std::sync::Weak::upgrade).filter(|_| !targets.is_empty()) else { return };
+    leaving.targets.retain(|target| gone(&target.id));
+    leaving.unused.retain(|target| gone(&target.id));
+    let Some(way) = way.me.get().and_then(std::sync::Weak::upgrade).filter(|_| !leaving.is_empty()) else { return };
     tokio::spawn(async move {
-        let wipes = left_wipes(&way, Renaming { targets, noted }).await;
+        let wipes = left_wipes(&way, leaving).await;
         spawn_renamed_wipes(&way, wipes);
     });
 }

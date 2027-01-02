@@ -2993,6 +2993,9 @@ there, and keeps that list across its own restarts.
   assistant is told, once for each integration and machine. Until that machine
   says it is done, no order, trigger or MCP server of a profile added under that
   slug starts there: its first one has the old sign-in wiped first, or is refused.
+  Nobody is told of a machine the profile made for a Git account was on but never
+  used, as one signed in with a token the hub keeps may be: it is asked the same
+  way, and a failure is only logged.
 - **A part the machine could not delete** (a program shut its user out of it, and
   it was moved aside) is told to the owner's assistant and holds nobody up:
   nothing of it is under the profile's name any more.

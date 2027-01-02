@@ -3653,6 +3653,122 @@ async fn what_a_git_accounts_profile_kept_goes_with_the_account() {
     }
 }
 
+/// GitHub's account `login`, signed in by a token the hub keeps, and the
+/// profile made for it: on its connection's machine, where it never ran.
+async fn token_account(hub: &crate::Hub, actor: &Actor, login: &str) -> (String, IntegrationProfileRow) {
+    let add = json!({ "name": "git_account.add", "args": { "forge": "github", "login": login, "sign_in": { "kind": "app", "secret_ref": format!("git:{login}"), "how": "token" } } });
+    let pill_proto::Output::Created { row: account } = send_wiped(hub, actor, &format!("git-add-{login}"), add).await else { panic!("no account") };
+    let rows = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap();
+    let of = |row: &IntegrationProfileRow| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()).is_some_and(|id| id.as_str() == account.id);
+    let row = rows.into_iter().find(of).expect("its profile");
+    assert_eq!(row.node_id, None, "the premise: on its connection's machine");
+    (account.id, row)
+}
+
+/// A thread on `node`, to ask its owner for what it may not do itself.
+async fn asking_thread(hub: &crate::Hub, actor: &Actor, node: &NodeId) -> Actor {
+    match send_wiped(hub, actor, "thread", json!({ "name": "thread.create", "args": { "title": "Tidy", "target": format!("node:{node}") } })).await {
+        pill_proto::Output::Created { row } => Actor::Thread { thread: row.id.parse().unwrap() },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What `thread` asks for by sending `name`: the ask, as an answer names it.
+async fn asked_for(hub: &crate::Hub, thread: &Actor, name: &str, args: Value) -> Value {
+    match hub.way.send(thread.clone(), None, name, args, vec![]).await.unwrap().output {
+        pill_proto::Output::Raised { ask } => json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" } }),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A Git account whose profile never used the machine it is on, removed by its
+/// owner or by his yes to a thread's ask, that machine refusing: he is told of
+/// nothing left there, for nothing is known to be. It is still to be wiped all
+/// the same, known to a hub started again too. Only asked for, or refused,
+/// nothing is noted as used there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_account_never_used_on_its_machine_is_wiped_without_an_alert() {
+    for by_ask in [false, true] {
+        let (dir, hub, actor, node) = connected_hub("git-account-unused").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.wipes(Wiping::Refuses);
+        let (account, row) = token_account(&hub, &actor, "octo").await;
+        let files = hub.way.files().unwrap().clone();
+        assert!(files.used_places().is_empty(), "the premise");
+        if by_ask {
+            let thread = asking_thread(&hub, &actor, &node).await;
+            let mut no = asked_for(&hub, &thread, "git_account.remove", json!({ "git_account": account })).await;
+            no["value"] = json!({ "kind": "no" });
+            hub.way.send(actor.clone(), None, "ask.answer", no, vec![]).await.unwrap();
+            assert!(files.used_places().is_empty(), "asked for, and refused");
+            let yes = asked_for(&hub, &thread, "git_account.remove", json!({ "git_account": account })).await;
+            assert!(files.used_places().is_empty(), "only asked for");
+            hub.way.send(actor.clone(), None, "ask.answer", yes, vec![]).await.unwrap();
+        } else {
+            on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
+        }
+        until_so("its last wipe", || machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count() == 3).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new(), "by ask: {by_ask}");
+        let place = (node.clone(), "github".to_owned(), row.slug.clone());
+        assert!(files.wipe_pending(&place));
+        assert_eq!(files.used_places(), [super::used_places::Used::of(&place, row.id.as_str())]);
+        drop(files);
+        let hub = started_again(hub, &dir).await;
+        assert!(hub.way.files().unwrap().wipe_pending(&place));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A place first used once it was read, as the account is being removed, is
+/// wiped as any used one is: that its machine refuses is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_place_used_as_its_git_account_is_removed_is_told_of() {
+    let (dir, hub, actor, node) = connected_hub("git-account-used-late").await;
+    let machine = Machine::connect(&hub, &node, 1);
+    machine.wipes(Wiping::Refuses);
+    let (account, row) = token_account(&hub, &actor, "octo").await;
+    let remove: Command = serde_json::from_value(json!({ "name": "git_account.remove", "args": { "git_account": account } })).unwrap();
+    let leaving = leaving_with_git_account(&hub.way, &remove).await;
+    assert!(leaving.targets.is_empty() && leaving.unused.len() == 1, "the premise");
+    signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+    let applied = hub.record.apply(pill_proto::Envelope::new("git-remove", actor.clone(), remove)).await.unwrap();
+    spawn_git_account_wipes(&hub.way, &applied, leaving);
+    let told = told_at_least(&hub, 1).await;
+    assert!(told.len() == 1 && told[0].starts_with(&format!("Pill couldn't remove the sign-in kept for GitHub \u{b7} {} from ", row.slug)), "{told:?}");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An answer is read for what the Git accounts its asks would remove leave, and
+/// for no other's: not one an ask only changes, nor one no ask names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_is_read_for_the_git_accounts_its_asks_remove_alone() {
+    let (dir, hub, actor, node) = connected_hub("git-account-asks").await;
+    let _machine = Machine::connect(&hub, &node, 1);
+    let (removed, gone) = token_account(&hub, &actor, "octo").await;
+    let (changed, kept) = token_account(&hub, &actor, "hubot").await;
+    let (_, unnamed) = token_account(&hub, &actor, "monalisa").await;
+    for row in [&gone, &kept, &unnamed] {
+        signs_in(&hub, &node, row, "secret-P").await.unwrap();
+    }
+    let thread = asking_thread(&hub, &actor, &node).await;
+    let removes = asked_for(&hub, &thread, "git_account.remove", json!({ "git_account": removed })).await;
+    let changes = asked_for(&hub, &thread, "git_account.update", json!({ "git_account": changed, "login": "hubot-2" })).await;
+    let left = async |name: &str, args: Value| {
+        let answer: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+        let leaving = leaving_with_git_account(&hub.way, &answer).await;
+        assert!(leaving.unused.is_empty(), "each was used");
+        leaving.targets.into_iter().map(|target| target.id).collect::<Vec<_>>()
+    };
+    assert_eq!(left("ask.answer", changes.clone()).await, Vec::<String>::new());
+    assert_eq!(left("ask.answer", removes.clone()).await, [gone.id.to_string()]);
+    assert_eq!(left("ask.answer_many", json!({ "answers": [changes, removes] })).await, [gone.id.to_string()]);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A profile its owner had before the Git account was tied to it stays as
 /// the account is removed, and what it keeps does too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

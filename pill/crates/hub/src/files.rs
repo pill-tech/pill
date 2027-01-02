@@ -5288,6 +5288,18 @@ impl Files {
         self.used.has(&self.keys, used)
     }
 
+    /// Whether another than `used.by` is known to have used that place, and it
+    /// was not wiped since. Not where that could not be read, said in the log.
+    pub(crate) fn used_by_another(&self, used: &Used) -> bool {
+        self.used.others(&self.keys, &used.place(), Some(&used.by)).map_or_else(
+            |err| {
+                eprintln!("pill-hub: whether another used {}/{} on its machine could not be read: {err}", used.integration, used.slug);
+                false
+            },
+            |others| !others.is_empty(),
+        )
+    }
+
     /// As the hub starts, before any node is on its line: what removed profiles,
     /// and a forge's moved since, left on machines that never said it was gone is
     /// still to be wiped: as its machine is back
