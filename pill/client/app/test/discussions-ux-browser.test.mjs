@@ -142,7 +142,7 @@ test("two devices: New stands where the member had read to on whichever they rea
     await say(app, D, LONG("The third finding"));
 
     step("the second device, which never opened it, opens it cold: two new since the first device read it");
-    const other = await secondDevice(app, `#/t/${D}`);
+    const other = await secondDevice(app, `#/t/${D}`, { heard: true });
     try {
       await other.until(drawn("The third finding"), 20_000);
       await headCountsNothing(other, "two new above");
