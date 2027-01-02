@@ -925,11 +925,16 @@ const addOffline = (app, name) => {
   return paired.node;
 };
 
-/** What `seen` reads once it has stopped moving: a row's chips are fitted a frame or two after its pane's width changes. */
+/**
+ * What `seen` reads once it has stopped moving: a row's chips are fitted a frame or two after its pane's width changes.
+ * Two frames are drawn before each read: a busy full Chrome can draw none for longer than the wait, and two reads from
+ * before the change would then agree.
+ */
 async function unmoved(app, seen) {
   let was = "";
   for (let i = 0; i < 40; i++) {
     await sleep(80);
+    await app.run("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
     const now = J(await app.run(seen));
     if (now === was) break;
     was = now;
