@@ -10,7 +10,9 @@ import { rows } from "./deliverables-seed.mjs";
 const THREAD = { pane: ".th .msgs", words: ".ag p", tell: "once its gateway restarts" };
 export const CHAT = { pane: ".cctr > .trx", words: ".bu", tell: "The museum opens at ten" };
 
-/** Put before the page's own scripts: `kind` the app it runs in, `old` one from before `setSelectionActions`. */
+/** Put before the page's own scripts: `kind` the app it runs in, `old` one from before `setSelectionActions`. Notifications
+ *  were asked about already: unasked, the iOS app's own sheet for them (MobilePushPrompt.tsx) comes up by itself a moment after
+ *  the page has synced, and nothing in the thread under it can be selected. */
 export const nativeApp = (kind, { old = false } = {}) => `(() => {
   const heard = new Map();
   const kept = (k) => "test.vault." + k;
@@ -20,7 +22,7 @@ export const nativeApp = (kind, { old = false } = {}) => `(() => {
     vaultGet: async ({ key }) => ({ value: localStorage.getItem(kept(key)) }),
     vaultSet: async ({ key, value }) => (localStorage.setItem(kept(key), value), {}),
     vaultDelete: async ({ key }) => (localStorage.removeItem(kept(key)), {}),
-    biometricsAvailable: async () => ({ kind: "none" }), pushPermission: async () => ({ state: "prompt" }),
+    biometricsAvailable: async () => ({ kind: "none" }), pushPermission: async () => ({ state: "denied" }),
     keyboardInset: async () => ({ height: 0 }), appUrlOpen: async () => ({ url: null }),
     getPendingShare: async () => ({ share: null }), quickAnswersTake: async () => ({ answers: [] }),
     setSelectionActions: async (a) => {

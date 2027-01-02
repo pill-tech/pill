@@ -60,7 +60,8 @@ export async function selectPassage(app, block = "center", chars = 0, offer = `!
     await app.run(`(() => { const r = document.createRange(); const p = ${PASSAGES}[0]; r.selectNodeContents(p); if (${chars}) { const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode(); r.setStart(w, 0); r.setEnd(w, ${chars}); } getSelection().removeAllRanges(); getSelection().addRange(r); return true; })()`);
     offered = await app.until(offer, 3_000).then(() => true, () => false);
   }
-  if (!offered) throw new Error(`no Cite on the selection: ${J(await app.run(`getSelection().toString().slice(0, 60)`))}`);
+  // A window open over the thread leaves nothing in it to select (its words read as none): said by its name.
+  if (!offered) throw new Error(`no Cite on the selection: ${J(await app.run(`({ words: getSelection().toString().slice(0, 60), under: [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].map((e) => e.innerText.slice(0, 60)) })`))}`);
 }
 
 /** The cite box open on a passage, its field focused and empty. */
