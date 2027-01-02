@@ -19,7 +19,11 @@
 //! process's own arguments and within [`Options::self_check`], that it reads
 //! them and takes a hand-off of this form ([`HANDOFF`]). One that fails, says
 //! nothing in time, or is too old to know the option is said and never run:
-//! this process runs on, and asks again once another hub start is through.
+//! this process runs on, and asks that file again only once another hub start
+//! is through. While the hub runs on, the file is looked at again every
+//! [`Options::recheck`]: one put in place later is taken up too, and one that
+//! could not be run for a reason that passes (still open for writing) is
+//! tried again.
 //!
 //! **What is handed on**, as [`HANDOFF_ENV`] (taken out of the environment
 //! as it is read, and no one's but the process it names): the clients'
@@ -32,14 +36,17 @@
 //! ends the process with its hub left behind.
 //!
 //! **Never in a loop.** The file run is named in the hand-off and is never
-//! run again by what comes of it, whatever file that finds it runs; and a
-//! process that took a hub over looks for another program only once a hub it
-//! started itself is through.
+//! run again by what comes of it, whatever file that finds it runs: only yet
+//! another one is.
 //!
 //! **When the new program cannot take over** (a descriptor is not what it
-//! was said to be), it stops the hub it cannot hear, keeps what it was
-//! handed that is sound (the address stays held), and starts as it ever
-//! does.
+//! was said to be, or is named twice), it stops the hub it cannot hear, keeps
+//! what it was handed that is sound (the address stays held), and starts as
+//! it ever does. A hand-off it cannot read, or that is not for it, is let go
+//! whole: the descriptors it names are closed and the hub, where it is this
+//! process's child, stopped, so neither the lock nor the hub is left behind.
+//! A hub that ended meanwhile is taken over as one that did: how it ended
+//! says what is next, as ever, and its process id is never signalled.
 //!
 //! A watchdog the desktop app started (`--parent-pid`) is left to the app,
 //! which starts the new one as it starts again itself after an update; so is
@@ -52,6 +59,7 @@ use std::convert::Infallible;
 use std::ffi::{CString, OsString};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
@@ -145,6 +153,12 @@ impl Hub {
         }
     }
 
+    /// Whether one taken over was seen to have ended: its process id may be
+    /// another's by now.
+    pub(crate) fn is_ended(&self) -> bool {
+        matches!(self, Hub::TakenOver { ended: Some(_), .. })
+    }
+
     pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         match self {
             Hub::Started(child) => child.try_wait(),
@@ -232,7 +246,8 @@ pub(crate) struct Own {
     /// Where a release puts the next one, and the file this process runs.
     /// None where a release does not replace it, or it is the app's to start.
     program: Option<(PathBuf, Value)>,
-    /// The file this process last ran, or tried to, in place of another.
+    /// The file this process last ran in place of another, or could not run
+    /// for good.
     tried: Mutex<Option<Value>>,
     execs: u32,
     /// The version of the hub running, as [`Watchdog::run`] knows it.
@@ -244,45 +259,110 @@ pub(crate) struct Own {
 
 /// What a start begins with: what the program before handed on, where one
 /// did ([`HANDOFF_ENV`]).
-pub(crate) fn begin(options: &Options) -> (Own, Option<fs::File>, Option<TcpListener>) {
-    let handoff = std::env::var_os(HANDOFF_ENV).and_then(|raw| {
+pub(crate) fn begin(options: &Options) -> Begun {
+    let handed = std::env::var_os(HANDOFF_ENV);
+    if handed.is_some() {
         // Nothing it starts is handed it on.
         std::env::remove_var(HANDOFF_ENV);
-        let handoff: Option<Handoff> = raw.to_str().and_then(|raw| serde_json::from_str(raw).ok());
-        handoff.filter(|handoff| handoff.form == HANDOFF && handoff.pid == std::process::id())
-    });
-    let Some(handoff) = handoff else {
-        return (Own::new(own_program(options, None), None, 0), None, None);
+    }
+    begin_with(options, handed)
+}
+
+/// [`begin`], with what [`HANDOFF_ENV`] said.
+fn begin_with(options: &Options, handed: Option<OsString>) -> Begun {
+    let Some(handed) = handed else {
+        return Begun { own: Own::new(own_program_said(options, None), None, 0), lock: None, listener: None };
     };
-    let program = own_program(options, Some(Path::new(&handoff.path)));
+    let handed = handed.to_string_lossy();
+    let handoff = serde_json::from_str::<Handoff>(&handed).ok().filter(|handoff| handoff.form == HANDOFF && handoff.pid == std::process::id());
+    let Some(handoff) = handoff else {
+        eprintln!("pill-watchdog: what the pill-watchdog before this one handed on cannot be read, or is not for this process; it is let go, and the hub is started again");
+        let_go(&handed, options.stop_grace);
+        let program = own_program_said(options, None);
+        // What is in place may be what came to this: not run again.
+        let tried = program.as_ref().and_then(|(path, _)| program_id(path));
+        return Begun { own: Own::new(program, tried, 0), lock: None, listener: None };
+    };
+    let program = own_program_said(options, Some(Path::new(&handoff.path)));
     let taken = take_over(&handoff, options);
     let mut own = Own::new(program, Some(handoff.program), handoff.execs);
     if let Some(hub) = taken.hub {
         own.taken = Mutex::new(Some(hub));
         own.took_over = Some((handoff.hub_version, handoff.hub_file));
     }
-    (own, taken.lock, taken.listener)
+    Begun { own, lock: taken.lock, listener: taken.listener }
+}
+
+/// Lets go of what a hand-off that is not taken names, as far as it can be
+/// made out: the hub is stopped, where it is this process's child, and the
+/// descriptors are closed, the lock's with them.
+fn let_go(handed: &str, grace: Duration) {
+    let fds = inherited(["clients_fd", "lock_fd", "status_fd"].map(|name| number(handed, name).unwrap_or(-1)));
+    let mut hub = Hub::TakenOver { pid: number(handed, "hub").unwrap_or(-1), ended: None };
+    if ours(&mut hub) {
+        stop(&mut hub, grace);
+    }
+    // Only now: the hub may still have said something as it stopped.
+    drop(fds);
+}
+
+/// The number `name` has in `handed`, JSON that may be cut short or of
+/// another form. One it is cut short after may not be whole, and is none.
+fn number(handed: &str, name: &str) -> Option<libc::c_int> {
+    let (_, after) = handed.split_once(&format!("\"{name}\""))?;
+    let after = after.trim_start().strip_prefix(':')?.trim_start();
+    let end = after.find(|c: char| !c.is_ascii_digit())?;
+    after[..end].parse().ok()
+}
+
+/// [`own_program`], said where there is none.
+fn own_program_said(options: &Options, path: Option<&Path>) -> Option<(PathBuf, Value)> {
+    own_program(options, path).map_err(|why| eprintln!("pill-watchdog: a new pill-watchdog put in place is not taken up while this one runs: {why}")).ok()
 }
 
 /// Where the next program is put, and the file this process runs: only where
-/// it runs from the folder it swaps, and no app started it.
-fn own_program(options: &Options, path: Option<&Path>) -> Option<(PathBuf, Value)> {
+/// it runs from the folder it swaps, and no app started it. Else why not.
+fn own_program(options: &Options, path: Option<&Path>) -> Result<(PathBuf, Value), String> {
     if options.parent.is_some() {
-        return None;
+        return Err("the app that started it starts the new one".into());
     }
     let path = match path {
         Some(path) => path.to_path_buf(),
         // Read as it starts: once a release moved the file aside, the system
         // names where it was moved to.
-        None => std::env::current_exe().ok()?.canonicalize().ok()?,
+        None => std::env::current_exe().and_then(|path| path.canonicalize()).map_err(|err| format!("where it runs from is not known: {err}"))?,
     };
-    if path.file_name()? != "pill-watchdog" || path.parent()?.canonicalize().ok()? != options.install.canonicalize().ok()? {
-        return None;
+    let folder = path.parent().and_then(|folder| folder.canonicalize().ok());
+    if path.file_name().is_none_or(|name| name != "pill-watchdog") || folder.is_none() || folder != options.install.canonicalize().ok() {
+        return Err(format!("it runs as {}, not as the pill-watchdog in {}", path.display(), options.install.display()));
     }
     // The file run, even where another is at its path by now.
-    let running = if cfg!(target_os = "linux") { program_id(Path::new("/proc/self/exe")) } else { None };
-    let running = running.or_else(|| program_id(&path))?;
-    Some((path, running))
+    let running = running_file().and_then(|file| program_id(&file)).or_else(|| program_id(&path));
+    let running = running.ok_or_else(|| format!("{} cannot be read", path.display()))?;
+    Ok((path, running))
+}
+
+/// The file this process runs, wherever it is by now.
+#[cfg(target_os = "linux")]
+fn running_file() -> Option<PathBuf> {
+    Some("/proc/self/exe".into())
+}
+
+/// The file this process runs, wherever it was moved to: the kernel names it
+/// by the file, where `current_exe` names the path it was run by.
+#[cfg(target_os = "macos")]
+fn running_file() -> Option<PathBuf> {
+    // PROC_PIDPATHINFO_MAXSIZE: a longer one is refused.
+    let mut path = vec![0u8; 4096];
+    // SAFETY: the buffer is as long as said, and written for the call.
+    let len = unsafe { libc::proc_pidpath(libc::getpid(), path.as_mut_ptr().cast(), path.len() as u32) };
+    path.truncate(usize::try_from(len).ok().filter(|len| *len > 0)?);
+    Some(OsString::from_vec(path).into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn running_file() -> Option<PathBuf> {
+    std::env::current_exe().ok()
 }
 
 /// What of a hand-off is sound.
@@ -296,8 +376,8 @@ struct Taken {
 /// all of it is sound, the hub is stopped: it could not be watched.
 fn take_over(handoff: &Handoff, options: &Options) -> Taken {
     // All three first: none is left open to what is started next.
-    let [clients, lock, status] = [handoff.clients_fd, handoff.lock_fd, handoff.status_fd].map(inherited);
-    let listener = clients.map(TcpListener::from).filter(|listener| listener.local_addr().is_ok() && listener.set_nonblocking(true).is_ok());
+    let [clients, lock, status] = inherited([handoff.clients_fd, handoff.lock_fd, handoff.status_fd]);
+    let listener = clients.filter(listens).map(TcpListener::from).filter(|listener| listener.local_addr().is_ok() && listener.set_nonblocking(true).is_ok());
     // The lock of this hub's folder, and held: locking what is locked by the
     // same open file changes nothing.
     let lock = lock.map(fs::File::from).filter(|file| {
@@ -305,9 +385,9 @@ fn take_over(handoff: &Handoff, options: &Options) -> Taken {
         matches!((info_of_file(file), there), (Ok(held), Ok(there)) if same_file(&held, &there)) && file.try_lock().is_ok()
     });
     let mut hub = Hub::TakenOver { pid: handoff.hub, ended: None };
-    // An error says it is no child of ours: never signalled.
-    let ours = handoff.hub > 1 && hub.try_wait().is_ok();
-    let pipe = status.map(fs::File::from).and_then(|read| std::io::pipe().ok().map(|wake| StatusPipe::new(read, wake)));
+    let ours = ours(&mut hub);
+    let status = status.map(fs::File::from).filter(|file| file.metadata().is_ok_and(|meta| meta.file_type().is_fifo()));
+    let pipe = status.and_then(|read| std::io::pipe().ok().map(|wake| StatusPipe::new(read, wake)));
     match pipe {
         Some(pipe) if ours && listener.is_some() && lock.is_some() => Taken { listener, lock, hub: Some((hub, pipe)) },
         _ => {
@@ -320,16 +400,51 @@ fn take_over(handoff: &Handoff, options: &Options) -> Taken {
     }
 }
 
-/// A descriptor kept across the exec, closed on the next. None when it is
-/// not open, or is one of the standard ones.
-fn inherited(fd: RawFd) -> Option<OwnedFd> {
-    // SAFETY: fcntl on any number only says whether it is open. One that is
-    // was kept open for this process alone, and nothing else here owns it.
-    unsafe {
-        if fd <= libc::STDERR_FILENO || libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
-            return None;
+/// Whether a hub handed on is this process's child: one that is not is never
+/// signalled. One that has ended is reaped.
+fn ours(hub: &mut Hub) -> bool {
+    hub.id() as libc::pid_t > 1 && hub.try_wait().is_ok()
+}
+
+/// Descriptors kept across the exec, closed on the next. None for one that is
+/// not open, is one of the standard ones, or was named before: it has one
+/// owner, and is closed once.
+fn inherited(fds: [RawFd; 3]) -> [Option<OwnedFd>; 3] {
+    std::array::from_fn(|n| {
+        let fd = fds[n];
+        // SAFETY: fcntl on any number only says whether it is open. One that
+        // is was kept open for this process alone, and nothing else here owns
+        // it: not the ones before it either.
+        unsafe {
+            if fd <= libc::STDERR_FILENO || fds[..n].contains(&fd) || libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+                return None;
+            }
+            Some(OwnedFd::from_raw_fd(fd))
         }
-        Some(OwnedFd::from_raw_fd(fd))
+    })
+}
+
+/// Whether `fd` is a stream socket that listens.
+fn listens(fd: &OwnedFd) -> bool {
+    let option = |name| {
+        let (mut value, mut len): (libc::c_int, _) = (0, std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+        // SAFETY: an int and its length, both valid for the call.
+        match unsafe { libc::getsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, name, (&raw mut value).cast(), &mut len) } {
+            0 => Ok(value),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    };
+    if !option(libc::SO_TYPE).is_ok_and(|kind| kind == libc::SOCK_STREAM) {
+        return false;
+    }
+    match option(libc::SO_ACCEPTCONN) {
+        Ok(listens) => listens != 0,
+        // macOS has the option's name and never answers it: there, a stream
+        // with no one at its other end is taken for one that listens.
+        Err(err) if err.raw_os_error() == Some(libc::ENOPROTOOPT) => {
+            fd.try_clone().is_ok_and(|fd| TcpStream::from(fd).peer_addr().is_err_and(|err| err.kind() == std::io::ErrorKind::NotConnected))
+        }
+        Err(_) => false,
     }
 }
 
@@ -361,14 +476,14 @@ pub(crate) struct SelfCheck {
 }
 
 impl SelfCheck {
-    fn start(program: &Path, within: Duration) -> Result<SelfCheck, String> {
+    fn start(program: &Path, within: Duration) -> Result<SelfCheck, Refusal> {
         let child = Command::new(program)
             .arg("--self-check")
             .args(std::env::args_os().skip(1))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|err| format!("its self-check did not start: {err}"))?;
+            .map_err(|err| Refusal::of("its self-check did not start", &err))?;
         Ok(SelfCheck { child, until: Instant::now() + within, within })
     }
 
@@ -401,17 +516,46 @@ impl Drop for SelfCheck {
     }
 }
 
+/// Why a new program is not taken up.
+#[derive(Debug)]
+struct Refusal {
+    why: String,
+    /// Not the file's doing, or not for long: it is tried again.
+    passes: bool,
+}
+
+impl Refusal {
+    fn of(what: &str, err: &std::io::Error) -> Refusal {
+        // A file still open for writing, or the machine short of something.
+        let passes = matches!(err.raw_os_error(), Some(libc::ETXTBSY | libc::EAGAIN | libc::ENOMEM | libc::EMFILE | libc::ENFILE | libc::EINTR));
+        Refusal { why: format!("{what}: {err}"), passes }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Refusal {
+        Refusal { why, passes: false }
+    }
+}
+
 /// How far the watchdog is with a new program of its own, in one run of the
 /// hub, from when the hub is through.
 pub(crate) enum Successor {
-    /// To be looked for.
-    Look,
+    /// To be looked for, `wait` after `since`. The file `refused` was found
+    /// unfit in this run of the hub, and is not asked again in it.
+    Look { since: Instant, wait: Duration, refused: Option<Value> },
     /// The file `id` is asked whether it can take over.
     Check { id: Value, check: SelfCheck },
     /// It can: run as soon as nothing is under way.
     Ready { id: Value },
     /// Nothing more in this run of the hub.
     Done,
+}
+
+impl Successor {
+    pub(crate) fn look(wait: Duration) -> Successor {
+        Successor::Look { since: Instant::now(), wait, refused: None }
+    }
 }
 
 impl Own {
@@ -425,9 +569,10 @@ impl Own {
         (self.program.as_ref().map(|(_, running)| running), self.execs)
     }
 
-    /// The process id of the hub to take over.
+    /// The process id of the hub to take over. None for one that has ended
+    /// already: nothing may be sent to it.
     pub(crate) fn hub(&self) -> Option<u32> {
-        self.taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|(hub, _)| hub.id())
+        self.taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|(hub, _)| !hub.is_ended()).map(|(hub, _)| hub.id())
     }
 
     pub(crate) fn take_hub(&self) -> Option<(Hub, StatusPipe)> {
@@ -459,15 +604,16 @@ impl Watchdog {
     pub(crate) fn succeed(&self, at: &mut Successor, said: &Said, hub: &mut Hub, reader: &mut Option<StatusReader>, hub_file: &Option<Value>) {
         match at {
             Successor::Done => {}
-            Successor::Look => {
-                if said.healthy_since.is_none_or(|since| since.elapsed() < SETTLE) {
+            Successor::Look { since, wait, refused } => {
+                if since.elapsed() < *wait || said.healthy_since.is_none_or(|since| since.elapsed() < SETTLE) {
                     return;
                 }
-                *at = match self.own.replaced() {
-                    None => Successor::Done,
+                let refused = refused.take();
+                *at = match self.own.replaced().filter(|(_, id)| refused.as_ref() != Some(id)) {
+                    None => Successor::Look { since: Instant::now(), wait: self.options.recheck, refused },
                     Some((path, id)) => match SelfCheck::start(path, self.options.self_check) {
                         Ok(check) => Successor::Check { id, check },
-                        Err(why) => not_taken_up(&why),
+                        Err(why) => self.not_taken_up(id, why),
                     },
                 };
             }
@@ -475,7 +621,7 @@ impl Watchdog {
                 *at = match check.poll() {
                     None => return,
                     Some(Ok(())) => Successor::Ready { id: id.take() },
-                    Some(Err(why)) => not_taken_up(&why),
+                    Some(Err(why)) => self.not_taken_up(id.take(), why.into()),
                 };
             }
             Successor::Ready { id } => {
@@ -486,26 +632,35 @@ impl Watchdog {
                 }
                 // Only the file that was asked.
                 let Some((path, _)) = self.own.replaced().filter(|(_, now)| now == id) else {
-                    *at = Successor::Look;
+                    *at = Successor::look(Duration::ZERO);
                     return;
                 };
                 if let Some(why) = self.take_up(path, id, hub, reader, hub_file) {
-                    *at = not_taken_up(&why);
+                    *at = self.not_taken_up(id.take(), why);
                 }
             }
         }
     }
 
+    /// Says why the file `id` in place is not taken up, and when one is looked
+    /// for again.
+    fn not_taken_up(&self, id: Value, Refusal { why, passes }: Refusal) -> Successor {
+        let wait = self.options.recheck;
+        let again = if passes { format!(" and tries again in {wait:?}") } else { String::new() };
+        eprintln!("pill-watchdog: the new pill-watchdog in place is not taken up: {why}; this one runs on{again}");
+        Successor::Look { since: Instant::now(), wait, refused: (!passes).then_some(id) }
+    }
+
     /// Runs `path` in this process's place. Comes back with why not, or with
     /// None when it is not the moment (a signal came, or the hub is ending).
-    fn take_up(&self, path: &Path, id: &Value, hub: &mut Hub, reader: &mut Option<StatusReader>, hub_file: &Option<Value>) -> Option<String> {
+    fn take_up(&self, path: &Path, id: &Value, hub: &mut Hub, reader: &mut Option<StatusReader>, hub_file: &Option<Value>) -> Option<Refusal> {
         // The new program notes the files its output goes to as it finds
         // them: not one the hub has moved aside.
         self.follow_stdio();
         // For listening to the hub again where it is not run.
         let wake = match std::io::pipe() {
             Ok(wake) => wake,
-            Err(err) => return Some(err.to_string()),
+            Err(err) => return Some(Refusal::of("no pipe to hear the hub by", &err)),
         };
         let _quiet = Quiet::hold();
         if stopping() || RELOAD.load(Ordering::SeqCst) {
@@ -515,14 +670,18 @@ impl Watchdog {
         let pipe = reader.take()?.pause();
         let well = self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase == "healthy" && matches!(hub.try_wait(), Ok(None));
         let why = well.then(|| match self.exec(path, id, hub, &pipe, hub_file) {
-            Err(why) => why,
+            Err(why) => {
+                if !why.passes {
+                    *self.own.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.clone());
+                }
+                why
+            }
         });
         *reader = Some(StatusReader::start(StatusPipe::new(pipe, wake), self.said.clone()));
         why
     }
 
-    fn exec(&self, path: &Path, id: &Value, hub: &Hub, status: &fs::File, hub_file: &Option<Value>) -> Result<Infallible, String> {
-        *self.own.tried.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.clone());
+    fn exec(&self, path: &Path, id: &Value, hub: &Hub, status: &fs::File, hub_file: &Option<Value>) -> Result<Infallible, Refusal> {
         let handoff = Handoff {
             form: HANDOFF,
             pid: std::process::id(),
@@ -533,8 +692,8 @@ impl Watchdog {
             hub_version: self.own.hub_version.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
             hub_file: hub_file.clone(),
             program: id.clone(),
-            path: path.to_str().ok_or("its path is not UTF-8")?.to_owned(),
-            execs: self.own.execs + 1,
+            path: path.to_str().ok_or_else(|| "its path is not UTF-8".to_owned())?.to_owned(),
+            execs: self.own.execs.saturating_add(1),
         };
         let handoff = serde_json::to_string(&handoff).map_err(|err| err.to_string())?;
         let program = c_string(path.as_os_str().to_owned())?;
@@ -552,30 +711,38 @@ impl Watchdog {
         let (argv, envp) = (pointers(&args), pointers(&env));
         eprintln!("pill-watchdog: a new pill-watchdog is in place; running it as this process ({}), the hub ({}) left running", std::process::id(), hub.id());
         let kept = [self.listener.as_fd(), self._lock.as_fd(), status.as_fd()].map(|fd| fd.as_raw_fd());
-        // SAFETY: fcntl on descriptors open here; execve on strings that end
-        // in NUL and lists that end in null, all alive for the call.
-        let err = unsafe {
-            for fd in kept {
-                libc::fcntl(fd, libc::F_SETFD, 0);
-            }
-            libc::execve(program.as_ptr(), argv.as_ptr(), envp.as_ptr());
-            let err = std::io::Error::last_os_error();
-            for fd in kept {
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-            err
-        };
-        Err(format!("it could not be run: {err}"))
+        let err = kept_across(kept, || {
+            // SAFETY: strings that end in NUL and lists that end in null, all
+            // alive for the call.
+            unsafe { libc::execve(program.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
+            std::io::Error::last_os_error()
+        });
+        Err(match err {
+            Ok(err) => Refusal::of("it could not be run", &err),
+            // Not the file's doing.
+            Err(err) => Refusal { why: format!("what it needs could not be kept open for it: {err}"), passes: true },
+        })
     }
+}
+
+/// Runs `exec` with `kept` not closed on exec, and has them closed on it
+/// again where it comes back. Not run at all unless each of them is kept: the
+/// new program would be without one.
+fn kept_across<T>(kept: [RawFd; 3], exec: impl FnOnce() -> T) -> std::io::Result<T> {
+    // SAFETY: only the flag of a descriptor is set, whatever the number.
+    let set = |fd: RawFd, flags: libc::c_int| match unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    };
+    let done = kept.into_iter().try_for_each(|fd| set(fd, 0)).map(|()| exec());
+    for fd in kept {
+        let _ = set(fd, libc::FD_CLOEXEC);
+    }
+    done
 }
 
 fn c_string(of: OsString) -> Result<CString, String> {
     CString::new(of.into_vec()).map_err(|err| format!("{}: {err}", String::from_utf8_lossy(OsString::from_vec(err.clone().into_vec()).as_bytes())))
-}
-
-fn not_taken_up(why: &str) -> Successor {
-    eprintln!("pill-watchdog: the new pill-watchdog in place is not taken up: {why}; this one runs on");
-    Successor::Done
 }
 
 #[cfg(test)]
@@ -709,12 +876,318 @@ mod tests {
         fs::write(&path, "one").unwrap();
         let mut options = Options::from_vars(dir.clone(), String::new(), |_| None);
         options.install = dir.clone();
-        assert!(own_program(&options, Some(&path)).is_some());
+        assert!(own_program(&options, Some(&path)).is_ok());
         options.parent = Some(77);
-        assert!(own_program(&options, Some(&path)).is_none(), "the app's");
+        assert!(own_program(&options, Some(&path)).is_err(), "the app's");
         options.parent = None;
         options.install = std::env::temp_dir();
-        assert!(own_program(&options, Some(&path)).is_none(), "another folder's");
+        assert!(own_program(&options, Some(&path)).is_err(), "another folder's");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Tries again for a while: a program another test starts holds a copy of
+    /// every descriptor for a moment.
+    fn soon<T>(what: &str, mut get: impl FnMut() -> std::io::Result<T>) -> T {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match get() {
+                Ok(got) => return got,
+                Err(err) => assert!(Instant::now() < until, "{what}: {err}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn close(fd: RawFd) {
+        // SAFETY: a descriptor of this test's own, used no more.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+    }
+
+    /// Put in place by a rename, as a release does.
+    fn put(path: &Path, text: &str, mode: u32) -> Value {
+        use std::os::unix::fs::PermissionsExt;
+        let next = path.with_extension("next");
+        fs::write(&next, text).unwrap();
+        fs::set_permissions(&next, fs::Permissions::from_mode(mode)).unwrap();
+        fs::rename(&next, path).unwrap();
+        program_id(path).unwrap()
+    }
+
+    #[test]
+    fn a_descriptor_named_twice_has_one_owner() {
+        let (read, write) = std::io::pipe().unwrap();
+        let (read, write) = (read.into_raw_fd(), write.into_raw_fd());
+        let taken = inherited([read, read, write]);
+        assert_eq!(taken.each_ref().map(|fd| fd.as_ref().map(|fd| fd.as_raw_fd())), [Some(read), None, Some(write)]);
+        assert_eq!([read, write].map(open), [libc::FD_CLOEXEC; 2]);
+        std::mem::forget(taken);
+        let taken = inherited([read, write, read]);
+        assert!(taken[0].is_some() && taken[1].is_some() && taken[2].is_none());
+        std::mem::forget(taken);
+        let taken = inherited([read; 3]);
+        assert!(taken[0].is_some() && taken[1].is_none() && taken[2].is_none());
+        close(write);
+        assert!(inherited([-1, libc::STDERR_FILENO, libc::STDERR_FILENO]).iter().all(Option::is_none), "never a standard one");
+    }
+
+    /// A hand-off changed by `change` is not whole: its hub is stopped, and
+    /// what is left of it answered.
+    fn not_whole(name: &str, change: impl FnOnce(&mut Handoff)) -> Taken {
+        let data = folder(name);
+        let (mut handoff, address, _write) = handed(&data, left_running());
+        change(&mut handoff);
+        let taken = take_over(&handoff, &Options::from_vars(data.clone(), address.to_string(), |_| None));
+        assert!(taken.hub.is_none(), "{name}");
+        assert!(reap(handoff.hub, libc::WNOHANG).is_err(), "{name}: stopped, and reaped");
+        let _ = fs::remove_dir_all(&data);
+        taken
+    }
+
+    #[test]
+    fn a_hand_off_that_names_a_descriptor_twice_is_not_whole() {
+        // A descriptor closed twice ends a test built with debug assertions.
+        let taken = not_whole("clients-lock", |handoff| {
+            close(handoff.lock_fd);
+            handoff.lock_fd = handoff.clients_fd;
+        });
+        assert!(taken.listener.is_some() && taken.lock.is_none());
+        let taken = not_whole("clients-status", |handoff| {
+            close(handoff.status_fd);
+            handoff.status_fd = handoff.clients_fd;
+        });
+        assert!(taken.listener.is_some() && taken.lock.is_some());
+        let taken = not_whole("lock-status", |handoff| {
+            close(handoff.status_fd);
+            handoff.status_fd = handoff.lock_fd;
+        });
+        assert!(taken.listener.is_some() && taken.lock.is_some());
+        let taken = not_whole("all-one", |handoff| {
+            close(handoff.lock_fd);
+            close(handoff.status_fd);
+            (handoff.lock_fd, handoff.status_fd) = (handoff.clients_fd, handoff.clients_fd);
+        });
+        assert!(taken.listener.is_some() && taken.lock.is_none());
+    }
+
+    #[test]
+    fn a_descriptor_of_another_kind_is_not_taken() {
+        let clients = |name: &str, fd: RawFd| {
+            let taken = not_whole(name, |handoff| {
+                close(handoff.clients_fd);
+                handoff.clients_fd = fd;
+            });
+            assert!(taken.listener.is_none() && taken.lock.is_some(), "{name}");
+        };
+        clients("datagram", std::net::UdpSocket::bind("127.0.0.1:0").unwrap().into_raw_fd());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        clients("connected", TcpStream::connect(listener.local_addr().unwrap()).unwrap().into_raw_fd());
+        // macOS does not say whether a socket listens.
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: a new socket, or -1.
+            let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+            assert!(fd > 2);
+            clients("no-listener", fd);
+        }
+        for (name, file) in [("status-file", "a file"), ("status-folder", "")] {
+            let path = std::env::temp_dir().join(format!("pill-watchdog-reexec-{name}-{}.txt", std::process::id()));
+            let file = if file.is_empty() { fs::File::open(std::env::temp_dir()) } else { fs::write(&path, file).and_then(|()| fs::File::open(&path)) };
+            let taken = not_whole(name, |handoff| {
+                close(handoff.status_fd);
+                handoff.status_fd = file.unwrap().into_raw_fd();
+            });
+            assert!(taken.listener.is_some() && taken.lock.is_some(), "{name}");
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn a_hub_that_ended_meanwhile_is_taken_over_as_ended_and_never_signalled() {
+        let data = folder("ended");
+        // Ends once its input does: it asked for an update.
+        #[allow(clippy::zombie_processes)]
+        let mut child = Command::new("sh").args(["-c", "read _; exit 76"]).stdin(Stdio::piped()).spawn().unwrap();
+        let (handoff, address, mut write) = handed(&data, child.id() as libc::pid_t);
+        write.write_all(b"{\"phase\":\"updating\"}\n").unwrap();
+        drop(child.stdin.take());
+        let mut options = Options::from_vars(data.clone(), address.to_string(), |_| None);
+        options.install = data.join("bin");
+        // Ended, and not reaped: a zombie answers signal 0.
+        std::thread::sleep(Duration::from_millis(500));
+        // SAFETY: signal 0 only asks.
+        assert_eq!(unsafe { libc::kill(handoff.hub, 0) }, 0);
+
+        let begun = begin_with(&options, Some(serde_json::to_string(&handoff).unwrap().into()));
+        assert!(begun.own.taken.lock().unwrap().as_ref().is_some_and(|(hub, _)| hub.is_ended()));
+        assert_eq!(begun.own.hub(), None, "no process id to signal");
+        let watchdog = Watchdog::bind_with(options, begun).unwrap();
+        assert_eq!(CHILD.load(Ordering::SeqCst), 0);
+        assert!(watchdog.serving.load(Ordering::SeqCst), "the address is the watchdog's to answer");
+        assert!(watchdog.own.took_over().is_some());
+        // How it ended is what the run comes to, its last words heard.
+        let ended = watchdog.run_once_for(false, &None, || false, |_| {});
+        assert_eq!(ended, Ended::Exited { code: Some(EXIT_SWAP), signal: None, healthy: true, during_gateway: false });
+        assert_eq!(CHILD.load(Ordering::SeqCst), 0);
+        assert!(watchdog.last_exit.lock().unwrap().is_some_and(|(_, updating)| updating.is_some()));
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_hand_off_that_is_not_taken_is_let_go_whole() {
+        type Change = Box<dyn Fn(String) -> String>;
+        let cut = |text: String| text[..text.find("hub_version").unwrap()].to_owned();
+        let other = |name: &'static str, value: Value| {
+            move |text: String| {
+                let mut handoff: Value = serde_json::from_str(&text).unwrap();
+                handoff[name] = value;
+                serde_json::to_string_pretty(&handoff).unwrap()
+            }
+        };
+        let changes: [(&str, Change); 4] = [
+            ("cut-short", Box::new(cut)),
+            ("another-form", Box::new(move |text| other("form", json!(99))(text))),
+            ("another-process", Box::new(move |text| other("pid", json!(1))(text))),
+            ("another-type", Box::new(move |text| other("hub_version", json!(3))(text))),
+        ];
+        for (name, change) in changes {
+            let data = folder(name);
+            let child = left_running();
+            let (handoff, address, _write) = handed(&data, child);
+            let options = Options::from_vars(data.clone(), address.to_string(), |_| None);
+            let begun = begin_with(&options, Some(change(serde_json::to_string(&handoff).unwrap()).into()));
+            assert!(begun.lock.is_none() && begun.listener.is_none() && begun.own.hub().is_none() && begun.own.took_over().is_none(), "{name}");
+            assert!(reap(child, libc::WNOHANG).is_err(), "{name}: stopped, and reaped");
+            // Both are free again: a start as ever.
+            drop(soon(name, || lock(&data)));
+            drop(soon(name, || TcpListener::bind(address)));
+            let _ = fs::remove_dir_all(&data);
+        }
+    }
+
+    #[test]
+    fn a_hand_off_let_go_leaves_a_process_that_is_not_ours_alone() {
+        // SAFETY: getppid has no preconditions.
+        let parent = unsafe { libc::getppid() };
+        let started = Instant::now();
+        for hub in [parent, 1, 0] {
+            let_go(&format!("{{\"hub\":{hub},\"status_fd\":1}}"), Duration::from_secs(60));
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "nothing was waited for");
+        // SAFETY: signal 0 only asks.
+        assert_eq!(unsafe { libc::kill(parent, 0) }, 0);
+    }
+
+    #[test]
+    fn a_number_is_read_from_what_is_left_of_a_hand_off() {
+        let text = "{\"hub_version\":\"\\\"hub\\\":9\",\"clients_fd\": 12,\"lock_fd\" :13,\"status_fd\":-1,\"hub\":45";
+        assert_eq!(number(text, "clients_fd"), Some(12));
+        assert_eq!(number(text, "lock_fd"), Some(13));
+        assert_eq!(number(text, "status_fd"), None);
+        assert_eq!(number(text, "hub"), None, "it may be cut short");
+        assert_eq!(number(&format!("{text},"), "hub"), Some(45));
+        assert_eq!(number("{\"hub\":99999999999999}", "hub"), None);
+        assert_eq!(number("", "hub"), None);
+    }
+
+    #[test]
+    fn the_file_run_is_known_by_itself_not_by_the_path_a_new_one_is_at() {
+        let dir = folder("running");
+        let path = dir.join("pill-watchdog");
+        let there = put(&path, "a new one", 0o644);
+        let mut options = Options::from_vars(dir.clone(), String::new(), |_| None);
+        options.install = dir.clone();
+        let (_, running) = own_program(&options, Some(&path)).unwrap();
+        assert_ne!(running, there);
+        assert_eq!(Some(running), program_id(&std::env::current_exe().unwrap()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_run_unless_all_it_needs_is_kept() {
+        let (read, write) = std::io::pipe().unwrap();
+        let (read_fd, write_fd) = (read.as_raw_fd(), write.as_raw_fd());
+        let err = kept_across::<()>([read_fd, write_fd, -1], || unreachable!("run with one closed")).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EBADF));
+        assert_eq!([read_fd, write_fd].map(open), [libc::FD_CLOEXEC; 2], "closed on exec again");
+        assert_eq!(kept_across([read_fd, write_fd, write_fd], || [read_fd, write_fd].map(open)).unwrap(), [0; 2]);
+        assert_eq!([read_fd, write_fd].map(open), [libc::FD_CLOEXEC; 2]);
+    }
+
+    /// A watchdog whose hub runs, its program replaced by `text`.
+    struct Replaced {
+        dir: PathBuf,
+        watchdog: Watchdog,
+        path: PathBuf,
+        id: Value,
+        hub: Hub,
+        reader: Option<StatusReader>,
+        write: std::io::PipeWriter,
+    }
+
+    impl Replaced {
+        fn new(name: &str, text: &str, mode: u32) -> Replaced {
+            let dir = folder(name);
+            let path = dir.join("pill-watchdog");
+            let running = put(&path, "the one it runs", 0o644);
+            let mut options = Options::from_vars(dir.join("data"), "127.0.0.1:0".into(), |_| None);
+            options.install = dir.clone();
+            let begun = Begun { own: Own::new(Some((path.clone(), running)), None, u32::MAX), lock: None, listener: None };
+            let watchdog = Watchdog::bind_with(options, begun).unwrap();
+            watchdog.said.lock().unwrap().hear(&json!({ "phase": "healthy" }), Instant::now());
+            let (read, write) = std::io::pipe().unwrap();
+            let pipe = StatusPipe::new(fs::File::from(OwnedFd::from(read)), std::io::pipe().unwrap());
+            let reader = Some(StatusReader::start(pipe, watchdog.said.clone()));
+            let id = put(&path, text, mode);
+            Replaced { dir, watchdog, path, id, hub: Hub::TakenOver { pid: left_running(), ended: None }, reader, write }
+        }
+
+        /// Runs the new one, which fails: this one goes on as before.
+        fn fails(&mut self) -> Refusal {
+            let refusal = self.watchdog.take_up(&self.path, &self.id, &mut self.hub, &mut self.reader, &None).unwrap();
+            for fd in [self.watchdog.listener.as_raw_fd(), self.watchdog._lock.as_raw_fd()] {
+                assert_eq!(open(fd), libc::FD_CLOEXEC, "closed on exec again");
+            }
+            let heard = || self.watchdog.said.lock().unwrap().lines;
+            let before = heard();
+            self.write.write_all(b"{\"phase\":\"healthy\",\"kind\":\"beat\"}\n").unwrap();
+            soon("the hub is heard on", || if heard() > before { Ok(()) } else { Err(std::io::ErrorKind::WouldBlock.into()) });
+            assert!(self.hub.try_wait().unwrap().is_none(), "the hub runs on");
+            refusal
+        }
+
+        fn end(mut self) {
+            stop(&mut self.hub, Duration::from_secs(5));
+            self.reader.take().unwrap().finish();
+            drop(self.watchdog);
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_run_leaves_this_one_as_it_was_and_is_not_tried_again() {
+        let mut replaced = Replaced::new("no-exec", "not to be run", 0o644);
+        let refusal = replaced.fails();
+        assert!(!refusal.passes && refusal.why.starts_with("it could not be run: "), "{refusal:?}");
+        assert!(replaced.watchdog.own.replaced().is_none(), "not tried again");
+        let next = replaced.watchdog.not_taken_up(replaced.id.clone(), refusal);
+        assert!(matches!(next, Successor::Look { refused: Some(id), .. } if id == replaced.id));
+        replaced.end();
+    }
+
+    /// Linux alone refuses to run a file open for writing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_still_open_for_writing_is_tried_again() {
+        // Were it run after all, this names nothing that could be.
+        let mut replaced = Replaced::new("busy", "#!/nonexistent/pill-watchdog-test\n", 0o755);
+        let writing = fs::OpenOptions::new().append(true).open(&replaced.path).unwrap();
+        let refusal = replaced.fails();
+        assert!(refusal.passes, "{refusal:?}");
+        assert!(replaced.watchdog.own.replaced().is_some_and(|(_, id)| id == replaced.id), "tried again");
+        let next = replaced.watchdog.not_taken_up(replaced.id.clone(), refusal);
+        assert!(matches!(next, Successor::Look { refused: None, .. }));
+        drop(writing);
+        replaced.end();
     }
 }

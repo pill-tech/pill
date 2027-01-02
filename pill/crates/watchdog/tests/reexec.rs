@@ -10,7 +10,9 @@
 //! hand-off is never run; one that ends up running another file than the one
 //! in place is not run again; a release rolled back puts the old
 //! `pill-watchdog` back unrun; and a stop or a reload asked while the new
-//! program starts is neither lost nor ends it with its hub left behind.
+//! program starts, or the hub's end then, is neither lost nor ends it with its
+//! hub left behind. One put in place long after is taken up too, and one that
+//! cannot read its hand-off leaves neither the lock nor the hub behind.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -164,6 +166,7 @@ impl Lane {
             .env("PILL_WATCHDOG_INSTALL", &install)
             .env("PILL_WATCHDOG_PROBATION_MS", "300")
             .env("PILL_WATCHDOG_SELF_CHECK_MS", "1000")
+            .env("PILL_WATCHDOG_RECHECK_MS", "500")
             .env("INSTALL", &install)
             .env_remove("PILL_HUB_APP")
             .env_remove("PILL_HUB_PLUGINS")
@@ -233,6 +236,20 @@ impl Lane {
         let to = self.staged(version).join("pill-watchdog");
         write_program(&to, &text);
         inode(&to)
+    }
+
+    /// Puts `next`, written beside it, in the place of the `pill-watchdog`
+    /// installed, with no release.
+    fn put(&self, write: impl FnOnce(&Path)) {
+        let next = self.install.join("pill-watchdog.next");
+        write(&next);
+        std::fs::rename(&next, self.install.join("pill-watchdog")).unwrap();
+    }
+
+    fn put_real(&self) {
+        self.put(|next| {
+            std::fs::copy(env!("CARGO_BIN_EXE_pill-watchdog"), next).unwrap();
+        });
     }
 
     fn calls(&self) -> String {
@@ -477,4 +494,107 @@ fn a_reload_asked_while_the_new_watchdog_starts_is_done_by_it() {
     lane.taken_up(1);
     lane.up_after("0.2.0", hub);
     lane.held_all_along();
+}
+
+#[test]
+fn a_new_watchdog_put_in_place_while_the_hub_runs_on_is_taken_up() {
+    let mut lane = Lane::start("later", "good");
+    let hub = lane.up("0.1.0");
+    // Looked for, and none there.
+    std::thread::sleep(LOOKED);
+    assert_eq!(lane.info()["execs"], 0, "{}", lane.log());
+    lane.put_real();
+    lane.taken_up(1);
+    // By one that took the hub over as well; not one that is unfit, asked
+    // once, and the next one all the same.
+    let calls = lane.dir.join("calls");
+    lane.put(|next| write_program(next, &format!("#!/bin/sh\necho \"$1\" >> '{}'\nexit 1\n", calls.display())));
+    lane.said("its self-check failed");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(lane.calls(), "--self-check ", "{}", lane.log());
+    lane.put_real();
+    lane.taken_up(2);
+    assert_eq!(lane.hub(), Some(("0.1.0".into(), hub)), "the hub runs on\n{}", lane.log());
+    lane.held_all_along();
+    signal(lane.pid(), libc::SIGTERM);
+    lane.ends(hub);
+}
+
+/// Linux alone refuses to run a file open for writing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_watchdog_still_open_for_writing_is_taken_up_once_it_is_not() {
+    let mut lane = Lane::start("busy", "good");
+    let hub = lane.up("0.1.0");
+    let mut writing = None;
+    lane.put(|next| {
+        std::fs::copy(env!("CARGO_BIN_EXE_pill-watchdog"), next).unwrap();
+        writing = Some(std::fs::OpenOptions::new().append(true).open(next).unwrap());
+    });
+    lane.said("this one runs on and tries again in 500ms");
+    assert_eq!(lane.info()["execs"], 0);
+    drop(writing);
+    lane.taken_up(1);
+    assert_eq!(lane.hub(), Some(("0.1.0".into(), hub)), "the hub runs on\n{}", lane.log());
+    lane.held_all_along();
+    signal(lane.pid(), libc::SIGTERM);
+    lane.ends(hub);
+}
+
+#[test]
+fn a_hub_that_ends_while_the_new_watchdog_starts_is_started_again() {
+    let (mut lane, hub) = starting("ended");
+    signal(hub, libc::SIGKILL);
+    lane.taken_up(1);
+    let hub = lane.up_after("0.2.0", hub);
+    lane.held_all_along();
+    signal(lane.pid(), libc::SIGTERM);
+    lane.ends(hub);
+}
+
+#[test]
+fn a_stop_asked_once_the_hub_has_ended_while_the_new_watchdog_starts_ends_it() {
+    let (mut lane, hub) = starting("ended-stop");
+    signal(hub, libc::SIGKILL);
+    signal(lane.pid(), libc::SIGTERM);
+    lane.ends(hub);
+    assert!(!lane.log().contains("prune"), "{}", lane.log());
+}
+
+#[test]
+fn an_update_asked_while_the_new_watchdog_starts_is_made_by_it() {
+    let (mut lane, _) = starting("ended-update");
+    lane.stage("0.3.0", "good");
+    lane.stage_real("0.3.0");
+    lane.swap("0.3.0");
+    let hub = lane.up("0.3.0");
+    // Written once that hub is through, so before the next hand-off.
+    lane.taken_up(2);
+    let last = lane.json("upgrade/last.json");
+    assert_eq!((&last["result"], &last["from"], &last["to"]), (&"done".into(), &"0.2.0".into(), &"0.3.0".into()), "{}", lane.log());
+    lane.held_all_along();
+    signal(lane.pid(), libc::SIGTERM);
+    lane.ends(hub);
+}
+
+#[test]
+fn a_hand_off_that_cannot_be_read_leaves_no_hub_behind_and_starts_as_ever() {
+    let mut lane = Lane::start("unread", "good");
+    let cuts = format!("PILL_WATCHDOG_HANDOFF=\"${{PILL_WATCHDOG_HANDOFF%%hub_version*}}\"; export PILL_WATCHDOG_HANDOFF\n{RUNS_THE_OLD_ONE}");
+    lane.stage_script("0.2.0", TAKES_IT, &cuts);
+    let before = lane.info();
+    lane.swap("0.2.0");
+    let old = lane.up("0.2.0");
+    lane.said("cannot be read, or is not for this process");
+    // The same process, which took the lock again, and any address: it was
+    // asked for no certain one.
+    lane.address = until("a start as ever", || lane.log(), || Some(lane.info()).filter(|info| info["at"].as_i64() > before["at"].as_i64()).and_then(|info| info["clients"].as_str()?.parse().ok()));
+    assert_eq!((&lane.info()["pid"], &lane.info()["execs"]), (&before["pid"], &0.into()), "{}", lane.log());
+    let hub = lane.up_after("0.2.0", old);
+    assert!(!there(old), "the hub before was stopped\n{}", lane.log());
+    lane.said("is not taken up while this one runs: it runs as");
+    std::thread::sleep(LOOKED);
+    assert_eq!(lane.calls(), "check run ", "never in a loop\n{}", lane.log());
+    signal(lane.pid(), libc::SIGTERM);
+    lane.ends(hub);
 }

@@ -157,8 +157,10 @@
 //!   the same process, with the clients' address, the lock and the running
 //!   hub kept (`reexec`; Unix only, and not under `--parent-pid`). One that
 //!   does not answer `--self-check` within `PILL_WATCHDOG_SELF_CHECK_MS`
-//!   (10 s) is never run. The hub that runs keeps what the watchdog that
-//!   started it told it (`PILL_WATCHDOG_FEATURES`) until its next start.
+//!   (10 s) is never run. One put in place later is looked for every
+//!   `PILL_WATCHDOG_RECHECK_MS` (60 s). The hub that runs keeps what the
+//!   watchdog that started it told it (`PILL_WATCHDOG_FEATURES`) until its
+//!   next start.
 //! - It holds `<data>/watchdog.lock` while it runs, so a second one for the
 //!   same folder refuses to start, and says where it is in
 //!   `<data>/watchdog.json`.
@@ -368,6 +370,9 @@ pub const DEFAULT_MAX_CRASHES: u32 = 5;
 /// How long a new `pill-watchdog` put in place is given to answer its
 /// self-check, before it is taken up (`PILL_WATCHDOG_SELF_CHECK_MS`).
 pub const DEFAULT_SELF_CHECK_MS: u64 = 10_000;
+/// How often a new `pill-watchdog` is looked for while the hub runs on
+/// (`PILL_WATCHDOG_RECHECK_MS`): one `stat` each time.
+pub const DEFAULT_RECHECK_MS: u64 = 60_000;
 /// The wait before a hub that stopped is started again, doubled once for
 /// each stop in a row ([`backoff`]): 500 ms after the first stop, 1 s after
 /// the second, up to [`Options::max_backoff`].
@@ -954,6 +959,9 @@ pub struct Options {
     /// How long a new `pill-watchdog` put in place may take to say it can
     /// take over ([`DEFAULT_SELF_CHECK_MS`]).
     pub self_check: Duration,
+    /// How often one put in place is looked for while the hub runs on
+    /// ([`DEFAULT_RECHECK_MS`]).
+    pub recheck: Duration,
     /// The process that started the watchdog (the desktop app): when it
     /// goes away, the watchdog stops the hub and its gateway.
     pub parent: Option<i32>,
@@ -988,6 +996,7 @@ impl Options {
             gateway_start: Duration::from_millis(ms("PILL_WATCHDOG_GATEWAY_START_MS", DEFAULT_GATEWAY_START_MS)),
             gateway_settle: Duration::from_millis(ms("PILL_WATCHDOG_GATEWAY_SETTLE_MS", DEFAULT_GATEWAY_SETTLE_MS)),
             self_check: Duration::from_millis(ms("PILL_WATCHDOG_SELF_CHECK_MS", DEFAULT_SELF_CHECK_MS)),
+            recheck: Duration::from_millis(ms("PILL_WATCHDOG_RECHECK_MS", DEFAULT_RECHECK_MS)),
             parent: None,
             hub_args: Vec::new(),
         }
@@ -4250,6 +4259,15 @@ fn lock(data: &Path) -> std::io::Result<fs::File> {
     Ok(file)
 }
 
+/// What a start begins with: what the program this process ran before held,
+/// where it ran this one in its place ([`reexec`]).
+struct Begun {
+    #[cfg(unix)]
+    own: reexec::Own,
+    lock: Option<fs::File>,
+    listener: Option<TcpListener>,
+}
+
 impl Watchdog {
     /// Takes the hub's folder and binds the clients' address. Nothing is
     /// served until [`Watchdog::run`]. Where a watchdog ran this program in
@@ -4257,14 +4275,18 @@ impl Watchdog {
     /// ([`reexec`]).
     pub fn bind(options: Options) -> std::io::Result<Watchdog> {
         #[cfg(unix)]
-        let (own, locked, listener) = reexec::begin(&options);
+        let begun = reexec::begin(&options);
         #[cfg(windows)]
-        let (locked, listener) = (None, None);
-        let lock = match locked {
-            Some(locked) => locked,
+        let begun = Begun { lock: None, listener: None };
+        Watchdog::bind_with(options, begun)
+    }
+
+    fn bind_with(options: Options, begun: Begun) -> std::io::Result<Watchdog> {
+        let lock = match begun.lock {
+            Some(lock) => lock,
             None => lock(&options.data)?,
         };
-        let listener = match listener {
+        let listener = match begun.listener {
             Some(listener) => listener,
             None => TcpListener::bind(&options.clients).map_err(|e| std::io::Error::new(e.kind(), format!("the clients' address {}: {e}", options.clients)))?,
         };
@@ -4276,12 +4298,12 @@ impl Watchdog {
             #[cfg(unix)]
             stdio: Mutex::new(pill_stdio_log::Watch::new("pill-watchdog", &[libc::STDOUT_FILENO, libc::STDERR_FILENO])),
             #[cfg(unix)]
-            own,
+            own: begun.own,
         };
         #[cfg(unix)]
         if let Some(hub) = watchdog.own.hub() {
             // It is healthy, and has its address: a stop held back until now
-            // is passed to it.
+            // is passed to it. One that has ended is neither.
             CHILD.store(hub as i32, Ordering::SeqCst);
             watchdog.serving.store(false, Ordering::SeqCst);
             watchdog.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).hear(&json!({ "phase": "healthy" }), Instant::now());
@@ -4502,7 +4524,14 @@ impl Watchdog {
         }
         // Read once it runs: the file it was started from was in place.
         let same = program_id(&self.hub_program()) == *file;
-        CHILD.store(child.id() as i32, Ordering::SeqCst);
+        // One taken over may have ended: its process id is not its own then.
+        #[cfg(unix)]
+        let runs = !child.is_ended();
+        #[cfg(windows)]
+        let runs = true;
+        if runs {
+            CHILD.store(child.id() as i32, Ordering::SeqCst);
+        }
         // Told to stop between the spawn and here: the handler had no
         // child to pass it to. It had the one taken over.
         if stopping() && !took_over {
@@ -4512,9 +4541,9 @@ impl Watchdog {
         let mut reader = Some(StatusReader::start(pipe, self.said.clone()));
         let mut passed = took_over;
         // A new program of the watchdog's own, looked for once the hub is
-        // through: not behind one just taken over by this program.
+        // through: behind one just taken over by this program, later.
         #[cfg(unix)]
-        let mut successor = if took_over { reexec::Successor::Done } else { reexec::Successor::Look };
+        let mut successor = reexec::Successor::look(if took_over { self.options.recheck } else { Duration::ZERO });
         // The end of the hub's own stage of the probation, once it has been
         // healthy for all of it.
         let mut hub: Option<HubProbe> = None;
@@ -4697,7 +4726,11 @@ impl Watchdog {
                 }
             }
             #[cfg(unix)]
-            if passed && !stopping() && !self.reloading.load(Ordering::SeqCst) && !RELOAD.load(Ordering::SeqCst) {
+            if stopping() || self.reloading.load(Ordering::SeqCst) || RELOAD.load(Ordering::SeqCst) {
+                // This run of the hub ends: one asked whether it can take
+                // over is let go at once.
+                successor = reexec::Successor::Done;
+            } else if passed {
                 self.succeed(&mut successor, &now, &mut child, &mut reader, file);
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -5401,8 +5434,10 @@ impl Watchdog {
             eprintln!("pill-watchdog: this is the new pill-watchdog; the hub{}{running} runs on", if running.is_empty() { "" } else { " " });
             // By this program's rules, which may be why it was released. The
             // hub may have made a warm snapshot by now: none is deleted. The
-            // prune runs on by itself.
-            drop(prune_these(&self.options.data, Vec::new(), Vec::new(), Arc::new(free_bytes)));
+            // prune runs on by itself. Told to stop, none is begun.
+            if !stopping() {
+                drop(prune_these(&self.options.data, Vec::new(), Vec::new(), Arc::new(free_bytes)));
+            }
         } else if let Some(version) = held {
             // Stopped while it held after a reload's build did not come up,
             // and that build is still on disk: it holds again, rather than

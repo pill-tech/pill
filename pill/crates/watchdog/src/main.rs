@@ -38,7 +38,8 @@
 //! could run with it and which hand-off it takes, and ends: nothing is
 //! opened, held or started. The watchdog running asks a new `pill-watchdog`
 //! a release put in its place so, before it runs it as its own process
-//! (Unix; `PILL_WATCHDOG_SELF_CHECK_MS`, 10000, is how long it may take). On
+//! (Unix; `PILL_WATCHDOG_SELF_CHECK_MS`, 10000, is how long it may take, and
+//! `PILL_WATCHDOG_RECHECK_MS`, 60000, how often one is looked for). On
 //! Windows, and under the desktop app, the new one runs from the next start.
 
 use std::path::PathBuf;
@@ -79,6 +80,7 @@ fn main() -> ExitCode {
                 eprintln!("  PILL_WATCHDOG_MAX_BACKOFF_MS        the longest wait between starts (60000; 1000..=300000)");
                 eprintln!("  PILL_WATCHDOG_SELF_CHECK_MS         how long a new pill-watchdog put in place may take to");
                 eprintln!("                                      answer --self-check before it is run (10000)");
+                eprintln!("  PILL_WATCHDOG_RECHECK_MS            how often one is looked for while the hub runs on (60000)");
                 return ExitCode::SUCCESS;
             }
             other => {
