@@ -3811,6 +3811,20 @@ html:not([data-u-at="phone"]) .u-confirm .u-sheet-b > .us-none + .u-note.fault {
   .u-perm + .u-perm::before {
     inset-inline-end: -16px;
   }
+  /* The state word shares the name's line alone: the lines under it have the row's whole width, so they break where the
+     row ends and not where the word begins. */
+  .u-perm-t {
+    grid-column: 2 / -1;
+    grid-row: 1;
+    grid-template-columns: subgrid;
+  }
+  .u-perm-n {
+    grid-column: 1;
+  }
+  .u-perm-s,
+  .u-perm-d {
+    grid-column: 1 / -1;
+  }
   .u-perm > .u-state {
     grid-column: 3;
     grid-row: 1;

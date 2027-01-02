@@ -9,9 +9,10 @@
 // `label` begins each picture's name. `--node-before`: the machine says what one says from before macOS 27.3 was known
 // to it (no `asked`, no version, and one app allowed on 27.3 read as granted). `--rtl`: the page reads right to left.
 // Either way, the rule between two rows starts under the name and ends with the list (or its panel), or the run fails.
-// So it does when a row's line leaves one word alone on its last line, when computer use's "Needs permissions" is in the
-// fault colour or its page's first title touches the line over it, and when a locked drive in Files is off the edges of
-// the drive above it. What was measured is printed either way, so a build from before a change has its numbers too.
+// So it does when a row's line leaves one word alone on its last line or, in a stacked row, breaks where the row has room
+// for it on one, when computer use's "Needs permissions" is in the fault colour or its page's first title touches the
+// line over it, and when a locked drive in Files is off the edges of the drive above it. What was measured is printed
+// either way, so a build from before a change has its numbers too.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -78,6 +79,23 @@ const ORPHANS = `(() => {
     if (!el.checkVisibility() || text?.nodeType !== 3) continue;
     const tops = [...text.data.matchAll(/\\S+/g)].map((w) => { const r = document.createRange(); r.setStart(text, w.index); r.setEnd(text, w.index + w[0].length); return Math.round(r.getBoundingClientRect().top); });
     if (new Set(tops).size > 1 && tops.at(-1) !== tops.at(-2)) bad.push('one word alone on the last line: ' + text.data.trim());
+  }
+  return bad;
+})()`;
+/** A stacked row's lines that break though the row has room for them on one: what is beside the name is on its line alone. */
+const EARLY = `(() => {
+  const bad = [];
+  for (const el of document.querySelectorAll('.u-perm-s, .u-perm-d:not(.code)')) {
+    const row = el.closest('.u-perm'), state = row.querySelector('.u-state');
+    if (!el.checkVisibility() || el.closest('.u-perms').clientWidth >= 520) continue;
+    const words = document.createRange();
+    words.selectNodeContents(el);
+    if (new Set([...words.getClientRects()].map((r) => Math.round(r.top))).size < 2) continue;
+    const was = el.style.cssText, rtl = getComputedStyle(el).direction === 'rtl', name = row.querySelector('.u-perm-n').getBoundingClientRect(), end = state.getBoundingClientRect();
+    el.style.cssText += ';white-space:nowrap;justify-self:start';
+    const needs = words.getBoundingClientRect().width, room = rtl ? name.right - end.left : end.right - name.left;
+    el.style.cssText = was;
+    if (needs <= room) bad.push('broken with room for it on one line (' + needs.toFixed(0) + ' of ' + room.toFixed(0) + 'px): ' + el.textContent.trim());
   }
   return bad;
 })()`;
@@ -154,6 +172,7 @@ for (const [view, width, height, finger] of VIEWS) {
         const file = `14-${label}${RTL ? "-rtl" : ""}-${name}-${state}-${view}-${theme}`;
         if (past) failures.push(`${file}: ${past}`);
         for (const line of await app.run(ORPHANS)) failures.push(`${file}: ${line}`);
+        for (const line of await app.run(EARLY)) failures.push(`${file}: ${line}`);
         if (name === "places-top") {
           const top = await app.run(CUA_TOP);
           console.log(`${file}: ${J(top)}`);
