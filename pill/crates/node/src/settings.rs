@@ -1741,6 +1741,8 @@ fn link_opencode_config_dir(harness: &HarnessSettings, home: &std::path::Path, r
 /// Codex's (or Codex Security's) mode home `root` linked to its shared
 /// `home` ([`prepare_mode_home`]).
 fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths, home: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    // Before anything is made, so a refused table leaves nothing behind.
+    let own = codex_own_names(harness, cfg!(windows))?;
     // The shared home's folders first, so every link leads somewhere:
     // [`CODEX_SHARED`] (and Codex Security's `out`), and the folders its
     // settings name in it (Codex Security's `state`), by their first part.
@@ -1753,7 +1755,6 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
             made.insert(first.to_string_lossy().into_owned());
         }
     }
-    let own = codex_own_names(harness, cfg!(windows));
     // Never linked, never moved: what is written (`.*`), the mode's own
     // files, the databases and their journals, each process's scratch, the
     // pictures.
@@ -1845,23 +1846,31 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
 }
 
 /// The names in a Codex mode's home of the files of one mode's, its
-/// `config.toml` among them: of one in a folder, the folder's.
+/// `config.toml` among them: an error for one in a folder, anywhere else or in
+/// its sign-in's place ([`codex_mode_file`]).
 ///
-/// One straight in the home with dots or spaces at its end is there by both
-/// its names where they are dropped (`ends_dropped`: on Windows), as Muse's
-/// are ([`muse_own_names`]). Never by a sign-in's: `auth.json.` would else
-/// have the gateway's home keep an `auth.json`.
-fn codex_own_names(harness: &HarnessSettings, ends_dropped: bool) -> std::collections::BTreeSet<String> {
+/// One with dots or spaces at its end is there by both its names where they
+/// are dropped (`ends_dropped`: on Windows), as Muse's are
+/// ([`muse_own_names`]).
+fn codex_own_names(harness: &HarnessSettings, ends_dropped: bool) -> Result<std::collections::BTreeSet<String>, String> {
     let mut own = std::collections::BTreeSet::from([CODEX_CONFIG.to_owned()]);
     for path in mode_file_paths(harness) {
-        let Some(rest) = path.trim().strip_prefix("{home}/") else { continue };
-        own.extend(rest.split('/').next().map(str::to_owned));
-        let opened = name_opened(rest, ends_dropped);
-        if !rest.contains('/') && !CODEX_SIGN_IN.iter().any(|sign_in| sign_in.eq_ignore_ascii_case(opened)) {
-            own.insert(opened.to_owned());
-        }
+        let name = codex_mode_file(&path, ends_dropped).ok_or_else(|| format!("{}'s settings: {}: a file of one mode's is written only straight in {{home}}, by a name in ASCII letters, and never as its sign-in", harness.harness, path.trim()))?;
+        own.extend([name, name_opened(name, ends_dropped)].map(str::to_owned));
     }
-    own
+    Ok(own)
+}
+
+/// The name in Codex's home of a file of one mode's (`path`, as the settings
+/// name it): none where it is not straight in it, is Codex's sign-in or its
+/// lock, or has letters past ASCII ([`mode_file_name`]).
+///
+/// One in a folder would be in a folder linked to the shared home's, for the
+/// other mode to read, or keep that folder from being linked. One in the
+/// sign-in's place would be written over the shared sign-in, or give the
+/// gateway's home one.
+fn codex_mode_file(path: &str, ends_dropped: bool) -> Option<&str> {
+    mode_file_name(path.trim().strip_prefix("{home}/")?, &CODEX_SIGN_IN, ends_dropped)
 }
 
 /// Muse's mode home `root` linked to its shared `home`
@@ -1999,19 +2008,27 @@ fn muse_own_names(harness: &HarnessSettings, ends_dropped: bool) -> Result<std::
 /// moved there. So one in a folder below would be in a shared folder, or keep
 /// that folder from being linked; one beside Muse's folder would be moved into
 /// the shared home, for the other mode to read; and one in the sign-in's place
-/// would be kept as the shared sign-in. Some disks take letters past ASCII for
-/// others (a Mac's `ſ` for `s`), so a name with any could be its settings' or
-/// its sign-in's without being known for it. Windows may drop dots and spaces
-/// from a name's end (`ends_dropped`), so `auth.json.` is its sign-in's there.
+/// would be kept as the shared sign-in ([`mode_file_name`]).
+fn muse_mode_file(path: &str, ends_dropped: bool) -> Option<&str> {
+    mode_file_name(path.trim().strip_prefix("{home}/")?.strip_prefix(MUSE_CONFIG_DIR)?.strip_prefix('/')?, &MUSE_SIGN_IN, ends_dropped)
+}
+
+/// `name`, of a file of one mode's in its harness's folder of the mode's home,
+/// where it is one straight in it, in ASCII, and none of `sign_in` (the
+/// harness's sign-in and its lock) in any letters: else none.
+///
+/// Some disks take letters past ASCII for others (a Mac's `ſ` for `s`), so a
+/// name with any could be the harness's settings' or its sign-in's without
+/// being known for it. Windows may drop dots and spaces from a name's end
+/// (`ends_dropped`), so `auth.json.` is the sign-in's there.
 ///
 /// A sign-in named by its short (8.3) name on Windows (`AUTH~1.JSO`) is not
 /// known for it, as with [`muse_settings_files`]: which short name a file has,
 /// if any, only the disk knows. Only a table an operator wrote so has one.
-fn muse_mode_file(path: &str, ends_dropped: bool) -> Option<&str> {
-    let name = path.trim().strip_prefix("{home}/")?.strip_prefix(MUSE_CONFIG_DIR)?.strip_prefix('/')?;
+fn mode_file_name<'a>(name: &'a str, sign_in: &[&str], ends_dropped: bool) -> Option<&'a str> {
     let straight = std::path::Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
     let opened = name_opened(name, ends_dropped);
-    (straight && name.is_ascii() && !MUSE_SIGN_IN.iter().any(|sign_in| sign_in.eq_ignore_ascii_case(opened))).then_some(name)
+    (straight && name.is_ascii() && !sign_in.iter().any(|sign_in| sign_in.eq_ignore_ascii_case(opened))).then_some(name)
 }
 
 /// The name of the file that one named `name` may open: without the dots and
@@ -6823,7 +6840,7 @@ mod tests {
     }
 
     /// A file of one Codex mode's is its own by the name Windows gives it on
-    /// the disk too, never by a sign-in's, and stays in its mode's home.
+    /// the disk too, and stays in its mode's home.
     #[test]
     fn a_codex_file_of_one_mode_is_its_own_by_each_of_its_names() {
         let dir = scratch("codex-own-names");
@@ -6833,19 +6850,10 @@ mod tests {
             table.account.as_mut().unwrap().files.extend(names.iter().map(|name| SettingsFile { path: format!("{{home}}/{name}"), body: "one mode's\n".into() }));
             table
         };
-        let own = |names: &[&str], ends_dropped| codex_own_names(&with(names), ends_dropped).into_iter().collect::<Vec<_>>();
+        let own = |names: &[&str], ends_dropped| codex_own_names(&with(names), ends_dropped).unwrap().into_iter().collect::<Vec<_>>();
         let dotted = ["theme.json.", "Keys.json. ."];
         assert_eq!(own(&dotted, false), ["Keys.json. .", "config.toml", "theme.json."]);
         assert_eq!(own(&dotted, true), ["Keys.json", "Keys.json. .", "config.toml", "theme.json", "theme.json."]);
-        for ends_dropped in [false, true] {
-            // A sign-in's name is never added, nor one for a folder.
-            for name in ["auth.json.", "AUTH.json. .", "auth.lock."] {
-                let mut names = vec![name, "config.toml"];
-                names.sort_unstable();
-                assert_eq!(own(&[name], ends_dropped), names, "ends_dropped {ends_dropped}");
-            }
-            assert_eq!(own(&["themes/dark.json."], ends_dropped), ["config.toml", "themes"], "ends_dropped {ends_dropped}");
-        }
 
         let table = with(&["theme.json."]);
         prepare_home(&table, &paths).unwrap();
@@ -6856,6 +6864,62 @@ mod tests {
             assert_eq!((themes(&account), themes(&api), themes(&paths.harness_home("codex").unwrap())), (1, 0, 0));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file of one Codex mode's is straight in its home, as the shipped
+    /// settings have it. Settings that name one in a folder, outside the home,
+    /// in the sign-in's place (in any letters; on Windows, with dots or spaces
+    /// after its name too) or in letters a disk may take for others are
+    /// refused from the first run on, in either mode, with nothing linked,
+    /// written or moved. A file both modes share may be in a folder.
+    #[test]
+    fn a_codex_file_of_one_mode_is_straight_in_its_home_or_refused() {
+        for (path, name) in [("config.toml", Some("config.toml")), ("theme.json.", Some("theme.json.")), ("themes/dark.json", None), ("themes/dark.json.", None), ("themes/", None), ("./theme.json", None), ("..", None), ("", None), ("auth.json", None), ("AUTH.json", None), ("auth.lock", None), ("Auth.LOCK", None), ("auth.jſon", None)] {
+            for ends_dropped in [false, true] {
+                assert_eq!(codex_mode_file(&format!("{{home}}/{path}"), ends_dropped), name, "{path:?}, ends_dropped {ends_dropped}");
+            }
+        }
+        // Dots and spaces after the sign-in's name are dropped on Windows,
+        // and another file's elsewhere.
+        for name in ["auth.json.", "AUTH.json. .", "auth.lock.", "Auth.LOCK .."] {
+            let path = format!("{{home}}/{name}");
+            assert_eq!((codex_mode_file(&path, false), codex_mode_file(&path, true)), (Some(name), None), "{name:?}");
+        }
+        assert_eq!(codex_mode_file(" {home}/theme.json\n", cfg!(windows)), Some("theme.json"));
+        assert_eq!(codex_mode_file("/etc/theme.json", cfg!(windows)), None);
+
+        for harness in ["codex", "codex-security"] {
+            let dir = scratch(&format!("{harness}-mode-file-place"));
+            let (paths, settings, shipped) = codex_settings(&dir, harness);
+            prepare_home(&shipped, &paths).unwrap();
+            let home = paths.harness_home(harness).unwrap();
+            std::fs::write(home.join("auth.json"), "signed in").unwrap();
+            let named = |rel: &str| SettingsFile { path: format!("{{home}}/{rel}"), body: "one mode's\n".into() };
+            let shared = || names_in(&home).unwrap().into_iter().filter(|name| name != MODE_HOMES).collect::<std::collections::BTreeSet<_>>();
+            let before = shared();
+            for rel in ["themes/dark.json", "auth.json", "AUTH.json", "auth.lock", "theme.jſon"] {
+                let mut codex = shipped.clone();
+                codex.account.as_mut().unwrap().files.push(named(rel));
+                for mode in [RunAuth::Account, RunAuth::Api, RunAuth::Account] {
+                    let why = prepare_mode_home(&settings, &codex, mode, &paths).unwrap_err();
+                    assert!(why.contains(rel) && why.contains("straight in {home}") && why.contains("never as its sign-in"), "{harness} {mode:?}: {why}");
+                    assert_eq!(names_in(&home.join(MODE_HOMES).join(mode.as_str())).unwrap(), Vec::<String>::new(), "{harness} {mode:?} {rel}");
+                }
+            }
+            assert_eq!(shared(), before, "{harness}");
+            assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), "signed in", "{harness}");
+            // Straight in it: each run again, its account's alone.
+            let mut codex = shipped.clone();
+            codex.account.as_mut().unwrap().files.push(named("theme.json"));
+            // A shared one in a folder: neither mode's own.
+            codex.files.push(named("themes/dark.json"));
+            for _ in 0..3 {
+                let [account, api] = [RunAuth::Account, RunAuth::Api].map(|mode| prepare_mode_home(&settings, &codex, mode, &paths).unwrap_or_else(|why| panic!("{harness} {mode:?}: {why}")));
+                assert_eq!(std::fs::read_to_string(account.join("theme.json")).unwrap(), "one mode's\n");
+                assert!(!api.join("theme.json").exists() && !home.join("theme.json").exists() && !api.join("auth.json").exists(), "{harness}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// The shipped settings with an MCP server of the node's, and Muse's own.

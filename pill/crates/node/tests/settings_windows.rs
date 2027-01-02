@@ -256,6 +256,24 @@ fn a_muse_file_that_opens_as_its_sign_in_is_refused() {
     }
 }
 
+/// The same of Codex's, and of one in a folder.
+#[test]
+fn a_codex_file_in_a_folder_or_that_opens_as_its_sign_in_is_refused() {
+    for table in [CODEX, SECURITY] {
+        let world = world(table, "auth.json");
+        for name in ["themes/dark.json", "themes\\dark.json", "auth.json", "auth.json.", "AUTH.json. .", "auth.lock.", "Auth.LOCK .."] {
+            let mut table = world.table.clone();
+            table.account.as_mut().unwrap().files.push(SettingsFile { path: format!("{{home}}/{name}"), body: "{}".into() });
+            for mode in [RunAuth::Account, RunAuth::Api] {
+                let why = prepare_mode_home(&world.settings, &table, mode, &world.paths).unwrap_err();
+                assert!(why.contains(name) && why.contains("straight in {home}") && why.contains("never as its sign-in"), "{} {mode:?} {name:?}: {why}", table.harness);
+                assert_eq!(std::fs::read_dir(world.home().join(".modes").join(mode.as_str())).unwrap().count(), 0, "{} {mode:?} {name:?}", table.harness);
+            }
+            assert!(!world.shared().exists() && !world.home().join("themes").exists(), "{} {name:?}", table.harness);
+        }
+    }
+}
+
 /// One mode's own file named with a dot at its end is on the disk without
 /// it, and still the mode's own on the next run: never moved into the shared
 /// home, where the other mode would read it.
