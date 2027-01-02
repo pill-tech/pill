@@ -262,6 +262,8 @@ export function FileFrame(props: {
   expanded?: boolean;
   /** Expanded in place goes back to the Side Panel (from Compare, once its close steps said go on). */
   onCollapse?: () => void | Promise<void>;
+  /** The thread has nothing in it yet: closed over it with no known opener, the focus is its message box's. */
+  empty: boolean;
   children: JSX.Element;
 }): JSX.Element {
   const opener = typeof document !== "undefined" ? openerNow() : null;
@@ -279,12 +281,18 @@ export function FileFrame(props: {
     focusInto(box, stood);
     return coverPane(box);
   });
+  // As it last stood, for once the frame is gone.
+  let overEmpty = false;
+  createEffect(
+    () => covering() && props.empty,
+    (on) => void (overEmpty = on),
+  );
   onSettled(() => {
     const pane = box?.parentElement;
     if (!pane) return;
     keepOpener(pane, opener);
     // Once what was inert is not, and the frame is off the page (or the next file's is on it).
-    return () => queueMicrotask(() => besideGone(pane));
+    return () => queueMicrotask(() => besideGone(pane, overEmpty));
   });
   const close = () => props.onClose();
   const onKey = (e: KeyboardEvent) => {

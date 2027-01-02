@@ -1134,7 +1134,8 @@ export function Composer(props: {
     };
     if (!field || !box?.isConnected) return again();
     if (!(untrack(() => props.autoFocus) ?? (!props.thread && !!box.closest(".th.fresh")))) return;
-    // Under a file over the pane it never waits its turn: the file gone, the focus is for what opened it.
+    // Under a file over the pane it never waits its turn: the file gone, `besideGone` gives the focus to what opened it, or
+    // to these words where nothing is known to have.
     if (box.contains(document.activeElement) || underFile(box)) {
       settle();
       return;

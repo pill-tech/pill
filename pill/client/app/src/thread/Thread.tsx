@@ -7220,7 +7220,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             if (at) void toggleFilePin(views, { node: at.node, path: at.path, name: at.path.split("/").pop() || at.path }, null, pinned);
           };
           return (
-            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={collapse}>
+            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} empty={fresh()} onClose={() => leaveBeside(props.id)} onCollapse={collapse}>
               {/* The app's one shared surface (sharedSurface.tsx): Expanded at its own address takes the same mount. */}
               <SharedSurface
                 // False once the file was closed (Close, Escape, the lineage): the shared surface lets it go at once.

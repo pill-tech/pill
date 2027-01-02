@@ -74,19 +74,21 @@ const usable = (el: HTMLElement | null): el is HTMLElement => !!el?.isConnected 
 /**
  * Once a file's frame has gone from `pane`: the focus back to its opener, if it went with the file. Never while another
  * file stands in its place or the pane is out of sight or gone, nor from where the reader has put it since, nor where it
- * would raise the software keyboard (`giveFocusBack`).
+ * would raise the software keyboard (`giveFocusBack`). Nothing known to have opened it, the focus stays on nothing, but
+ * for `overEmpty`: it lay over a thread with nothing in it yet (drawn with its file already there), whose message box
+ * would have had the focus were it not for the file, and has it now.
  */
-export function besideGone(pane: Element): void {
+export function besideGone(pane: Element, overEmpty = false): void {
   if (!pane.isConnected || pane.closest("[data-parked]") || pane.querySelector(":scope > .dlp")) return;
   const from = openers.get(pane);
   openers.delete(pane);
   // The shared surface may be parked with the focus still in it, inert: that is no one's.
-  if (!from || !(focusLost() || document.activeElement!.closest("[inert]"))) return;
-  if (!from.inFile && usable(from.spot.el)) return giveFocusBack(from.spot);
-  const line = from.line ? pane.querySelector<HTMLElement>(from.line) : null;
+  if (!(from || overEmpty) || !(focusLost() || document.activeElement!.closest("[inert]"))) return;
+  if (from && !from.inFile && usable(from.spot.el)) return giveFocusBack(from.spot);
+  const line = from?.line ? pane.querySelector<HTMLElement>(from.line) : null;
   if (usable(line)) return line.focus({ preventScroll: true });
   const words = pane.querySelector<HTMLElement>(WORDS);
-  if (usable(words)) giveFocusBack({ el: words, caret: null, byKey: from.spot.byKey });
+  if (usable(words)) giveFocusBack({ el: words, caret: null, byKey: !!from?.spot.byKey });
 }
 
 /**
@@ -112,7 +114,7 @@ const holds = new WeakMap<Element, number>();
 
 /**
  * Whether `el` is in a part of a pane held inert under a file. The thread's words, still waiting to take the focus on
- * their own (Composer.tsx's `autoFocus`), give up there: once the file goes, the focus is its opener's (`besideGone`).
+ * their own (Composer.tsx's `autoFocus`), give up there: once the file goes, `besideGone` says whose the focus is.
  */
 export function underFile(el: Element): boolean {
   for (let n = el.closest("[inert]"); n; n = n.parentElement?.closest("[inert]") ?? null) if (holds.has(n)) return !!n.parentElement?.querySelector(":scope > .dlp");

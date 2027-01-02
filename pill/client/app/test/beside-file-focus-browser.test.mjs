@@ -12,6 +12,8 @@
 // - Ctrl+F finds in the file over the pane as it opens and once its words are pressed, and with nothing focused; beside
 //   it, in the one the focus is in, else the thread.
 // - A press that focuses no button (Safari's) still closes onto that button.
+// - An empty thread drawn with its file already over it, nothing known to have opened it: closed, the message box, whether
+//   its words could still have taken the focus on their own (about 2 s) or not; never on a finger's screen.
 //
 // From a queued message on a phone: composer-short-room-browser.test.mjs. The rules with no page: beside-focus.test.mjs.
 
@@ -307,6 +309,25 @@ test("a press that focuses no button, as Safari's: the file closes onto the butt
     await pressX();
     assert.equal((await seen()).at, "t-open", `${device.width}`);
     await app.run(`(document.querySelector('.t-open').remove(), true)`);
+  }
+});
+
+test("an empty thread drawn with its file already over it, nothing known to have opened it: closed at once or later, the message box; on a finger's screen, nothing", async (t) => {
+  for (const [device, at] of [[{ ...PORTRAIT, touch: false }, "words"], [PORTRAIT, "none"]]) {
+    // Past the moment the words wait to take the focus on their own (Composer.tsx's AUTOFOCUS_FRAMES), and well within it.
+    for (const wait of [0, 3_000]) {
+      const why = `${device.width}, touch: ${device.touch}, closed after ${wait} ms`;
+      await openOn(app, { name: "", ...device });
+      await app.until(`!!globalThis.__pill?.split`, 20_000);
+      assert.equal(await app.run(`__pill.split.beside(${J(T)}, 'already.txt', 'Words')`), true, why);
+      await app.run(`(document.activeElement?.blur(), __pill.go({ project: null, screen: { kind: "thread", id: ${J(T)} } }), true)`);
+      await app.until(`location.hash.includes(${J(T)}) && !!${TH}?.querySelector('#msg') && ${DLP}?.dataset.mode === "over" && !!${DLP}.querySelector('.dlv-close')`, 20_000);
+      await sleep(wait);
+      assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" }, why);
+      await pressX();
+      assert.deepEqual(await seen(), { mode: null, at, inert: "none" }, why);
+      t.diagnostic(why);
+    }
   }
 });
 
