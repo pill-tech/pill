@@ -1742,10 +1742,16 @@ fn subject_of(ctx: &Ctx, who: &Who, notice: Option<&NoticeId>, ask: Option<&AskI
 /// the thread it is about only where no thread posted it. This one says
 /// which files may be pinned on it ([`resolve_pins`]) and who is shown them,
 /// so it goes with who sees the notice, which for one in no project is
-/// decided by the thread it is about. The two differ only for a row with no
-/// project: a thread outside projects posting about a project's thread is
-/// listed outside projects, and its pins are of that project. The hub asks
-/// the same before it makes a file's first revision
+/// decided first by the thread it is about (its poster can only narrow it:
+/// `setting::notice_sealed` here, `Seer::poster_held` in the hub's reads).
+/// The two differ only for a row with no project, in two cases:
+/// - a thread outside projects posting about a project's thread: listed
+///   outside projects, its pins of that project;
+/// - an older row, from before a notice took its poster's project, posted
+///   from one project about another's thread: listed in the poster's, its
+///   pins of the other.
+///
+/// The hub asks the same before it makes a file's first revision
 /// (`initial_revisions_wanted`): change both or neither.
 pub(crate) fn notice_project(ctx: &Ctx, project: Option<&ProjectId>, thread: Option<&ThreadId>) -> R<Option<ProjectId>> {
     Ok(match (project, thread) {

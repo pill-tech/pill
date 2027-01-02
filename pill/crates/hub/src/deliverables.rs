@@ -8225,6 +8225,83 @@ mod first_revisions_wanted {
         drop((record, transcripts));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A pin on a notice whose row names no project goes by the thread it is
+    /// about, never by its poster's project: that project's file wants its
+    /// first revision, and one of another project, or of none, wants none.
+    /// The record takes or refuses each pin the same way (`notice_project`,
+    /// reduce/deliverable.rs), so the two rules are held to each other here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pin_on_a_notice_in_no_project_goes_by_the_thread_it_is_about() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-first-revisions-projectless-notice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let me = Actor::Member { member: owner };
+        let sent = std::sync::atomic::AtomicU32::new(0);
+        let apply = |actor: &Actor, command: pill_proto::Command| {
+            let id = format!("projectless-{}", sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let (record, actor) = (&record, actor.clone());
+            async move { record.apply(Envelope::new(id, actor, command)).await }
+        };
+        let made = |actor: &Actor, name: &str, args: Value| {
+            let applied = apply(actor, command(name, args));
+            async move {
+                match applied.await.unwrap_or_else(|err| panic!("{err}")).output {
+                    Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let launch = made(&me, "project.create", json!({ "name": "Spring launch" })).await;
+        let tour = made(&me, "project.create", json!({ "name": "Autumn tour" })).await;
+        let errands = made(&me, "thread.create", json!({ "title": "Errands" })).await;
+        let planning = made(&me, "thread.create", json!({ "project": launch, "title": "Planning" })).await;
+        let touring = made(&me, "thread.create", json!({ "project": tour, "title": "Dates" })).await;
+        for (project, name, attachment) in [
+            (Some(&launch), "launch.csv", "att_01ARZ3NDEKTSV4RRFFQ69G5FA1"),
+            (Some(&tour), "tour.csv", "att_01ARZ3NDEKTSV4RRFFQ69G5FA2"),
+            (None, "loose.csv", "att_01ARZ3NDEKTSV4RRFFQ69G5FA3"),
+        ] {
+            apply(&me, command("deliverable.register", json!({ "project": project, "name": name, "media_type": "text/csv", "source": { "kind": "artifact", "attachment": attachment } })))
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        let files = record.read(|store| store.all::<Deliverable>()).await.unwrap();
+        assert!(files.len() == 3 && files.iter().all(|file| file.head_revision.is_none()), "{files:?}");
+
+        // Each about the tour's thread: from a thread outside projects, and
+        // from the launch's, as one from before a notice took its poster's
+        // project.
+        let thread = |id: &str| -> Actor { serde_json::from_value(json!({ "kind": "thread", "thread": id })).unwrap() };
+        let outside = made(&thread(&errands), "notice.post", json!({ "text": "The dates are in", "thread": touring })).await;
+        let older = made(&thread(&planning), "notice.post", json!({ "text": "The dates clash", "thread": touring })).await;
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_notice SET body = json_remove(body, '$.project') WHERE id = ?1", [&older]).unwrap(), 1);
+        }
+        for (posted, notice) in [("from outside projects", &outside), ("older, from the launch", &older)] {
+            let id = notice.clone();
+            let row = record.read(move |store| store.find::<pill_proto::Notice>(&id)).await.unwrap().expect("the notice");
+            assert!(row.project.is_none() && row.thread.is_some(), "the premise: in no project, about a thread: {row:?}");
+            for file in &files {
+                let pin = command("deliverable.pin", json!({ "notice": notice, "deliverables": [{ "deliverable": file.id }] }));
+                let wanted = if file.name == "tour.csv" { vec![file.id.clone()] } else { Vec::new() };
+                assert_eq!(initial_revisions_wanted_in(&record, &me, &pin).await, wanted, "{posted}: {}", file.name);
+                let taken = apply(&me, pin).await;
+                assert_eq!(taken.is_ok(), !wanted.is_empty(), "the record, {posted}: {}: {taken:?}", file.name);
+            }
+        }
+        drop((record, transcripts));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
